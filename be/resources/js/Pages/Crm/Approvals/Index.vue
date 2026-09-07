@@ -120,7 +120,7 @@
         <div class="flex gap-2">
           <a-tag v-if="activeStatus === 'pending'" color="orange" class="rounded-lg">Đang chờ xử lý</a-tag>
           <a-tag v-else-if="activeStatus === 'rejected'" color="error" class="rounded-lg">Đã từ chối</a-tag>
-          <a-tag v-else-if="activeStatus === 'approved'" color="success" class="rounded-lg">Đã duyệt (30 gần nhất)</a-tag>
+          <a-tag v-else-if="activeStatus === 'approved'" color="success" class="rounded-lg">Đã duyệt (Mới nhất)</a-tag>
         </div>
       </div>
       <a-table
@@ -215,9 +215,27 @@
             <span class="text-xs text-gray-600 truncate" style="max-width: 100px;">{{ record.created_by }}</span>
           </div>
         </template>
-        <!-- Ngày tạo -->
+        <!-- Ngày tạo / Ngày duyệt -->
         <template v-if="column.key === 'created_at'">
-          <span class="text-xs text-gray-500">{{ record.created_at }}</span>
+          <div v-if="activeStatus === 'approved'" class="flex flex-col">
+            <span class="text-xs font-semibold text-emerald-700 flex items-center gap-1">
+              <CheckCircleOutlined class="text-[10px]" />
+              {{ record.approved_at || record.created_at }}
+            </span>
+            <span v-if="record.created_at && record.approved_at && record.created_at !== record.approved_at" class="text-[10px] text-gray-400">
+              Tạo: {{ record.created_at }}
+            </span>
+          </div>
+          <div v-else-if="activeStatus === 'rejected'" class="flex flex-col">
+            <span class="text-xs font-semibold text-rose-600 flex items-center gap-1">
+              <CloseCircleOutlined class="text-[10px]" />
+              {{ record.approved_at || record.created_at }}
+            </span>
+            <span v-if="record.created_at && record.approved_at && record.created_at !== record.approved_at" class="text-[10px] text-gray-400">
+              Tạo: {{ record.created_at }}
+            </span>
+          </div>
+          <span v-else class="text-xs text-gray-500">{{ record.created_at }}</span>
         </template>
         <template v-else-if="column.key === 'actions'">
           <a-space :size="6">
@@ -299,7 +317,7 @@
                   </div>
                   <div class="text-right">
                     <div v-if="item.amount" class="text-sm font-bold text-gray-700">{{ formatCurrency(item.amount) }}</div>
-                    <div class="text-[10px] text-gray-400">{{ item.created_at }}</div>
+                    <div class="text-[10px] text-gray-400">{{ item.approved_at || item.created_at }}</div>
                   </div>
                 </div>
 
@@ -390,6 +408,13 @@
             <div>
               <div class="text-[10px] text-gray-400 uppercase font-bold mb-1">Ngày tạo</div>
               <div class="text-[11px] font-medium text-gray-500">{{ detailItem.created_at }}</div>
+            </div>
+            <div v-if="detailItem.approved_at && detailItem.approved_at !== detailItem.created_at">
+              <div class="text-[10px] text-emerald-600 uppercase font-bold mb-1">Ngày duyệt</div>
+              <div class="text-[11px] font-bold text-emerald-700 flex items-center gap-1">
+                <CheckCircleOutlined class="text-[10px]" />
+                {{ detailItem.approved_at }}
+              </div>
             </div>
           </div>
 
@@ -933,8 +958,32 @@ const roleApproveLabels = {
 }
 const getApproveButtonLabel = () => roleApproveLabels[activeRole.value] || 'Duyệt'
 
+const allPendingItems = computed(() => {
+  const groups = [
+    props.roleGroups.management || [],
+    props.roleGroups.accountant || [],
+    props.roleGroups.customer || [],
+    props.roleGroups.project_manager || [],
+    props.roleGroups.supervisor || [],
+    props.roleGroups.hr || [],
+  ]
+  const all = []
+  const seen = new Set()
+  for (const list of groups) {
+    for (const item of list) {
+      const key = (item.type || '') + '_' + item.id
+      if (!seen.has(key)) {
+        seen.add(key)
+        all.push(item)
+      }
+    }
+  }
+  return all
+})
+
 // ─── Role-based items mapping (Simplified from Backend) ───
 const roleItemsMap = computed(() => ({
+  all: allPendingItems.value,
   management: props.roleGroups.management || [],
   accountant: props.roleGroups.accountant || [],
   customer: props.roleGroups.customer || [],
@@ -944,17 +993,7 @@ const roleItemsMap = computed(() => ({
 }))
 
 // ─── Initial Tab Selection (Smart Logic) ───
-const getInitialRole = () => {
-  // If user has specific items waiting, pick the first one with items
-  const rolesWithItems = Object.keys(roleItemsMap.value).filter(role => 
-    props.userPermissions[rolePermissionMap[role]] && roleItemsMap.value[role].length > 0
-  )
-  if (rolesWithItems.length > 0) return rolesWithItems[0]
-
-  // Otherwise pick first permitted role
-  const permittedRoles = Object.keys(rolePermissionMap).filter(role => props.userPermissions[rolePermissionMap[role]])
-  return permittedRoles[0] || 'management'
-}
+const getInitialRole = () => 'all'
 
 const activeRole = ref(getInitialRole())
 const activeCategory = ref('all')
@@ -1052,6 +1091,13 @@ const historyStatusColor = (status) => {
 
 // Types visible per role (for filtering approved/rejected history)
 const roleTypeMap = {
+  all: [
+    'project_cost', 'company_cost', 'additional_cost', 'material_bill', 'budget',
+    'equipment_rental', 'asset_usage', 'equipment_purchase', 'equipment_inventory',
+    'maintenance', 'warranty', 'warehouse_export', 'sub_payment', 'project_payment',
+    'acceptance', 'sub_acceptance', 'supplier_acceptance', 'change_request',
+    'schedule_adjustment', 'defect', 'attendance', 'contract', 'payroll'
+  ],
   management: ['project_cost', 'company_cost', 'additional_cost', 'material_bill', 'budget', 'equipment_rental', 'asset_usage', 'equipment_purchase', 'equipment_inventory', 'maintenance', 'warranty', 'warehouse_export'],
   accountant: ['project_cost', 'company_cost', 'sub_payment', 'project_payment', 'material_bill', 'equipment_rental', 'asset_usage', 'equipment_purchase', 'warehouse_export'],
   project_manager: ['acceptance', 'change_request', 'additional_cost', 'schedule_adjustment', 'defect', 'equipment_rental', 'asset_usage'],
@@ -1088,7 +1134,22 @@ const activeItems = computed(() => {
         return true
       })
     }
-    return items
+
+    const parseToTimestamp = (dateStr) => {
+      if (!dateStr) return 0
+      const parts = dateStr.split(/[\/ :]/)
+      if (parts.length >= 5) {
+        return new Date(parts[2], parts[1] - 1, parts[0], parts[3], parts[4]).getTime()
+      }
+      return new Date(dateStr).getTime() || 0
+    }
+
+    // Sắp xếp theo thứ tự được phê duyệt mới nhất lên đầu
+    return items.sort((a, b) => {
+      const tsA = a.approved_timestamp ? a.approved_timestamp * 1000 : parseToTimestamp(a.approved_at || a.created_at)
+      const tsB = b.approved_timestamp ? b.approved_timestamp * 1000 : parseToTimestamp(b.approved_at || b.created_at)
+      return tsB - tsA
+    })
   }
 
   let items = roleItemsMap.value[activeRole.value] || []
@@ -1122,38 +1183,44 @@ const activeItems = computed(() => {
   })
 })
 
-const totalPending = computed(() =>
-  Object.values(roleItemsMap.value).reduce((sum, arr) => sum + arr.length, 0)
-)
+const totalPending = computed(() => allPendingItems.value.length)
 
 // ─── Role tabs (UX Optimized per permissions) ───
 const roleTabs = computed(() => {
-  const allTabs = [
+  const permittedTabs = [
     { key: 'management', label: 'BĐH', icon: BankOutlined, count: roleItemsMap.value.management.length },
     { key: 'accountant', label: 'Kế Toán', icon: DollarOutlined, count: roleItemsMap.value.accountant.length },
     { key: 'project_manager', label: 'QLDA (PM)', icon: ToolOutlined, count: roleItemsMap.value.project_manager.length },
     { key: 'supervisor', label: 'Giám Sát', icon: SafetyCertificateOutlined, count: roleItemsMap.value.supervisor.length },
     { key: 'customer', label: 'Khách Hàng', icon: TeamOutlined, count: roleItemsMap.value.customer.length },
     { key: 'hr', label: 'Nhân Sự', icon: UserOutlined, count: roleItemsMap.value.hr.length },
-  ]
-  
-  // Only show tabs where the user has explicit permission
-  return allTabs.filter(tab => {
+  ].filter(tab => {
     const permissionKey = rolePermissionMap[tab.key]
     return props.userPermissions[permissionKey]
   })
+
+  return [
+    { key: 'all', label: 'Tất cả', icon: AppstoreOutlined, count: allPendingItems.value.length },
+    ...permittedTabs
+  ]
 })
 
 // ─── Table columns ───
-const tableColumns = [
-  { title: 'Trạng thái', key: 'status', width: 110 },
-  { title: 'Loại', key: 'type', width: 140 },
-  { title: 'Nội dung', key: 'title', ellipsis: true },
-  { title: 'Số tiền', key: 'amount', width: 120, align: 'right' },
-  { title: 'Người tạo', key: 'created_by', width: 160 },
-  { title: 'Ngày tạo', key: 'created_at', width: 120 },
-  { title: 'Thao tác', key: 'actions', width: 200, align: 'center', fixed: 'right' },
-]
+const tableColumns = computed(() => {
+  const dateTitle = activeStatus.value === 'approved'
+    ? 'Ngày duyệt'
+    : (activeStatus.value === 'rejected' ? 'Ngày từ chối' : 'Ngày tạo')
+
+  return [
+    { title: 'Trạng thái', key: 'status', width: 110 },
+    { title: 'Loại', key: 'type', width: 140 },
+    { title: 'Nội dung', key: 'title', ellipsis: true },
+    { title: 'Số tiền', key: 'amount', width: 120, align: 'right' },
+    { title: 'Người tạo', key: 'created_by', width: 160 },
+    { title: dateTitle, key: 'created_at', width: 135 },
+    { title: 'Thao tác', key: 'actions', width: 200, align: 'center', fixed: 'right' },
+  ]
+})
 
 const historyColumns = [
   { title: 'Yêu cầu', key: 'title', width: 250 },

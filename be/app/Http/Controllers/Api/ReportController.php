@@ -94,6 +94,8 @@ class ReportController extends Controller
                     'to_date' => $toDate,
                 ],
                 'weekly_statistics' => $weeklyStats,
+                'subcontractor_progress' => [],
+                'construction_logs' => [],
             ],
         ]);
     }

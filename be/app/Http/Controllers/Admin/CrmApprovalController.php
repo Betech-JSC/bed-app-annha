@@ -1594,15 +1594,40 @@ class CrmApprovalController extends Controller
                 case \App\Models\EquipmentPurchase::class:
                     $formatted = $this->formatEquipmentPurchaseItem($model);
                     break;
+                case \App\Models\Equipment::class:
+                    $formatted = $this->formatEquipmentInventoryItem($model);
+                    break;
+                case \App\Models\Payroll::class:
+                    $formatted = $this->formatPayrollItem($model);
+                    break;
+                case \App\Models\MaterialTransaction::class:
+                    $formatted = $this->formatWarehouseExportItem($model);
+                    break;
             }
             
             if ($formatted) {
                 $formatted['status'] = $approval->status;
                 $formatted['status_label'] = $this->getStatusLabel($approval->status);
+
+                // Determine the most accurate approval timestamp
+                $approvedTime = $model->accountant_approved_at
+                    ?? $model->confirmed_at
+                    ?? $model->management_approved_at
+                    ?? $model->customer_approved_at
+                    ?? $model->supervisor_approved_at
+                    ?? $model->approved_at
+                    ?? $model->paid_at
+                    ?? $model->verified_at
+                    ?? $approval->updated_at
+                    ?? $model->updated_at;
+
+                $carbon = $approvedTime ? \Carbon\Carbon::parse($approvedTime) : null;
+                $formatted['approved_at'] = $carbon ? $carbon->format('d/m/Y H:i') : ($formatted['created_at'] ?? '');
+                $formatted['approved_timestamp'] = $carbon ? $carbon->timestamp : 0;
             }
             
             return $formatted;
-        })->filter()->values();
+        })->filter()->sortByDesc('approved_timestamp')->values();
     }
 
     private function getStatusLabel(string $status): string

@@ -348,6 +348,21 @@ class ApprovalActionService
                     $message = "Xác nhận trả thiết bị kho";
                     break;
 
+                case 'equipment_purchase':
+                    $p = \App\Models\EquipmentPurchase::findOrFail($id);
+                    if ($p->status === 'pending_accountant') {
+                        if (request()->filled('notes')) {
+                            $p->notes = ($p->notes ? $p->notes . "\n" : '') . "Kế toán: " . request('notes');
+                            $p->save();
+                        }
+                        $result = $this->equipmentService->confirmPurchaseByAccountant($p, $user);
+                        $message = "KT xác nhận thanh toán mua thiết bị";
+                    } else {
+                        $result = $this->equipmentService->approvePurchaseByManagement($p, $user);
+                        $message = "BĐH duyệt mua thiết bị";
+                    }
+                    break;
+
                 case 'equipment_purchase_management':
                     $p = \App\Models\EquipmentPurchase::findOrFail($id);
                     $result = $this->equipmentService->approvePurchaseByManagement($p, $user);
@@ -462,6 +477,7 @@ class ApprovalActionService
                 case 'asset_usage_accountant':
                 case 'asset_usage_return':
                     $model = AssetUsage::findOrFail($id); break;
+                case 'equipment_purchase':
                 case 'equipment_purchase_management':
                 case 'equipment_purchase_accountant':
                     $model = \App\Models\EquipmentPurchase::findOrFail($id); break;
@@ -641,6 +657,14 @@ class ApprovalActionService
                     $u = AssetUsage::findOrFail($id);
                     $result = $this->equipmentService->revertUsageToDraft($u, $user);
                     $message = "Đã hoàn duyệt sử dụng thiết bị";
+                    break;
+
+                case 'equipment_purchase':
+                case 'equipment_purchase_management':
+                case 'equipment_purchase_accountant':
+                    $p = \App\Models\EquipmentPurchase::findOrFail($id);
+                    $result = $this->equipmentService->revertPurchaseToDraft($p, $user);
+                    $message = "Đã hoàn duyệt mua thiết bị về nháp";
                     break;
                 
                 case 'acceptance_customer':
@@ -869,6 +893,12 @@ class ApprovalActionService
                     $approval->status = 'rejected';
                     $approval->last_action = 'rejected';
                     $approval->last_actor_id = $user->id;
+                    $approval->save();
+                } elseif ($status === 'approved' && $modelIsTrulyDone) {
+                    $approval->status = 'approved';
+                    $approval->last_action = 'approved';
+                    $approval->last_actor_id = $user->id;
+                    $approval->touch();
                     $approval->save();
                 } elseif ($status === 'approved' && !$modelIsTrulyDone) {
                     // Model still has pending steps (e.g. pending_accountant_approval).

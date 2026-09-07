@@ -50,7 +50,7 @@ class ApprovalCenterController extends Controller
         $user = Auth::user();
         $type = $request->get('type', 'all');
         $page = max(1, (int) $request->get('page', 1));
-        $perPage = min(50, max(1, (int) $request->get('per_page', 20)));
+        $perPage = min(100, max(1, (int) $request->get('per_page', 50)));
 
         $result = $this->approvalQueryService->getMobileDashboardData($user, $type, $page, $perPage);
 
@@ -203,6 +203,16 @@ class ApprovalCenterController extends Controller
             return 'attendance';
         }
 
+        if ($type === 'equipment_purchase') {
+            if ($isReject) return 'equipment_purchase_management';
+            $p = \App\Models\EquipmentPurchase::findOrFail($id);
+            return match ($p->status) {
+                'pending_management' => 'equipment_purchase_management',
+                'pending_accountant' => 'equipment_purchase_accountant',
+                default => 'equipment_purchase_management',
+            };
+        }
+
         if ($type === 'sub_payment') {
             $p = SubcontractorPayment::findOrFail($id);
             return ($p->status === 'pending_accountant_confirmation') ? 'sub_payment_confirm' : 'sub_payment';
@@ -268,6 +278,7 @@ class ApprovalCenterController extends Controller
             'budget' => ProjectBudget::class,
             'equipment_rental' => EquipmentRental::class,
             'asset_usage' => AssetUsage::class,
+            'equipment_purchase' => \App\Models\EquipmentPurchase::class,
         ];
 
         $permission = match ($type) {
@@ -287,6 +298,10 @@ class ApprovalCenterController extends Controller
                 'project_payment_confirm' => Permissions::PAYMENT_CONFIRM,
                 'project_payment_submit' => Permissions::PAYMENT_UPDATE,
                 default => Permissions::PAYMENT_APPROVE,
+            },
+            'equipment_purchase' => match($this->mapToServiceType('equipment_purchase', $id)) {
+                'equipment_purchase_accountant' => Permissions::EQUIPMENT_APPROVE_ACCOUNTANT,
+                default => Permissions::EQUIPMENT_APPROVE_MANAGEMENT,
             },
             default => null,
         };
@@ -391,6 +406,15 @@ class ApprovalCenterController extends Controller
             $u = AssetUsage::find($id);
             if ($u && $u->status === 'pending_accountant' && $u->attachments()->count() === 0) {
                 return 'Phiếu sử dụng thiết bị bắt buộc phải có file chứng từ trước khi kế toán xác nhận.';
+            }
+            return null;
+        }
+
+        // Equipment Purchase (accountant confirm step)
+        if ($type === 'equipment_purchase') {
+            $p = \App\Models\EquipmentPurchase::find($id);
+            if ($p && $p->status === 'pending_accountant' && $p->attachments()->count() === 0) {
+                return 'Phiếu mua thiết bị bắt buộc phải có file chứng từ trước khi kế toán xác nhận.';
             }
             return null;
         }

@@ -103,11 +103,39 @@ class ProjectReportingService
             ->get()
             ->map(fn($item) => [
                 'material' => [
-                    'id' => $item->material->id,
-                    'name' => $item->material->name,
-                    'code' => $item->material->code,
-                    'unit' => $item->material->unit,
+                    'id' => $item->material ? $item->material->id : $item->material_id,
+                    'name' => $item->material ? $item->material->name : 'N/A',
+                    'code' => $item->material ? $item->material->code : '',
+                    'unit' => $item->material ? $item->material->unit : '',
                 ],
+                'total_quantity' => (float) $item->total_quantity,
+                'total_amount' => (float) $item->total_amount,
+            ]);
+
+        $supplierStats = (clone $query)
+            ->whereNotNull('supplier_id')
+            ->select('supplier_id', DB::raw('COUNT(*) as transaction_count'), DB::raw('SUM(quantity) as total_quantity'), DB::raw('SUM(total_amount) as total_amount'))
+            ->groupBy('supplier_id')
+            ->with('supplier')
+            ->get()
+            ->map(fn($item) => [
+                'supplier' => [
+                    'id' => $item->supplier ? $item->supplier->id : $item->supplier_id,
+                    'name' => $item->supplier ? $item->supplier->name : 'N/A',
+                ],
+                'transaction_count' => (int) $item->transaction_count,
+                'total_quantity' => (float) $item->total_quantity,
+                'total_amount' => (float) $item->total_amount,
+            ]);
+
+        $dailyStats = (clone $query)
+            ->select('transaction_date', DB::raw('COUNT(*) as transaction_count'), DB::raw('SUM(quantity) as total_quantity'), DB::raw('SUM(total_amount) as total_amount'))
+            ->groupBy('transaction_date')
+            ->orderBy('transaction_date', 'desc')
+            ->get()
+            ->map(fn($item) => [
+                'transaction_date' => $item->transaction_date ? Carbon::parse($item->transaction_date)->toDateString() : '',
+                'transaction_count' => (int) $item->transaction_count,
                 'total_quantity' => (float) $item->total_quantity,
                 'total_amount' => (float) $item->total_amount,
             ]);
@@ -120,6 +148,8 @@ class ProjectReportingService
             ],
             'transactions' => $transactions,
             'material_statistics' => $materialStats,
+            'supplier_statistics' => $supplierStats,
+            'daily_statistics' => $dailyStats,
         ];
     }
 

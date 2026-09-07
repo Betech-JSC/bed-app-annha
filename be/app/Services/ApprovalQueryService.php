@@ -50,7 +50,7 @@ class ApprovalQueryService
      * Optimized: supports pagination via $page/$perPage to avoid sending
      * hundreds of items in a single response.
      */
-    public function getMobileDashboardData($user, string $type = 'all', int $page = 1, int $perPage = 20): array
+    public function getMobileDashboardData($user, string $type = 'all', int $page = 1, int $perPage = 50): array
     {
         // 1. Determine user's approval capabilities for 'can_approve' flags
         $canApproveManagement = $user->hasPermission(Permissions::COST_APPROVE_MANAGEMENT) || $user->hasPermission(Permissions::COMPANY_COST_APPROVE_MANAGEMENT) || $user->isSuperAdmin();
@@ -436,9 +436,29 @@ class ApprovalQueryService
                        ->orWhereNull('project_id');
                 });
             })
-            ->with(['approvable', 'project:id,name,code', 'user:id,name'])
+            ->with([
+                'approvable' => function ($morphTo) {
+                    $morphTo->morphWith([
+                        \App\Models\Cost::class => [
+                            'attachments', 
+                            'materialBill.attachments', 
+                            'subcontractorPayment.attachments', 
+                            'additionalCost.attachments', 
+                            'equipmentRental.attachments'
+                        ],
+                        \App\Models\MaterialBill::class => ['attachments'],
+                        \App\Models\SubcontractorPayment::class => ['attachments'],
+                        \App\Models\EquipmentRental::class => ['attachments'],
+                        \App\Models\EquipmentPurchase::class => ['items', 'attachments'],
+                        \App\Models\Acceptance::class => ['attachments'],
+                        \App\Models\Contract::class => ['attachments'],
+                    ]);
+                },
+                'project:id,name,code',
+                'user:id,name'
+            ])
             ->orderBy('updated_at', 'desc')
-            ->limit(30)
+            ->limit(300)
             ->get();
 
         return [
@@ -558,7 +578,7 @@ class ApprovalQueryService
             'supervisor_approved' => 'Chờ QLDA duyệt',
             'submitted' => 'Đã gửi',
             'under_review' => 'Đang xem xét',
-            'approved', 'customer_approved' => 'Đã duyệt',
+            'approved', 'customer_approved', 'active', 'completed', 'done' => 'Đã duyệt',
             'customer_paid' => 'KH báo TT',
             'paid', 'confirmed' => 'Đã thanh toán',
             'rejected' => 'Bị từ chối',
@@ -1184,90 +1204,525 @@ class ApprovalQueryService
     {
         $recentActions = collect([]);
         $recent = $data['recent'];
+        $recentApprovals = $recent['approvals'] ?? collect([]);
 
         $showManagement = $user->hasPermission(Permissions::COST_APPROVE_MANAGEMENT) || $user->hasPermission(Permissions::COMPANY_COST_APPROVE_MANAGEMENT) || $user->isSuperAdmin();
         $showAccountant = $user->hasPermission(Permissions::COST_APPROVE_ACCOUNTANT) || $user->hasPermission(Permissions::COMPANY_COST_APPROVE_ACCOUNTANT) || $user->isSuperAdmin();
         $showPM = $user->hasPermission(Permissions::ACCEPTANCE_APPROVE_LEVEL_2) || $user->hasPermission(Permissions::CHANGE_REQUEST_APPROVE) || $user->hasPermission(Permissions::BUDGET_APPROVE) || $user->isSuperAdmin();
         $showSupervisor = $user->hasPermission(Permissions::ACCEPTANCE_APPROVE_LEVEL_1) || $user->isSuperAdmin();
         $showCustomer = $user->hasPermission(Permissions::ACCEPTANCE_APPROVE_LEVEL_3) || $user->hasPermission(Permissions::CONTRACT_APPROVE_LEVEL_2) || $user->hasPermission(Permissions::PAYMENT_APPROVE) || $user->isSuperAdmin();
+        $showHR = $user->hasPermission(Permissions::ATTENDANCE_APPROVE) || $user->isSuperAdmin();
 
+        $processedKeys = [];
+
+        // 1. Process from centralized Approval records (guarantees accurate approval time)
+        foreach ($recentApprovals as $approval) {
+            $model = $approval->approvable;
+            if (!$model) {
+                continue;
+            }
+
+            $processedAt = $approval->updated_at?->toISOString() ?? now()->toISOString();
+            $status = $approval->status === 'rejected' ? 'rejected' : ($model->workflow_status ?? $model->status ?? 'approved');
+            $statusLabel = $this->getStatusLabel($status);
+            $requesterName = $approval->user->name ?? ($model->creator->name ?? 'N/A');
+            $projectName = $approval->project->name ?? ($model->project->name ?? 'Dự án');
+            $projectId = $approval->project_id ?? ($model->project_id ?? null);
+
+            $item = null;
+
+            if ($model instanceof Cost) {
+                if ($showManagement || $showAccountant) {
+                    $isMgmt = str_contains($model->status, 'management');
+                    $costType = $model->project_id ? 'project_cost' : 'company_cost';
+                    $item = $this->mapCostToItem($model, $costType, false, false);
+                    $item['approval_id'] = $approval->id;
+                    $item['status'] = $status;
+                    $item['status_label'] = $statusLabel;
+                    $item['created_by'] = $requesterName;
+                    $item['created_at'] = $processedAt;
+                    $item['updated_at'] = $processedAt;
+                    $item['processed_at'] = $processedAt;
+                    $item['original_created_at'] = $model->created_at?->toISOString();
+                    $item['role_group'] = $isMgmt ? 'management' : 'accountant';
+                }
+            } elseif ($model instanceof MaterialBill) {
+                if ($showManagement || $showAccountant) {
+                    $item = [
+                        'id' => $model->id,
+                        'approval_id' => $approval->id,
+                        'type' => 'material_bill',
+                        'title' => 'Vật tư: ' . ($model->bill_number ?? "#{$model->id}"),
+                        'subtitle' => $projectName,
+                        'amount' => (float) ($model->total_amount ?? 0),
+                        'status' => $status,
+                        'status_label' => $statusLabel,
+                        'created_by' => $requesterName,
+                        'created_at' => $processedAt,
+                        'updated_at' => $processedAt,
+                        'processed_at' => $processedAt,
+                        'original_created_at' => $model->created_at?->toISOString(),
+                        'project_id' => $projectId,
+                        'project_name' => $projectName,
+                        'route' => "/projects/{$projectId}/materials",
+                        'can_approve' => false,
+                        'approval_level' => 'history',
+                        'role_group' => str_contains($model->status, 'management') ? 'management' : 'accountant',
+                        'attachments' => $this->formatAttachments($model),
+                        'attachments_count' => method_exists($model, 'attachments') && $model->attachments ? $model->attachments->count() : 0,
+                        'description' => $model->notes ?? null,
+                    ];
+                }
+            } elseif ($model instanceof Payroll) {
+                if ($showManagement || $showAccountant) {
+                    $item = [
+                        'id' => $model->id,
+                        'approval_id' => $approval->id,
+                        'type' => 'payroll',
+                        'title' => 'Phiếu lương: ' . ($model->payroll_number ?? "#{$model->id}"),
+                        'subtitle' => $model->user->name ?? 'Nhân viên',
+                        'amount' => (float) ($model->net_salary ?? 0),
+                        'status' => $status,
+                        'status_label' => $statusLabel,
+                        'created_by' => $requesterName,
+                        'created_at' => $processedAt,
+                        'updated_at' => $processedAt,
+                        'processed_at' => $processedAt,
+                        'original_created_at' => $model->created_at?->toISOString(),
+                        'project_id' => null,
+                        'route' => "/hr/payroll",
+                        'can_approve' => false,
+                        'approval_level' => 'history',
+                        'role_group' => 'accountant',
+                        'attachments' => $this->formatAttachments($model),
+                        'attachments_count' => method_exists($model, 'attachments') && $model->attachments ? $model->attachments->count() : 0,
+                        'description' => $model->notes ?? null,
+                    ];
+                }
+            } elseif ($model instanceof SubcontractorPayment) {
+                if ($showManagement || $showAccountant) {
+                    $item = [
+                        'id' => $model->id,
+                        'approval_id' => $approval->id,
+                        'type' => 'sub_payment',
+                        'title' => 'TT NTP: ' . ($model->subcontractor->name ?? "#{$model->id}"),
+                        'subtitle' => $projectName,
+                        'amount' => (float) ($model->amount ?? 0),
+                        'status' => $status,
+                        'status_label' => $statusLabel,
+                        'created_by' => $requesterName,
+                        'created_at' => $processedAt,
+                        'updated_at' => $processedAt,
+                        'processed_at' => $processedAt,
+                        'original_created_at' => $model->created_at?->toISOString(),
+                        'project_id' => $projectId,
+                        'project_name' => $projectName,
+                        'route' => "/projects/{$projectId}/subcontractors",
+                        'can_approve' => false,
+                        'approval_level' => 'history',
+                        'role_group' => 'accountant',
+                        'attachments' => $this->formatAttachments($model),
+                        'attachments_count' => method_exists($model, 'attachments') && $model->attachments ? $model->attachments->count() : 0,
+                        'description' => $model->notes ?? null,
+                    ];
+                }
+            } elseif ($model instanceof EquipmentRental) {
+                if ($showManagement || $showAccountant) {
+                    $item = [
+                        'id' => $model->id,
+                        'approval_id' => $approval->id,
+                        'type' => 'equipment_rental',
+                        'title' => 'Thuê TB: ' . ($model->equipment_name ?: ($model->equipment->name ?? 'N/A')),
+                        'subtitle' => $projectName,
+                        'amount' => (float) ($model->total_cost ?? 0),
+                        'status' => $status,
+                        'status_label' => $statusLabel,
+                        'created_by' => $requesterName,
+                        'created_at' => $processedAt,
+                        'updated_at' => $processedAt,
+                        'processed_at' => $processedAt,
+                        'original_created_at' => $model->created_at?->toISOString(),
+                        'project_id' => $projectId,
+                        'project_name' => $projectName,
+                        'route' => "/equipment/rentals",
+                        'can_approve' => false,
+                        'approval_level' => 'history',
+                        'role_group' => 'accountant',
+                        'attachments' => $this->formatAttachments($model),
+                        'attachments_count' => method_exists($model, 'attachments') && $model->attachments ? $model->attachments->count() : 0,
+                        'description' => $model->notes ?? null,
+                    ];
+                }
+            } elseif ($model instanceof \App\Models\EquipmentPurchase) {
+                if ($showManagement || $showAccountant) {
+                    if (!$model->relationLoaded('items')) {
+                        $model->load('items');
+                    }
+                    $itemNames = $model->items->map(fn($it) => "{$it->name} ({$it->quantity} " . ($it->unit ?: 'cái') . ")")->implode(', ');
+                    if (empty($itemNames)) {
+                        $itemNames = 'Mua thiết bị mới';
+                    }
+                    if (mb_strlen($itemNames) > 100) {
+                        $itemNames = mb_substr($itemNames, 0, 97) . '...';
+                    }
+                    $item = [
+                        'id' => $model->id,
+                        'approval_id' => $approval->id,
+                        'type' => 'equipment_purchase',
+                        'title' => 'Mua TB: ' . $itemNames,
+                        'subtitle' => $model->project_id ? (($model->project->code ?? '') . ' - ' . ($model->project->name ?? 'Dự án')) : 'Kho thiết bị công ty',
+                        'amount' => (float) ($model->total_amount ?? 0),
+                        'status' => $status,
+                        'status_label' => $statusLabel,
+                        'created_by' => $requesterName,
+                        'created_at' => $processedAt,
+                        'updated_at' => $processedAt,
+                        'processed_at' => $processedAt,
+                        'original_created_at' => $model->created_at?->toISOString(),
+                        'project_id' => $projectId,
+                        'project_name' => $projectName,
+                        'route' => "/equipment/purchases",
+                        'can_approve' => false,
+                        'approval_level' => 'history',
+                        'role_group' => 'accountant',
+                        'attachments' => $this->formatAttachments($model),
+                        'attachments_count' => method_exists($model, 'attachments') && $model->attachments ? $model->attachments->count() : 0,
+                        'description' => $model->notes ?? null,
+                    ];
+                }
+            } elseif ($model instanceof AdditionalCost) {
+                if ($showManagement) {
+                    $item = [
+                        'id' => $model->id,
+                        'approval_id' => $approval->id,
+                        'type' => 'additional_cost',
+                        'title' => 'Phát sinh: ' . $model->name,
+                        'subtitle' => $projectName,
+                        'amount' => (float) $model->amount,
+                        'status' => $status,
+                        'status_label' => $statusLabel,
+                        'created_by' => $requesterName,
+                        'created_at' => $processedAt,
+                        'updated_at' => $processedAt,
+                        'processed_at' => $processedAt,
+                        'original_created_at' => $model->created_at?->toISOString(),
+                        'project_id' => $projectId,
+                        'project_name' => $projectName,
+                        'route' => "/projects/{$projectId}/costs",
+                        'can_approve' => false,
+                        'approval_level' => 'history',
+                        'role_group' => 'management',
+                        'attachments' => $this->formatAttachments($model),
+                        'attachments_count' => method_exists($model, 'attachments') && $model->attachments ? $model->attachments->count() : 0,
+                        'description' => $model->notes ?? null,
+                    ];
+                }
+            } elseif ($model instanceof ChangeRequest) {
+                if ($showPM) {
+                    $item = [
+                        'id' => $model->id,
+                        'approval_id' => $approval->id,
+                        'type' => 'change_request',
+                        'title' => 'CR: ' . $model->title,
+                        'subtitle' => $projectName,
+                        'amount' => 0,
+                        'status' => $status,
+                        'status_label' => $statusLabel,
+                        'created_by' => $requesterName,
+                        'created_at' => $processedAt,
+                        'updated_at' => $processedAt,
+                        'processed_at' => $processedAt,
+                        'original_created_at' => $model->created_at?->toISOString(),
+                        'project_id' => $projectId,
+                        'project_name' => $projectName,
+                        'route' => "/projects/{$projectId}/change-requests",
+                        'can_approve' => false,
+                        'approval_level' => 'history',
+                        'role_group' => 'project_manager',
+                        'attachments' => $this->formatAttachments($model),
+                        'attachments_count' => method_exists($model, 'attachments') && $model->attachments ? $model->attachments->count() : 0,
+                        'description' => $model->description ?? null,
+                    ];
+                }
+            } elseif ($model instanceof ProjectBudget) {
+                if ($showPM || $showManagement || $showAccountant) {
+                    $item = [
+                        'id' => $model->id,
+                        'approval_id' => $approval->id,
+                        'type' => 'budget',
+                        'title' => 'Ngân sách: ' . $projectName,
+                        'subtitle' => 'Phiên bản ' . ($model->version ?? 1),
+                        'amount' => (float) ($model->total_budget ?? 0),
+                        'status' => $status,
+                        'status_label' => $statusLabel,
+                        'created_by' => $requesterName,
+                        'created_at' => $processedAt,
+                        'updated_at' => $processedAt,
+                        'processed_at' => $processedAt,
+                        'original_created_at' => $model->created_at?->toISOString(),
+                        'project_id' => $projectId,
+                        'project_name' => $projectName,
+                        'route' => "/projects/{$projectId}/budget",
+                        'can_approve' => false,
+                        'approval_level' => 'history',
+                        'role_group' => 'project_manager',
+                        'attachments' => $this->formatAttachments($model),
+                        'attachments_count' => method_exists($model, 'attachments') && $model->attachments ? $model->attachments->count() : 0,
+                        'description' => $model->notes ?? null,
+                    ];
+                }
+            } elseif ($model instanceof ProjectMaintenance) {
+                if ($showPM) {
+                    $item = [
+                        'id' => $model->id,
+                        'approval_id' => $approval->id,
+                        'type' => 'maintenance',
+                        'title' => 'Bảo trì: ' . $projectName,
+                        'subtitle' => $model->maintenance_date?->format('d/m/Y') ?? 'N/A',
+                        'amount' => 0,
+                        'status' => $status,
+                        'status_label' => $statusLabel,
+                        'created_by' => $requesterName,
+                        'created_at' => $processedAt,
+                        'updated_at' => $processedAt,
+                        'processed_at' => $processedAt,
+                        'original_created_at' => $model->created_at?->toISOString(),
+                        'project_id' => $projectId,
+                        'project_name' => $projectName,
+                        'route' => "/projects/{$projectId}/maintenance",
+                        'can_approve' => false,
+                        'approval_level' => 'history',
+                        'role_group' => 'project_manager',
+                        'attachments' => $this->formatAttachments($model),
+                        'attachments_count' => method_exists($model, 'attachments') && $model->attachments ? $model->attachments->count() : 0,
+                    ];
+                }
+            } elseif ($model instanceof ProjectWarranty) {
+                if ($showPM) {
+                    $item = [
+                        'id' => $model->id,
+                        'approval_id' => $approval->id,
+                        'type' => 'warranty',
+                        'title' => 'Bảo hành: ' . $projectName,
+                        'subtitle' => $model->handover_date?->format('d/m/Y') ?? 'N/A',
+                        'amount' => 0,
+                        'status' => $status,
+                        'status_label' => $statusLabel,
+                        'created_by' => $requesterName,
+                        'created_at' => $processedAt,
+                        'updated_at' => $processedAt,
+                        'processed_at' => $processedAt,
+                        'original_created_at' => $model->created_at?->toISOString(),
+                        'project_id' => $projectId,
+                        'project_name' => $projectName,
+                        'route' => "/projects/{$projectId}/warranty",
+                        'can_approve' => false,
+                        'approval_level' => 'history',
+                        'role_group' => 'project_manager',
+                        'attachments' => $this->formatAttachments($model),
+                        'attachments_count' => method_exists($model, 'attachments') && $model->attachments ? $model->attachments->count() : 0,
+                    ];
+                }
+            } elseif ($model instanceof Acceptance) {
+                if ($showSupervisor || $showCustomer || $showPM) {
+                    $item = [
+                        'id' => $model->id,
+                        'approval_id' => $approval->id,
+                        'type' => 'acceptance',
+                        'title' => 'Nghiệm thu: ' . ($model->name ?? "#{$model->id}"),
+                        'subtitle' => $projectName,
+                        'amount' => 0,
+                        'status' => $status,
+                        'status_label' => $statusLabel,
+                        'created_by' => $requesterName,
+                        'created_at' => $processedAt,
+                        'updated_at' => $processedAt,
+                        'processed_at' => $processedAt,
+                        'original_created_at' => $model->created_at?->toISOString(),
+                        'project_id' => $projectId,
+                        'project_name' => $projectName,
+                        'route' => "/projects/{$projectId}/acceptances",
+                        'can_approve' => false,
+                        'approval_level' => 'history',
+                        'role_group' => 'supervisor',
+                        'attachments' => $this->formatAttachments($model),
+                        'attachments_count' => method_exists($model, 'attachments') && $model->attachments ? $model->attachments->count() : 0,
+                    ];
+                }
+            } elseif ($model instanceof SubcontractorAcceptance) {
+                if ($showSupervisor || $showCustomer || $showPM) {
+                    $item = [
+                        'id' => $model->id,
+                        'approval_id' => $approval->id,
+                        'type' => 'sub_acceptance',
+                        'title' => 'NT NTP: ' . ($model->subcontractor->name ?? "#{$model->id}"),
+                        'subtitle' => $projectName,
+                        'amount' => 0,
+                        'status' => $status,
+                        'status_label' => $statusLabel,
+                        'created_by' => $requesterName,
+                        'created_at' => $processedAt,
+                        'updated_at' => $processedAt,
+                        'processed_at' => $processedAt,
+                        'original_created_at' => $model->created_at?->toISOString(),
+                        'project_id' => $projectId,
+                        'project_name' => $projectName,
+                        'route' => "/projects/{$projectId}/sub-acceptances",
+                        'can_approve' => false,
+                        'approval_level' => 'history',
+                        'role_group' => 'supervisor',
+                        'attachments' => $this->formatAttachments($model),
+                        'attachments_count' => method_exists($model, 'attachments') && $model->attachments ? $model->attachments->count() : 0,
+                    ];
+                }
+            } elseif ($model instanceof SupplierAcceptance) {
+                if ($showSupervisor || $showCustomer || $showPM) {
+                    $item = [
+                        'id' => $model->id,
+                        'approval_id' => $approval->id,
+                        'type' => 'supplier_acceptance',
+                        'title' => 'NT NCC: ' . ($model->supplier->name ?? "#{$model->id}"),
+                        'subtitle' => $projectName,
+                        'amount' => 0,
+                        'status' => $status,
+                        'status_label' => $statusLabel,
+                        'created_by' => $requesterName,
+                        'created_at' => $processedAt,
+                        'updated_at' => $processedAt,
+                        'processed_at' => $processedAt,
+                        'original_created_at' => $model->created_at?->toISOString(),
+                        'project_id' => $projectId,
+                        'project_name' => $projectName,
+                        'route' => "/projects/{$projectId}/supplier-acceptances",
+                        'can_approve' => false,
+                        'approval_level' => 'history',
+                        'role_group' => 'supervisor',
+                        'attachments' => $this->formatAttachments($model),
+                        'attachments_count' => method_exists($model, 'attachments') && $model->attachments ? $model->attachments->count() : 0,
+                    ];
+                }
+            } elseif ($model instanceof Contract) {
+                if ($showCustomer || $showPM || $showManagement) {
+                    $item = [
+                        'id' => $model->id,
+                        'approval_id' => $approval->id,
+                        'type' => 'contract',
+                        'title' => 'Hợp đồng: ' . ($model->contract_number ?? "#{$model->id}"),
+                        'subtitle' => $projectName,
+                        'amount' => (float) ($model->value ?? 0),
+                        'status' => $status,
+                        'status_label' => $statusLabel,
+                        'created_by' => $requesterName,
+                        'created_at' => $processedAt,
+                        'updated_at' => $processedAt,
+                        'processed_at' => $processedAt,
+                        'original_created_at' => $model->created_at?->toISOString(),
+                        'project_id' => $projectId,
+                        'project_name' => $projectName,
+                        'route' => "/projects/{$projectId}/contracts",
+                        'can_approve' => false,
+                        'approval_level' => 'history',
+                        'role_group' => 'customer',
+                        'attachments' => $this->formatAttachments($model),
+                        'attachments_count' => method_exists($model, 'attachments') && $model->attachments ? $model->attachments->count() : 0,
+                    ];
+                }
+            } elseif ($model instanceof ProjectPayment) {
+                if ($showCustomer || $showAccountant) {
+                    $item = [
+                        'id' => $model->id,
+                        'approval_id' => $approval->id,
+                        'type' => 'payment',
+                        'title' => 'Cấp tiền: ' . ($model->project->name ?? "#{$model->id}"),
+                        'subtitle' => $projectName,
+                        'amount' => (float) ($model->amount ?? 0),
+                        'status' => $status,
+                        'status_label' => $statusLabel,
+                        'created_by' => $requesterName,
+                        'created_at' => $processedAt,
+                        'updated_at' => $processedAt,
+                        'processed_at' => $processedAt,
+                        'original_created_at' => $model->created_at?->toISOString(),
+                        'project_id' => $projectId,
+                        'project_name' => $projectName,
+                        'route' => "/projects/{$projectId}/payments",
+                        'can_approve' => false,
+                        'approval_level' => 'history',
+                        'role_group' => 'customer',
+                        'attachments' => $this->formatAttachments($model),
+                        'attachments_count' => method_exists($model, 'attachments') && $model->attachments ? $model->attachments->count() : 0,
+                    ];
+                }
+            } elseif ($model instanceof Attendance) {
+                if ($showHR) {
+                    $item = [
+                        'id' => $model->id,
+                        'approval_id' => $approval->id,
+                        'type' => 'attendance',
+                        'title' => 'Chấm công: ' . ($model->user->name ?? 'Nhân viên'),
+                        'subtitle' => $model->date ?? 'Hôm nay',
+                        'amount' => 0,
+                        'status' => $status,
+                        'status_label' => $statusLabel,
+                        'created_by' => $requesterName,
+                        'created_at' => $processedAt,
+                        'updated_at' => $processedAt,
+                        'processed_at' => $processedAt,
+                        'original_created_at' => $model->created_at?->toISOString(),
+                        'project_id' => null,
+                        'route' => "/hr/attendance",
+                        'can_approve' => false,
+                        'approval_level' => 'history',
+                        'role_group' => 'hr',
+                        'attachments' => [],
+                        'attachments_count' => 0,
+                    ];
+                }
+            }
+
+            if ($item) {
+                $processedKeys[$item['type'] . '_' . $item['id']] = true;
+                $recentActions->push($item);
+            }
+        }
+
+        // 2. Fallback for any legacy approved items not present in central approvals table
         if ($showManagement || $showAccountant) {
-            foreach ($recent['costs'] as $item) {
-                $isMgmt = str_contains($item->status, 'management');
-                if (($isMgmt && $showManagement) || (!$isMgmt && $showAccountant)) {
-                    $recentActions->push($this->mapCostToItem($item, $item->project_id ? 'project_cost' : 'company_cost', false, false));
+            foreach ($recent['costs'] ?? [] as $c) {
+                $k = ($c->project_id ? 'project_cost' : 'company_cost') . '_' . $c->id;
+                if (!isset($processedKeys[$k])) {
+                    $isMgmt = str_contains($c->status, 'management');
+                    $costItem = $this->mapCostToItem($c, $c->project_id ? 'project_cost' : 'company_cost', false, false);
+                    $processedTime = $c->updated_at?->toISOString() ?? $c->created_at->toISOString();
+                    $costItem['created_at'] = $processedTime;
+                    $costItem['updated_at'] = $processedTime;
+                    $costItem['processed_at'] = $processedTime;
+                    $costItem['original_created_at'] = $c->created_at?->toISOString();
+                    $costItem['role_group'] = $isMgmt ? 'management' : 'accountant';
+                    $recentActions->push($costItem);
+                    $processedKeys[$k] = true;
                 }
             }
-            foreach ($recent['material_bills'] ?? [] as $item) {
-                $recentActions->push(['id' => $item->id, 'type' => 'material_bill', 'title' => 'Vật tư: ' . ($item->bill_number ?? "#{$item->id}"), 'subtitle' => $item->project->name ?? 'Dự án', 'amount' => (float) ($item->total_amount ?? 0), 'status' => $item->status, 'status_label' => $this->getStatusLabel($item->status), 'created_at' => $item->updated_at->toISOString(), 'approval_level' => 'history']);
-            }
-            foreach ($recent['payrolls'] ?? [] as $item) {
-                $recentActions->push(['id' => $item->id, 'type' => 'payroll', 'title' => 'Phiếu lương: ' . ($item->payroll_number ?? "#{$item->id}"), 'subtitle' => $item->user->name ?? 'Nhân viên', 'amount' => (float) ($item->net_salary ?? 0), 'status' => $item->status, 'status_label' => $this->getStatusLabel($item->status), 'created_at' => $item->updated_at->toISOString(), 'approval_level' => 'history']);
-            }
-            foreach ($recent['sub_payments'] ?? [] as $item) {
-                $recentActions->push(['id' => $item->id, 'type' => 'sub_payment', 'title' => 'TT NTP: ' . ($item->subcontractor->name ?? "#{$item->id}"), 'subtitle' => $item->project->name ?? 'Dự án', 'amount' => (float) ($item->amount ?? 0), 'status' => $item->status, 'status_label' => $this->getStatusLabel($item->status), 'created_at' => $item->updated_at->toISOString(), 'approval_level' => 'history']);
-            }
-            foreach ($recent['equipment_rentals'] ?? [] as $item) {
-                $recentActions->push(['id' => $item->id, 'type' => 'equipment_rental', 'title' => 'Thuê TB: ' . ($item->equipment_name ?: ($item->equipment->name ?? 'N/A')), 'subtitle' => $item->project->name ?? 'Dự án', 'amount' => (float) ($item->total_cost ?? 0), 'status' => $item->status, 'status_label' => $this->getStatusLabel($item->status), 'created_at' => $item->updated_at->toISOString(), 'approval_level' => 'history']);
-            }
-            foreach ($recent['equipment_purchases'] ?? [] as $item) {
-                if (!$item->relationLoaded('items')) {
-                    $item->load('items');
+            foreach ($recent['material_bills'] ?? [] as $mb) {
+                $k = 'material_bill_' . $mb->id;
+                if (!isset($processedKeys[$k])) {
+                    $processedTime = $mb->updated_at?->toISOString() ?? $mb->created_at->toISOString();
+                    $recentActions->push([
+                        'id' => $mb->id, 'type' => 'material_bill', 'title' => 'Vật tư: ' . ($mb->bill_number ?? "#{$mb->id}"),
+                        'subtitle' => $mb->project->name ?? 'Dự án', 'amount' => (float) ($mb->total_amount ?? 0),
+                        'status' => $mb->status, 'status_label' => $this->getStatusLabel($mb->status),
+                        'created_at' => $processedTime, 'updated_at' => $processedTime, 'processed_at' => $processedTime,
+                        'original_created_at' => $mb->created_at?->toISOString(),
+                        'approval_level' => 'history', 'role_group' => str_contains($mb->status, 'management') ? 'management' : 'accountant',
+                        'attachments' => $this->formatAttachments($mb), 'attachments_count' => method_exists($mb, 'attachments') && $mb->attachments ? $mb->attachments->count() : 0,
+                    ]);
+                    $processedKeys[$k] = true;
                 }
-                $itemNames = $item->items->map(fn($it) => "{$it->name} ({$it->quantity} " . ($it->unit ?: 'cái') . ")")->implode(', ');
-                if (empty($itemNames)) {
-                    $itemNames = 'Mua thiết bị mới';
-                }
-                if (mb_strlen($itemNames) > 100) {
-                    $itemNames = mb_substr($itemNames, 0, 97) . '...';
-                }
-                $recentActions->push(['id' => $item->id, 'type' => 'equipment_purchase', 'title' => 'Mua TB: ' . $itemNames, 'subtitle' => $item->project_id ? (($item->project->code ?? '') . ' - ' . ($item->project->name ?? 'Dự án')) : 'Kho thiết bị công ty', 'amount' => (float) ($item->total_amount ?? 0), 'status' => $item->status, 'status_label' => $this->getStatusLabel($item->status), 'created_at' => $item->updated_at->toISOString(), 'approval_level' => 'history']);
             }
         }
 
-        if ($showManagement) {
-            foreach ($recent['additional_costs'] ?? [] as $item) {
-                $recentActions->push(['id' => $item->id, 'type' => 'additional_cost', 'title' => 'Phát sinh: ' . $item->name, 'subtitle' => $item->project->name ?? 'Dự án', 'amount' => (float) $item->amount, 'status' => $item->status, 'status_label' => $this->getStatusLabel($item->status), 'created_at' => $item->updated_at->toISOString(), 'approval_level' => 'history']);
-            }
-        }
-
-        if ($showPM) {
-            foreach ($recent['change_requests'] ?? [] as $item) {
-                $recentActions->push(['id' => $item->id, 'type' => 'change_request', 'title' => 'CR: ' . $item->title, 'subtitle' => $item->project->name ?? 'Dự án', 'amount' => 0, 'status' => $item->status, 'status_label' => $this->getStatusLabel($item->status), 'created_at' => $item->updated_at->toISOString(), 'approval_level' => 'history']);
-            }
-            foreach ($recent['budgets'] ?? [] as $item) {
-                $recentActions->push(['id' => $item->id, 'type' => 'budget', 'title' => 'Ngân sách: ' . ($item->project->name ?? 'Dự án'), 'subtitle' => 'Phiên bản ' . ($item->version ?? 1), 'amount' => (float) ($item->total_budget ?? 0), 'status' => $item->status, 'status_label' => $this->getStatusLabel($item->status), 'created_at' => $item->updated_at->toISOString(), 'approval_level' => 'history']);
-            }
-            foreach ($recent['maintenances'] ?? [] as $item) {
-                $recentActions->push(['id' => $item->id, 'type' => 'maintenance', 'title' => 'Bảo trì: ' . ($item->project->name ?? 'Dự án'), 'subtitle' => $item->maintenance_date?->format('d/m/Y') ?? 'N/A', 'amount' => 0, 'status' => $item->status, 'status_label' => $this->getStatusLabel($item->status), 'created_at' => $item->updated_at->toISOString(), 'approval_level' => 'history']);
-            }
-            foreach ($recent['warranties'] ?? [] as $item) {
-                $recentActions->push(['id' => $item->id, 'type' => 'warranty', 'title' => 'Bảo hành: ' . ($item->project->name ?? 'Dự án'), 'subtitle' => $item->handover_date?->format('d/m/Y') ?? 'N/A', 'amount' => 0, 'status' => $item->status, 'status_label' => $this->getStatusLabel($item->status), 'created_at' => $item->updated_at->toISOString(), 'approval_level' => 'history']);
-            }
-        }
-
-        if ($showSupervisor || $showCustomer || $showPM) {
-            foreach ($recent['acceptances'] ?? [] as $item) {
-                $recentActions->push(['id' => $item->id, 'type' => 'acceptance', 'title' => 'Nghiệm thu: ' . ($item->name ?? "#{$item->id}"), 'subtitle' => $item->project->name ?? 'Dự án', 'amount' => 0, 'status' => $item->workflow_status ?? $item->status, 'status_label' => $this->getStatusLabel($item->workflow_status ?? $item->status), 'created_at' => $item->updated_at->toISOString(), 'approval_level' => 'history']);
-            }
-            foreach ($recent['sub_acceptances'] ?? [] as $item) {
-                $recentActions->push(['id' => $item->id, 'type' => 'sub_acceptance', 'title' => 'NT NTP: ' . ($item->subcontractor->name ?? "#{$item->id}"), 'subtitle' => $item->project->name ?? 'Dự án', 'amount' => 0, 'status' => $item->status, 'status_label' => $this->getStatusLabel($item->status), 'created_at' => $item->updated_at->toISOString(), 'approval_level' => 'history']);
-            }
-            foreach ($recent['supplier_acceptances'] ?? [] as $item) {
-                $recentActions->push(['id' => $item->id, 'type' => 'supplier_acceptance', 'title' => 'NT NCC: ' . ($item->supplier->name ?? "#{$item->id}"), 'subtitle' => $item->project->name ?? 'Dự án', 'amount' => 0, 'status' => $item->status, 'status_label' => $this->getStatusLabel($item->status), 'created_at' => $item->updated_at->toISOString(), 'approval_level' => 'history']);
-            }
-        }
-
-        if ($showCustomer) {
-            foreach ($recent['contracts'] ?? [] as $item) {
-                $recentActions->push(['id' => $item->id, 'type' => 'contract', 'title' => 'Hợp đồng: ' . ($item->contract_number ?? "#{$item->id}"), 'subtitle' => $item->project->name ?? 'Dự án', 'amount' => (float) ($item->value ?? 0), 'status' => $item->status, 'status_label' => $this->getStatusLabel($item->status), 'created_at' => $item->updated_at->toISOString(), 'approval_level' => 'history']);
-            }
-            foreach ($recent['project_payments'] ?? [] as $item) {
-                $recentActions->push(['id' => $item->id, 'type' => 'payment', 'title' => 'Cấp tiền: ' . ($item->project->name ?? "#{$item->id}"), 'subtitle' => $item->project->name ?? 'Dự án', 'amount' => (float) ($item->amount ?? 0), 'status' => $item->status, 'status_label' => $this->getStatusLabel($item->status), 'created_at' => $item->updated_at->toISOString(), 'approval_level' => 'history']);
-            }
-        }
-
-        return $recentActions->sortByDesc('created_at')->values()->all();
+        // Strictly sort by processed_at / updated_at DESCENDING (newest processed first)
+        return $recentActions->sortByDesc(fn($i) => $i['processed_at'] ?? $i['updated_at'] ?? $i['created_at'])->values()->all();
     }
 
     /**
