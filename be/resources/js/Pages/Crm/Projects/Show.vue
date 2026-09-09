@@ -4210,7 +4210,7 @@
            <a-popconfirm v-if="can('cost.delete') && ['draft', 'rejected'].includes(costDetailRecord.status)" title="Xóa phiếu chi này?" @confirm="deleteCost(costDetailRecord)">
              <a-button danger type="text"><DeleteOutlined /> Xóa phiếu</a-button>
            </a-popconfirm>
-           <a-button v-if="can('cost.update') && costDetailRecord.status === 'draft'" @click="openCostModal(costDetailRecord)"><EditOutlined /> Sửa</a-button>
+           <a-button v-if="(can('cost.update') || can('material.update')) && costDetailRecord.status === 'draft'" @click="handleEditCost(costDetailRecord)"><EditOutlined /> Sửa</a-button>
         </div>
         <div class="flex gap-2">
           <template v-if="costDetailRecord.status === 'rejected'">
@@ -10254,7 +10254,48 @@ const handleCostCreateMenu = ({ key }) => {
     openCostModal(null)
   }
 }
+
+const getCostLinkedMaterialBill = (costRecord) => {
+  if (!costRecord) return null
+  const billId = costRecord.material_bill_id || costRecord.material_bill?.id || costRecord.materialBill?.id
+  if (billId && materialBills.value?.length) {
+    const found = materialBills.value.find(b => Number(b.id) === Number(billId))
+    if (found) return found
+  }
+  const mb = costRecord.material_bill || costRecord.materialBill
+  if (mb) {
+    return {
+      ...mb,
+      cost_group_id: mb.cost_group_id || costRecord.cost_group_id,
+      items: mb.items || []
+    }
+  }
+  return null
+}
+
+const handleEditCost = (c) => {
+  if (!c) return
+  if (c.material_bill_id || c.material_bill || c.materialBill) {
+    const bill = getCostLinkedMaterialBill(c)
+    if (bill) {
+      showCostDetail.value = false
+      openBillModal(bill)
+      return
+    }
+  }
+  openCostModal(c)
+}
+
 const openCostModal = (c) => {
+  if (c && (c.material_bill_id || c.material_bill || c.materialBill)) {
+    const bill = getCostLinkedMaterialBill(c)
+    if (bill) {
+      showCostDetail.value = false
+      openBillModal(bill)
+      return
+    }
+  }
+
   editingCost.value = c
   modalFiles.value = []
 
@@ -10427,15 +10468,9 @@ const viewCostDrawer = (c) => {
 
 const getCostMaterialBillItems = (costRecord) => {
   if (!costRecord) return []
-  const mb = costRecord.material_bill || costRecord.materialBill
-  if (mb && mb.items && mb.items.length) {
-    return mb.items
-  }
-  if (costRecord.material_bill_id && materialBills.value?.length) {
-    const found = materialBills.value.find(b => Number(b.id) === Number(costRecord.material_bill_id))
-    if (found && found.items && found.items.length) {
-      return found.items
-    }
+  const bill = getCostLinkedMaterialBill(costRecord)
+  if (bill && bill.items && bill.items.length) {
+    return bill.items
   }
   return []
 }
@@ -12720,13 +12755,16 @@ const openBillModal = (record = null) => {
       supplier_id: record.supplier_id,
       cost_group_id: record.cost_group_id,
       notes: record.notes || '',
-      items: (record.items || []).map(i => ({
-        material_id: i.material_id,
-        quantity: i.quantity,
-        unit_price: i.unit_price,
-        _name: i.material?.name || '—',
-        _unit: i.material?.unit || ''
-      })),
+      items: (record.items || []).map(i => {
+        const mat = i.material || (props.materials || []).find(m => Number(m.id) === Number(i.material_id))
+        return {
+          material_id: i.material_id,
+          quantity: i.quantity,
+          unit_price: i.unit_price,
+          _name: mat?.name || i.material?.name || '—',
+          _unit: mat?.unit || i.material?.unit || ''
+        }
+      }),
       deleted_attachment_ids: []
     }
   } else {

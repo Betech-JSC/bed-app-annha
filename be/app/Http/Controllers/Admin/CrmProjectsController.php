@@ -271,7 +271,7 @@ class CrmProjectsController extends Controller
                         'managementApprover:id,name',
                         'accountantApprover:id,name',
                         'materialBill' => function($q) {
-                            $q->select('id', 'bill_number', 'bill_date', 'notes', 'supplier_id', 'total_amount')
+                            $q->select('id', 'project_id', 'cost_group_id', 'status', 'bill_number', 'bill_date', 'notes', 'supplier_id', 'total_amount')
                               ->with([
                                   'supplier:id,name,phone',
                                   'items.material:id,name,unit,code',
@@ -526,6 +526,14 @@ class CrmProjectsController extends Controller
         // Draft-only guard (matching APP — allow SuperAdmin override)
         if (!($user && method_exists($user, 'isSuperAdmin') && $user->isSuperAdmin()) && $cost->status !== 'draft') {
             return back()->with('error', 'Chỉ có thể xóa phiếu chi ở trạng thái nháp.');
+        }
+
+        if ($cost->material_bill_id) {
+            $bill = \App\Models\MaterialBill::find($cost->material_bill_id);
+            if ($bill) {
+                $this->materialBillService->delete($bill);
+                return back()->with('success', 'Đã xóa phiếu vật tư.');
+            }
         }
 
         $cost->delete();
