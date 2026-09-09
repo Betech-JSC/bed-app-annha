@@ -18,10 +18,35 @@ class Notification extends Model
     protected static function booted()
     {
         static::created(function ($notification) {
+            $driver = config('broadcasting.default');
+            if ($driver === 'null' || $driver === 'log' || empty($driver)) {
+                return;
+            }
+
+            // Circuit breaker: nhanh chóng kiểm tra xem server WebSocket có mở cổng không (tránh cURL timeout 2s mỗi user)
+            static $socketAvailable = null;
+            if ($socketAvailable === false) {
+                return;
+            }
+
+            if ($socketAvailable === null) {
+                $host = config('broadcasting.connections.pusher.options.host', '127.0.0.1');
+                $port = (int) config('broadcasting.connections.pusher.options.port', 9000);
+                $fp = @fsockopen($host, $port, $errno, $errstr, 0.05);
+                if (is_resource($fp)) {
+                    fclose($fp);
+                    $socketAvailable = true;
+                } else {
+                    $socketAvailable = false;
+                    \Log::info("Broadcast server {$host}:{$port} is offline. Skipping WebSocket broadcast for this request.");
+                    return;
+                }
+            }
+
             try {
                 broadcast(new \App\Events\NotificationSent($notification));
             } catch (\Exception $e) {
-                \Log::error('Failed to broadcast notification: ' . $e->getMessage(), [
+                \Log::warning('Failed to broadcast notification: ' . $e->getMessage(), [
                     'notification_id' => $notification->id,
                     'user_id' => $notification->user_id
                 ]);

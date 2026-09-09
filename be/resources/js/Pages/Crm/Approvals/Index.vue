@@ -774,7 +774,7 @@
   </a-modal>
 
   <!-- Accountant Quick Approval Modal with mandatory file upload -->
-  <a-modal v-model:open="showConfirmApprovalModal" title="Kế toán xác nhận phê duyệt" @ok="confirmApproveAccountant" ok-text="Xác nhận" cancel-text="Hủy" centered class="crm-modal" :ok-button-props="{ disabled: !confirmApprovalFiles.length || confirmApprovalLoading }" :confirm-loading="confirmApprovalLoading">
+  <a-modal v-model:open="showConfirmApprovalModal" title="Kế toán xác nhận phê duyệt" @ok="confirmApproveAccountant" ok-text="Xác nhận" cancel-text="Hủy" centered class="crm-modal" :ok-button-props="{ disabled: (!confirmApprovalFiles.length && !hasConfirmApprovalTargetAttachments) || confirmApprovalLoading }" :confirm-loading="confirmApprovalLoading">
     <div class="p-4 space-y-4">
       <div class="bg-blue-50 p-3 rounded-xl border border-blue-100 flex items-center gap-3">
         <div class="w-10 h-10 rounded-full bg-blue-500 text-white flex items-center justify-center shadow-lg"><InfoCircleOutlined /></div>
@@ -856,9 +856,13 @@
               </a-button>
             </div>
           </div>
-          <div v-else class="text-[10px] text-red-500 pl-1 mt-1 font-medium flex items-center gap-1">
+          <div v-if="!confirmApprovalFiles.length && !hasConfirmApprovalTargetAttachments" class="text-[10px] text-red-500 pl-1 mt-1 font-medium flex items-center gap-1">
             <span class="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse"></span>
             * Vui lòng đính kèm chứng từ chuyển khoản để hoàn tất xác nhận.
+          </div>
+          <div v-else-if="!confirmApprovalFiles.length && hasConfirmApprovalTargetAttachments" class="text-[10px] text-emerald-600 pl-1 mt-1 font-medium flex items-center gap-1">
+            <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+            Đã có chứng từ được đính kèm sẵn. Bạn có thể đính kèm thêm chứng từ mới hoặc bấm xác nhận luôn.
           </div>
         </div>
       </div>
@@ -1017,6 +1021,13 @@ const confirmApprovalTarget = ref(null)
 const confirmApprovalType = ref('')
 const confirmApprovalFiles = ref([])
 const confirmApprovalLoading = ref(false)
+
+const hasConfirmApprovalTargetAttachments = computed(() => {
+  if (!confirmApprovalTarget.value) return false
+  const atts = confirmApprovalTarget.value.attachments
+  if (Array.isArray(atts) && atts.length > 0) return true
+  return (confirmApprovalTarget.value.attachments_count || 0) > 0
+})
 
 const typeColors = {
   project_cost: 'blue',
@@ -1573,7 +1584,7 @@ const handleDeleteAttachment = (file) => {
 
 const confirmApproveAccountant = () => {
   if (confirmApprovalLoading.value) return
-  if (!confirmApprovalFiles.value.length) {
+  if (!confirmApprovalFiles.value.length && !hasConfirmApprovalTargetAttachments.value) {
     message.warning('Vui lòng chọn ít nhất một chứng từ chuyển khoản.')
     return
   }

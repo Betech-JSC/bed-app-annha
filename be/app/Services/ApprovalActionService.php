@@ -140,7 +140,7 @@ class ApprovalActionService
                 case 'sub_payment_confirm':
                     $p = SubcontractorPayment::findOrFail($id);
                     if (request()->filled('notes')) {
-                        $p->notes = ($p->notes ? $p->notes . "\n" : '') . "Kế toán: " . request('notes');
+                        $p->description = ($p->description ? $p->description . "\n" : '') . "Kế toán: " . request('notes');
                         $p->save();
                     }
                     $this->financialService->processSubPayment($p, $params, $user);

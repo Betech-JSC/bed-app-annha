@@ -62,6 +62,13 @@ class AuthController extends Controller
                 ];
             })->toArray();
 
+            // Kèm sẵn permissions để Frontend vào thẳng ứng dụng không cần gọi thêm API
+            if ($user->owner || $user->isAdmin() || $user->isSuperAdmin()) {
+                $userData['permissions'] = ['*'];
+            } else {
+                $userData['permissions'] = $user->getPermissionsArray();
+            }
+
             return ApiResponse::success([
                 'user' => $userData,
             ], 'User Login successful');

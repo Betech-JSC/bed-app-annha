@@ -374,7 +374,7 @@ class CrmFinanceController extends Controller
                 $this->crmRequire($user, Permissions::COMPANY_COST_APPROVE_ACCOUNTANT);
                 // Mandatorily attach uploaded files to the Company Cost
                 $request->merge(['description' => 'after']);
-                $this->attachmentService->handleCrmUpload($request, $cost, "company-costs/{$cost->id}", true);
+                $this->attachmentService->handleCrmUpload($request, $cost, "company-costs/{$cost->id}", false);
                 $this->financialService->approveCostByAccountant($cost, [], $user);
             } else {
                 throw new \Exception('Trạng thái không hợp lệ để duyệt.');

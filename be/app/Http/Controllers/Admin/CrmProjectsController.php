@@ -2337,10 +2337,10 @@ class CrmProjectsController extends Controller
             // Mandatorily attach uploaded files to the payment
 
             $request->merge(['description' => 'after']);
-            $this->attachFilesToEntity($request, $payment, "sub-payments/{$project->id}/{$payment->id}", true);
+            $this->attachFilesToEntity($request, $payment, "sub-payments/{$project->id}/{$payment->id}", false);
 
             if ($request->filled('notes')) {
-                $payment->notes = ($payment->notes ? $payment->notes . "\n" : '') . "Kế toán: " . $request->notes;
+                $payment->description = ($payment->description ? $payment->description . "\n" : '') . "Kế toán: " . $request->notes;
                 $payment->save();
             }
 

@@ -210,7 +210,7 @@ class CrmApprovalController extends Controller
 
         try {
             // Mandatorily attach uploaded files to the Cost
-            $this->attachFilesToEntity($request, $cost, "costs/{$cost->project_id}/{$cost->id}", true);
+            $this->attachFilesToEntity($request, $cost, "costs/{$cost->project_id}/{$cost->id}", false);
 
             // Update budget item if provided
             if ($request->filled('budget_item_id')) {
@@ -456,7 +456,7 @@ class CrmApprovalController extends Controller
         try {
             // Mandatorily attach uploaded files to the payment
             $request->merge(['description' => 'after']);
-            $this->attachFilesToEntity($request, $payment, "sub-payments/{$payment->project_id}/{$payment->id}", true);
+            $this->attachFilesToEntity($request, $payment, "sub-payments/{$payment->project_id}/{$payment->id}", false);
 
             // Link to budget if provided (pre-processing before service call)
             if ($request->has('budget_item_id')) {
@@ -499,7 +499,7 @@ class CrmApprovalController extends Controller
             }
             // Mandatorily attach uploaded files to the Material Bill if status is pending_accountant (Accountant step)
             $request->merge(['description' => 'after']);
-            $this->attachFilesToEntity($request, $bill, "material-bills/{$bill->project_id}/{$bill->id}", true);
+            $this->attachFilesToEntity($request, $bill, "material-bills/{$bill->project_id}/{$bill->id}", false);
         } else {
             return back()->with('error', 'Phiếu vật tư không ở trạng thái chờ duyệt. Trạng thái hiện tại: ' . ($bill->status ?? 'Nháp'));
         }
@@ -554,7 +554,7 @@ class CrmApprovalController extends Controller
             // Mandatorily attach uploaded files to the Payroll if status is pending_accountant (Accountant step)
             try {
                 $request->merge(['description' => 'after']);
-                $this->attachFilesToEntity($request, $payroll, "payrolls/{$payroll->id}", true);
+                $this->attachFilesToEntity($request, $payroll, "payrolls/{$payroll->id}", false);
             } catch (\Exception $e) {
                 return back()->with('error', 'Yêu cầu đính kèm file chứng từ: ' . $e->getMessage());
             }
