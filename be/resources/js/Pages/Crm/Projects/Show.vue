@@ -9883,20 +9883,20 @@ const loadFinanceData = async () => {
   const errors = []
   try {
     const results = await Promise.allSettled([
-      apiGet(`/projects/${props.project.id}/cash-flow`),
-      apiGet(`/projects/${props.project.id}/profit-loss`),
-      apiGet(`/projects/${props.project.id}/budget-vs-actual`),
-      apiGet(`/projects/${props.project.id}/subcontractor-debt`),
-      apiGet(`/projects/${props.project.id}/warranty-retentions`),
+      axios.get(`/projects/${props.project.id}/finance/cash-flow`),
+      axios.get(`/projects/${props.project.id}/finance/profit-loss`),
+      axios.get(`/projects/${props.project.id}/finance/budget-vs-actual`),
+      axios.get(`/projects/${props.project.id}/finance/subcontractor-debt`),
+      axios.get(`/projects/${props.project.id}/finance/warranty-retentions`),
     ])
     const labels = ['Dòng tiền', 'Lãi/Lỗ', 'NS vs Thực chi', 'Công nợ NTP', 'Bảo hành']
     const refs = [cashFlowData, pnlData, bvaData, debtData, warrantyData]
     results.forEach((r, i) => {
       if (r.status === 'fulfilled') {
-        refs[i].value = r.value.data || {}
+        refs[i].value = r.value.data?.data || r.value.data || {}
       } else {
         refs[i].value = {}
-        errors.push(`${labels[i]}: ${r.reason?.message || 'Lỗi không xác định'}`)
+        errors.push(`${labels[i]}: ${r.reason?.response?.data?.message || r.reason?.message || 'Lỗi không xác định'}`)
         console.error(`Finance [${labels[i]}] error:`, r.reason)
       }
     })

@@ -515,6 +515,11 @@ Route::name('crm.')->middleware(['auth:admin'])->group(function () {
         Route::get('/{project}/materials/export', [CrmProjectsController::class, 'exportMaterialSummary'])->name('materials.export');
         Route::get('/{project}/finance/pnl/export', [CrmProjectsController::class, 'exportPnLSummary'])->name('finance.pnl.export');
         Route::get('/{project}/finance/cashflow/export', [CrmProjectsController::class, 'exportCashFlowSummary'])->name('finance.cashflow.export');
+        Route::get('/{project}/finance/cash-flow', [CrmProjectsController::class, 'getCashFlow'])->name('finance.cash-flow');
+        Route::get('/{project}/finance/profit-loss', [CrmProjectsController::class, 'getProfitLoss'])->name('finance.profit-loss');
+        Route::get('/{project}/finance/budget-vs-actual', [CrmProjectsController::class, 'getBudgetVsActual'])->name('finance.budget-vs-actual');
+        Route::get('/{project}/finance/subcontractor-debt', [CrmProjectsController::class, 'getSubcontractorDebt'])->name('finance.subcontractor-debt');
+        Route::get('/{project}/finance/warranty-retentions', [CrmProjectsController::class, 'getWarrantyRetentions'])->name('finance.warranty-retentions');
 
 
         // Attendance (CRM proxy for API AttendanceController — auth:admin)

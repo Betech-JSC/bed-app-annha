@@ -4846,6 +4846,46 @@ class CrmProjectsController extends Controller
         );
     }
 
+    public function getCashFlow(Request $request, string $projectId)
+    {
+        $project = Project::findOrFail($projectId);
+        $this->crmRequire(auth('admin')->user(), Permissions::FINANCE_VIEW, $project);
+        $data = app(\App\Services\FinanceService::class)->getCashFlow($project->id, $request->query('from'), $request->query('to'));
+        return response()->json(['success' => true, 'data' => $data]);
+    }
+
+    public function getProfitLoss(string $projectId)
+    {
+        $project = Project::findOrFail($projectId);
+        $this->crmRequire(auth('admin')->user(), Permissions::FINANCE_VIEW, $project);
+        $data = app(\App\Services\FinanceService::class)->getProfitLoss($project->id);
+        return response()->json(['success' => true, 'data' => $data]);
+    }
+
+    public function getBudgetVsActual(string $projectId)
+    {
+        $project = Project::findOrFail($projectId);
+        $this->crmRequire(auth('admin')->user(), Permissions::FINANCE_VIEW, $project);
+        $data = app(\App\Services\FinanceService::class)->getBudgetVsActual($project->id);
+        return response()->json(['success' => true, 'data' => $data]);
+    }
+
+    public function getSubcontractorDebt(string $projectId)
+    {
+        $project = Project::findOrFail($projectId);
+        $this->crmRequire(auth('admin')->user(), Permissions::FINANCE_VIEW, $project);
+        $data = app(\App\Services\FinanceService::class)->getSubcontractorDebt($project->id);
+        return response()->json(['success' => true, 'data' => $data]);
+    }
+
+    public function getWarrantyRetentions(string $projectId)
+    {
+        $project = Project::findOrFail($projectId);
+        $this->crmRequire(auth('admin')->user(), Permissions::FINANCE_VIEW, $project);
+        $data = app(\App\Services\FinanceService::class)->getWarrantyRetentions($project->id);
+        return response()->json(['success' => true, 'data' => $data]);
+    }
+
 
     // ===================================================================
     // HELPER — CRM Notification dispatch (matching APP NotificationService)

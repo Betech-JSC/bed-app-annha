@@ -618,13 +618,16 @@ class CrmDashboardController extends Controller
                 'rejected' => 'bị từ chối duyệt chi',
                 default => $c->status,
             };
+            $userName = $c->creator?->name ?? 'Hệ thống';
+            $projectName = $c->project?->name ? "Dự án: " . mb_substr($c->project->name, 0, 18) . "... • " : "";
+            $costName = $c->name ? (mb_strlen($c->name) > 25 ? mb_substr($c->name, 0, 25) . '...' : $c->name) : 'Khoản chi';
             $activities->push([
                 'type' => 'cost',
-                'title' => "Khoản chi '" . (mb_strlen($c->name) > 25 ? mb_substr($c->name, 0, 25) . '...' : $c->name) . "' " . $statusStr,
-                'subtitle' => ($c->project ? "Dự án: " . mb_substr($c->project->name, 0, 18) . "... • " : "") . "Số tiền: " . number_format($c->amount) . " đ",
-                'user' => $c->creator->name ?? 'Hệ thống',
+                'title' => "Khoản chi '" . $costName . "' " . $statusStr,
+                'subtitle' => $projectName . "Số tiền: " . number_format($c->amount ?? 0) . " đ",
+                'user' => $userName,
                 'time' => $c->created_at,
-                'avatar' => $c->creator->name ? mb_substr($c->creator->name, 0, 1) : 'C',
+                'avatar' => mb_substr($userName, 0, 1),
                 'color' => '#1B4F72'
             ]);
         }
@@ -636,10 +639,11 @@ class CrmDashboardController extends Controller
         }
         $payments = $paymentsQuery->get();
         foreach ($payments as $p) {
+            $projectName = $p->project?->name ? "Dự án: " . mb_substr($p->project->name, 0, 18) . "... • " : "";
             $activities->push([
                 'type' => 'payment',
                 'title' => "Khách hàng thanh toán",
-                'subtitle' => "Dự án: " . mb_substr($p->project->name, 0, 18) . "... • Số tiền: " . number_format($p->amount) . " đ",
+                'subtitle' => $projectName . "Số tiền: " . number_format($p->amount ?? 0) . " đ",
                 'user' => 'Kế toán',
                 'time' => $p->paid_date ? Carbon::parse($p->paid_date) : $p->updated_at,
                 'avatar' => 'K',
@@ -654,13 +658,15 @@ class CrmDashboardController extends Controller
         }
         $logs = $logsQuery->get();
         foreach ($logs as $l) {
+            $userName = $l->creator?->name ?? 'Giám sát';
+            $projectName = $l->project?->name ? "Dự án: " . mb_substr($l->project->name, 0, 18) . "... • " : "";
             $activities->push([
                 'type' => 'log',
                 'title' => "Cập nhật nhật ký thi công",
-                'subtitle' => "Dự án: " . mb_substr($l->project->name, 0, 18) . "... • Tiến độ đạt: {$l->completion_percentage}%",
-                'user' => $l->creator->name ?? 'Giám sát',
+                'subtitle' => $projectName . "Tiến độ đạt: {$l->completion_percentage}%",
+                'user' => $userName,
                 'time' => $l->log_date ? Carbon::parse($l->log_date) : $l->created_at,
-                'avatar' => $l->creator->name ? mb_substr($l->creator->name, 0, 1) : 'G',
+                'avatar' => mb_substr($userName, 0, 1),
                 'color' => '#F39C12'
             ]);
         }
