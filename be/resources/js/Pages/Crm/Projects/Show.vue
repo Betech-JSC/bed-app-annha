@@ -7473,7 +7473,7 @@
       </div>
     </template>
 
-    <div class="p-6 space-y-5">
+    <div class="p-6 space-y-5 max-h-[82vh] overflow-y-auto">
       <!-- Section 1: Bill Info -->
       <a-form layout="vertical">
         <a-row :gutter="16">
@@ -7490,54 +7490,54 @@
             </a-form-item>
           </a-col>
         </a-row>
-        <a-row :gutter="16">
-          <a-col :span="12">
-            <a-form-item label="Nhóm chi phí" class="mb-3">
-              <a-select v-model:value="billForm.cost_group_id" placeholder="Chọn nhóm chi phí" size="large" class="w-full">
-                <a-select-option v-for="g in costGroups" :key="g.id" :value="g.id">{{ g.name }}</a-select-option>
-              </a-select>
-            </a-form-item>
-          </a-col>
-          <a-col :span="12">
-            <a-form-item label="Ghi chú" class="mb-3">
-              <a-input v-model:value="billForm.notes" placeholder="Ghi chú (tùy chọn)" size="large" />
-            </a-form-item>
-          </a-col>
-        </a-row>
+        <a-form-item label="Ghi chú" class="mb-3">
+          <a-input v-model:value="billForm.notes" placeholder="Ghi chú (tùy chọn)" size="large" />
+        </a-form-item>
       </a-form>
 
       <!-- Section 2: Add item inline -->
-      <div class="border border-gray-200 rounded-xl p-4 bg-gray-50/50">
-        <div class="text-xs font-bold text-gray-500 uppercase tracking-wider mb-3">Thêm vật liệu vào phiếu</div>
-        <a-row :gutter="8" align="bottom">
-          <a-col :span="8">
-            <a-form-item label="Vật liệu" class="mb-2">
-              <a-select v-model:value="billItemForm.material_id" show-search option-filter-prop="label" placeholder="Chọn VL..." size="small" class="w-full" @change="onBillMaterialSelect">
-                <a-select-option v-for="m in materials" :key="m.id" :value="m.id" :label="m.name">{{ m.name }} <span class="text-gray-400 text-[10px]">({{ m.unit }})</span></a-select-option>
-              </a-select>
-            </a-form-item>
+      <div class="border border-blue-100/80 rounded-2xl p-4 bg-gradient-to-br from-slate-50/80 via-white to-blue-50/20 shadow-xs">
+        <div class="flex items-center justify-between mb-3 pb-2 border-b border-gray-100">
+          <div class="flex items-center gap-2">
+            <span class="w-2 h-2 rounded-full bg-blue-500"></span>
+            <span class="text-xs font-bold text-gray-700 uppercase tracking-wider">Thêm vật liệu vào phiếu</span>
+          </div>
+          <div v-if="detectedCostGroupName" class="flex items-center gap-1.5 text-xs bg-blue-50 text-blue-700 px-3 py-1 rounded-full border border-blue-200/60 font-medium">
+            <span>🏷️ Nhóm:</span>
+            <span class="font-bold text-blue-800">{{ detectedCostGroupName }}</span>
+            <span class="text-[10px] text-blue-600 bg-blue-100 px-1.5 py-0.5 rounded font-medium">Tự động</span>
+          </div>
+        </div>
+
+        <a-row :gutter="10" align="middle">
+          <a-col :span="9">
+            <div class="text-[11px] font-semibold text-gray-500 mb-1">Tên vật liệu</div>
+            <a-select v-model:value="billItemForm.material_id" show-search option-filter-prop="label" placeholder="Chọn vật tư..." size="middle" class="w-full" @change="onBillMaterialSelect">
+              <a-select-option v-for="m in materials" :key="m.id" :value="m.id" :label="m.name">{{ m.name }} <span class="text-gray-400 text-[10px]">({{ m.unit }})</span></a-select-option>
+            </a-select>
           </a-col>
           <a-col :span="4">
-            <a-form-item label="Số lượng" class="mb-2">
-              <a-input-number v-model:value="billItemForm.quantity" :min="0.01" size="small" class="w-full" @change="calcBillItemTotal" />
-            </a-form-item>
+            <div class="text-[11px] font-semibold text-gray-500 mb-1">Số lượng</div>
+            <a-input-number v-model:value="billItemForm.quantity" :min="0.01" size="middle" class="w-full" @change="calcBillItemTotal" placeholder="SL" />
           </a-col>
           <a-col :span="5">
-            <a-form-item label="Đơn giá" class="mb-2">
-              <a-input-number v-model:value="billItemForm.unit_price" :min="0" size="small" class="w-full" :formatter="v => `${v}`.replace(/\B(?=(\d{3})+(?!\d))/g, ',')" @change="calcBillItemTotal" />
-            </a-form-item>
+            <div class="text-[11px] font-semibold text-gray-500 mb-1">Đơn giá</div>
+            <a-input-number v-model:value="billItemForm.unit_price" :min="0" size="middle" class="w-full" :formatter="v => `${v}`.replace(/\B(?=(\d{3})+(?!\d))/g, ',')" @change="calcBillItemTotal" placeholder="Đơn giá" />
           </a-col>
-          <a-col :span="4">
-            <a-form-item label="Thành tiền" class="mb-2">
-              <div class="text-sm font-bold text-emerald-600 leading-8">{{ fmt(billItemForm.total_price) }}</div>
-            </a-form-item>
-          </a-col>
-          <a-col :span="3">
-            <a-form-item class="mb-2" label=" ">
-              <a-button type="primary" size="small" block @click="addBillItem" :disabled="!billItemForm.material_id || !billItemForm.quantity"><PlusOutlined /></a-button>
-            </a-form-item>
+          <a-col :span="6">
+            <div class="text-[11px] font-semibold text-gray-500 mb-1">Thành tiền</div>
+            <div class="text-sm font-extrabold text-emerald-600 truncate leading-8" :title="fmt(billItemForm.total_price)">
+              {{ fmt(billItemForm.total_price) }}
+            </div>
           </a-col>
         </a-row>
+
+        <div class="flex justify-end mt-3 pt-2.5 border-t border-gray-100">
+          <a-button type="primary" size="middle" @click="addBillItem" :disabled="!billItemForm.material_id || !billItemForm.quantity" class="bg-blue-600 hover:bg-blue-700 shadow-sm font-medium px-4">
+            <template #icon><PlusOutlined /></template>
+            Thêm vào danh sách
+          </a-button>
+        </div>
       </div>
 
       <!-- Section 3: Items list -->
@@ -7634,15 +7634,20 @@
 
           <!-- File List -->
           <div v-if="billFiles.length" class="space-y-1 mt-1">
-            <div v-for="(file, idx) in billFiles" :key="idx" class="flex items-center justify-between p-2 bg-blue-50/50 rounded-lg border border-blue-100/50">
-              <div class="flex items-center gap-2 min-w-0">
-                <PaperClipOutlined class="text-blue-400 text-xs" />
-                <span class="text-[10px] font-medium text-blue-700 truncate max-w-[200px]">{{ file.name }}</span>
-                <span class="text-[9px] text-gray-400">({{ formatFileSize(file.size) }})</span>
+            <div v-for="(file, idx) in billFiles" :key="idx" class="flex items-center justify-between p-2 bg-blue-50/50 rounded-lg border border-blue-100/50 hover:bg-blue-50 transition">
+              <div class="flex items-center gap-2 min-w-0 cursor-pointer" @click="previewLocalBillFile(file)" title="Nhấn để xem trước file này">
+                <PaperClipOutlined class="text-blue-500 text-xs" />
+                <span class="text-[11px] font-medium text-blue-700 truncate max-w-[240px] hover:underline">{{ file.name }}</span>
+                <span class="text-[10px] text-gray-400">({{ formatFileSize(file.size) }})</span>
               </div>
-              <a-button type="text" size="small" @click="billFiles.splice(idx, 1)" class="h-6 w-6 p-0 flex items-center justify-center">
-                <CloseOutlined class="text-[10px] text-gray-400 hover:text-red-500" />
-              </a-button>
+              <div class="flex items-center gap-1">
+                <a-button type="text" size="small" @click="previewLocalBillFile(file)" class="h-6 w-6 p-0 flex items-center justify-center text-blue-500 hover:text-blue-700 hover:bg-blue-100/60 rounded" title="Xem trước chứng từ">
+                  <EyeOutlined class="text-xs" />
+                </a-button>
+                <a-button type="text" size="small" @click="billFiles.splice(idx, 1)" class="h-6 w-6 p-0 flex items-center justify-center text-gray-400 hover:text-red-500 hover:bg-red-50 rounded" title="Xóa tệp này">
+                  <CloseOutlined class="text-[10px]" />
+                </a-button>
+              </div>
             </div>
           </div>
           <div v-else class="text-[10px] text-gray-400 mt-1 italic pl-1">Không bắt buộc đính kèm file</div>
@@ -7650,9 +7655,14 @@
       </div>
 
       <!-- Submit -->
-      <a-button v-if="billForm.items.length" type="primary" block size="large" :loading="submittingBill" @click="submitBillForm" :disabled="!billForm.bill_date">
-        <CheckOutlined /> {{ isEditBill ? 'Cập nhật phiếu nhập vật liệu' : 'Tạo phiếu nhập vật liệu' }}
-      </a-button>
+      <div class="pt-2">
+        <a-button type="primary" block size="large" :loading="submittingBill" @click="submitBillForm" :disabled="!billForm.items.length || !billForm.bill_date" class="shadow-sm font-semibold h-11">
+          <CheckOutlined /> {{ isEditBill ? 'Cập nhật phiếu nhập vật liệu' : 'Tạo phiếu nhập vật liệu' }}
+        </a-button>
+        <div v-if="!billForm.items.length" class="text-center text-xs text-amber-600 mt-2 font-medium bg-amber-50 py-1.5 px-3 rounded-lg border border-amber-200/60">
+          ⚠️ Vui lòng nhấn nút "+ Thêm vào danh sách" ở trên để đưa ít nhất 1 vật tư vào phiếu
+        </div>
+      </div>
     </div>
   </a-modal>
 
@@ -10679,6 +10689,20 @@ const openLocalFilePreview = (file) => {
   window.open(url, '_blank')
 }
 
+const previewLocalBillFile = (file) => {
+  if (!file) return
+  const blobUrl = URL.createObjectURL(file)
+  const pseudoFile = {
+    original_name: file.name,
+    file_name: file.name,
+    file_size: file.size,
+    file_url: blobUrl,
+    mime_type: file.type || '',
+    created_at: new Date().toISOString()
+  }
+  openFilePreview(pseudoFile)
+}
+
 const openFilePreview = async (file) => {
   previewFile.value = file
   previewLoading.value = true
@@ -12795,11 +12819,25 @@ const openBillModal = (record = null) => {
   showBillModal.value = true
 }
 
+const detectedCostGroupName = computed(() => {
+  const targetGroupId = billForm.value?.cost_group_id || 
+    (billForm.value?.items?.[0] ? (props.materials || []).find(x => x.id === billForm.value.items[0].material_id)?.cost_group_id : null) ||
+    (billItemForm.value?.material_id ? (props.materials || []).find(x => x.id === billItemForm.value.material_id)?.cost_group_id : null)
+  if (!targetGroupId) return ''
+  const g = (props.costGroups || []).find(x => x.id === targetGroupId)
+  return g ? g.name : ''
+})
+
 const onBillMaterialSelect = (id) => {
   const m = (props.materials || []).find(x => x.id === id)
-  if (m && m.unit_price) {
-    billItemForm.value.unit_price = m.unit_price
-    billItemForm.value.total_price = billItemForm.value.quantity * m.unit_price
+  if (m) {
+    if (m.unit_price) {
+      billItemForm.value.unit_price = m.unit_price
+      billItemForm.value.total_price = billItemForm.value.quantity * m.unit_price
+    }
+    if (m.cost_group_id) {
+      billForm.value.cost_group_id = m.cost_group_id
+    }
   }
 }
 
@@ -12810,6 +12848,9 @@ const calcBillItemTotal = () => {
 const addBillItem = () => {
   const m = (props.materials || []).find(x => x.id === billItemForm.value.material_id)
   if (!m) return
+  if (m.cost_group_id && !billForm.value.cost_group_id) {
+    billForm.value.cost_group_id = m.cost_group_id
+  }
   billForm.value.items.push({
     material_id: m.id,
     quantity: billItemForm.value.quantity,

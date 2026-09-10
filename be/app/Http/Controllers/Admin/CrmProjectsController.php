@@ -230,7 +230,7 @@ class CrmProjectsController extends Controller
         $customers = User::customers()->select('id', 'name', 'email', 'phone')->orderBy('name')->get();
         $costGroups = class_exists(\App\Models\CostGroup::class) ? \App\Models\CostGroup::where('is_active', true)->orderBy('name')->get(['id', 'name', 'code']) : [];
         $personnelRoles = class_exists(\App\Models\PersonnelRole::class) ? \App\Models\PersonnelRole::orderBy('name')->get(['id', 'name']) : [];
-        $materials = class_exists(\App\Models\Material::class) ? \App\Models\Material::select('id', 'name', 'code', 'unit', 'unit_price')->orderBy('name')->get() : [];
+        $materials = class_exists(\App\Models\Material::class) ? \App\Models\Material::select('id', 'name', 'code', 'unit', 'unit_price', 'cost_group_id')->orderBy('name')->get() : [];
         $suppliers = \App\Models\Supplier::select('id', 'name', 'phone', 'email')->orderBy('name')->get();
         $acceptanceTemplates = \App\Models\AcceptanceTemplate::with(['documents', 'images', 'criteria'])->select('id', 'name', 'standard', 'description')->orderBy('name')->get();
         $globalSubcontractors = class_exists(\App\Models\GlobalSubcontractor::class) ? \App\Models\GlobalSubcontractor::select('id', 'name', 'category', 'bank_name', 'bank_account_number', 'bank_account_name')->orderBy('name')->get() : [];

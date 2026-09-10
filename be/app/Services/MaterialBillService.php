@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\MaterialBill;
 use App\Models\MaterialBillItem;
+use App\Models\Material;
 use App\Models\Cost;
 use App\Models\Project;
 use App\Models\Attachment;
@@ -40,6 +41,14 @@ class MaterialBillService
         return DB::transaction(function () use ($data, $bill, $user) {
             $projectId = $data['project_id'] ?? ($bill ? $bill->project_id : null);
             
+            $costGroupId = $data['cost_group_id'] ?? null;
+            if (!$costGroupId && !empty($data['items'])) {
+                $firstMatId = $data['items'][0]['material_id'] ?? null;
+                if ($firstMatId) {
+                    $costGroupId = Material::where('id', $firstMatId)->value('cost_group_id');
+                }
+            }
+
             if (!$bill) {
                 // Auto-generate bill number if not provided (matching CRM logic)
                 $billNumber = $data['bill_number'] ?? $this->generateBillNumber($projectId);
@@ -49,7 +58,7 @@ class MaterialBillService
                     'supplier_id'   => $data['supplier_id'] ?? null,
                     'bill_number'   => $billNumber,
                     'bill_date'     => $data['bill_date'],
-                    'cost_group_id' => $data['cost_group_id'] ?? null,
+                    'cost_group_id' => $costGroupId,
                     'total_amount'  => 0, // Calculated below
                     'notes'         => $data['notes'] ?? null,
                     'status'        => 'draft',
@@ -62,7 +71,7 @@ class MaterialBillService
                 $bill->update([
                     'supplier_id'   => $data['supplier_id'] ?? $bill->supplier_id,
                     'bill_date'     => $data['bill_date'] ?? $bill->bill_date,
-                    'cost_group_id' => $data['cost_group_id'] ?? $bill->cost_group_id,
+                    'cost_group_id' => $costGroupId ?? $bill->cost_group_id,
                     'notes'         => $data['notes'] ?? $bill->notes,
                     'status'        => 'draft', // Reset to draft if was rejected
                 ]);
