@@ -189,12 +189,11 @@ class Subcontractor extends Model
             ->first();
             
         if ($mainCost) {
-            if ($this->payment_status === 'completed') {
-                $mainCost->status = 'approved';
-            } else {
-                $mainCost->status = 'pending';
+            $targetStatus = ($this->payment_status === 'completed') ? 'approved' : 'draft';
+            if ($mainCost->status !== $targetStatus) {
+                $mainCost->status = $targetStatus;
+                $mainCost->save();
             }
-            $mainCost->save();
         }
     }
 
