@@ -650,7 +650,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { Head, router, useForm, usePage } from '@inertiajs/vue3'
 import { Bar, Doughnut } from 'vue-chartjs'
 import {
@@ -834,6 +834,12 @@ const showDetail = (record) => {
   selectedCost.value = record
   drawerVisible.value = true
 }
+
+watch(() => props.selectedCost, (newVal) => {
+  if (newVal) {
+    showDetail(newVal)
+  }
+}, { immediate: true })
 
 const showConfirmCompanyCostModal = ref(false)
 const confirmCostTarget = ref(null)

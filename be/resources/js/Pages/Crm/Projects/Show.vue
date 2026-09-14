@@ -9195,7 +9195,36 @@ const checkAndOpenUrlTarget = () => {
   const urlParams = new URLSearchParams(window.location.search)
   const openId = urlParams.get('id')
   const tabParam = urlParams.get('tab')
+  const typeParam = urlParams.get('type')
   if (!openId) return
+
+  if (typeParam) {
+    const typeActions = {
+      material_bill: [materialBills, openMaterialDetail],
+      project_cost: [costs, openCostDetail],
+      sub_payment: [allSubcontractorPayments, openSubPaymentDetail],
+      subcontractor: [subcontractors, openSubDetail],
+      equipment_rental: [equipmentRentals, openRentalDetail],
+      asset_usage: [assetUsages, openUsageDetail],
+      acceptance: [acceptanceStages, openAcceptDetailModal],
+      sub_acceptance: [acceptanceStages, openAcceptDetailModal],
+      supplier_acceptance: [acceptanceStages, openAcceptDetailModal],
+      project_payment: [payments, openPaymentDetail],
+      defect: [defects, openDefectDetail],
+      defect_verify: [defects, openDefectDetail],
+      budget: [budgets, openBudgetDetail],
+      log: [logs, openLogDetailDrawer],
+    }
+    const action = typeActions[typeParam]
+    if (action) {
+      const item = (action[0].value || []).find(i => i.id == openId)
+      if (item) {
+        action[1](item)
+        autoOpenedUrlId.value = true
+      }
+      return
+    }
+  }
 
   // 1. Cost item / Project Cost (check costs first when tab is costs or project_cost)
   if (activeTab.value === 'costs' || tabParam === 'costs' || tabParam === 'project_cost') {

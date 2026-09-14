@@ -1168,7 +1168,8 @@ const activeItems = computed(() => {
   // Filter by category
   if (activeCategory.value !== 'all') {
     items = items.filter(i => {
-      if (activeCategory.value === 'finance') return ['project_cost', 'sub_payment', 'project_payment', 'additional_cost', 'material_bill', 'budget', 'equipment_rental', 'equipment_inventory', 'warehouse_export'].includes(i.type)
+      // Đảm bảo đầy đủ các loại phiếu tài chính (chi phí công ty, mua thiết bị, lương...)
+      if (activeCategory.value === 'finance') return ['project_cost', 'company_cost', 'sub_payment', 'project_payment', 'additional_cost', 'material_bill', 'budget', 'equipment_rental', 'equipment_purchase', 'equipment_inventory', 'warehouse_export', 'payroll'].includes(i.type)
       if (activeCategory.value === 'acceptance') return ['acceptance', 'sub_acceptance', 'supplier_acceptance', 'warranty'].includes(i.type)
       if (activeCategory.value === 'technical') return ['change_request', 'additional_cost', 'schedule_adjustment', 'defect', 'asset_usage', 'maintenance'].includes(i.type)
       if (activeCategory.value === 'hr') return ['attendance'].includes(i.type)
@@ -1178,7 +1179,8 @@ const activeItems = computed(() => {
 
   // Filter by status (pending / draft / all)
   if (activeStatus.value === 'pending') {
-    items = items.filter(i => ['pending', 'pending_management_approval', 'pending_accountant_approval', 'pending_management', 'pending_accountant', 'pending_return', 'submitted', 'under_review', 'project_manager_approved', 'supervisor_approved', 'fixed', 'customer_paid', 'customer_pending_approval', 'overdue', 'pending_customer'].includes(i.status))
+    // Bổ sung 'pending_accountant_confirmation' để không làm mất phiếu thanh toán NTP của kế toán
+    items = items.filter(i => ['pending', 'pending_management_approval', 'pending_accountant_approval', 'pending_accountant_confirmation', 'pending_management', 'pending_accountant', 'pending_return', 'submitted', 'under_review', 'project_manager_approved', 'supervisor_approved', 'fixed', 'customer_paid', 'customer_pending_approval', 'overdue', 'pending_customer'].includes(i.status))
   } else if (activeStatus.value === 'draft') {
     items = items.filter(i => i.status === 'draft')
   }
@@ -1269,33 +1271,33 @@ const getDetailUrl = (record) => {
   const pid = record.project_id
   const id = record.id
   const typeUrlMap = {
-    project_cost: pid ? `/projects/${pid}?tab=costs&id=${id}` : null,
+    project_cost: pid ? `/projects/${pid}?tab=costs&type=project_cost&id=${id}` : null,
     company_cost: `/finance/company-costs?id=${id}`, 
-    acceptance: pid ? `/projects/${pid}?tab=acceptance&id=${id}` : null,
-    change_request: pid ? `/projects/${pid}?tab=change_requests&id=${id}` : null,
-    additional_cost: pid ? `/projects/${pid}?tab=additional_costs&id=${id}` : null,
-    sub_payment: pid ? `/projects/${pid}?tab=subcontractors&id=${id}` : null,
-    contract: pid ? `/projects/${pid}?tab=contract&id=${id}` : null,
-    project_payment: pid ? `/projects/${pid}?tab=payments&id=${id}` : null,
-    material_bill: pid ? `/projects/${pid}?tab=costs&id=${id}` : null,
-    sub_acceptance: pid ? `/projects/${pid}?tab=subcontractors&id=${id}` : null,
-    supplier_acceptance: pid ? `/projects/${pid}?tab=subcontractors&id=${id}` : null,
-    construction_log: pid ? `/projects/${pid}?tab=logs&id=${id}` : null,
-    schedule_adjustment: pid ? `/projects/${pid}?tab=logs&id=${id}` : null,
-    defect: pid ? `/projects/${pid}?tab=defects&id=${id}` : null,
-    defect_verify: pid ? `/projects/${pid}?tab=defects&id=${id}` : null,
-    budget: pid ? `/projects/${pid}?tab=budgets&id=${id}` : null,
-    equipment_rental: pid ? `/projects/${pid}?tab=equipment&id=${id}` : null,
-    equipment_rental_return: pid ? `/projects/${pid}?tab=equipment&id=${id}` : null,
-    asset_usage: pid ? `/projects/${pid}?tab=equipment&id=${id}` : null,
-    asset_usage_return: pid ? `/projects/${pid}?tab=equipment&id=${id}` : null,
+    acceptance: pid ? `/projects/${pid}?tab=acceptance&type=acceptance&id=${id}` : null,
+    change_request: pid ? `/projects/${pid}?tab=change_requests&type=change_request&id=${id}` : null,
+    additional_cost: pid ? `/projects/${pid}?tab=additional_costs&type=additional_cost&id=${id}` : null,
+    sub_payment: pid ? `/projects/${pid}?tab=subcontractors&type=sub_payment&id=${id}` : null,
+    contract: pid ? `/projects/${pid}?tab=contract&type=contract&id=${id}` : null,
+    project_payment: pid ? `/projects/${pid}?tab=payments&type=project_payment&id=${id}` : null,
+    material_bill: pid ? `/projects/${pid}?tab=costs&type=material_bill&id=${id}` : null,
+    sub_acceptance: pid ? `/projects/${pid}?tab=subcontractors&type=sub_acceptance&id=${id}` : null,
+    supplier_acceptance: pid ? `/projects/${pid}?tab=subcontractors&type=supplier_acceptance&id=${id}` : null,
+    construction_log: pid ? `/projects/${pid}?tab=logs&type=log&id=${id}` : null,
+    schedule_adjustment: pid ? `/projects/${pid}?tab=logs&type=schedule_adjustment&id=${id}` : null,
+    defect: pid ? `/projects/${pid}?tab=defects&type=defect&id=${id}` : null,
+    defect_verify: pid ? `/projects/${pid}?tab=defects&type=defect&id=${id}` : null,
+    budget: pid ? `/projects/${pid}?tab=budgets&type=budget&id=${id}` : null,
+    equipment_rental: pid ? `/projects/${pid}?tab=equipment&type=equipment_rental&id=${id}` : null,
+    equipment_rental_return: pid ? `/projects/${pid}?tab=equipment&type=equipment_rental&id=${id}` : null,
+    asset_usage: pid ? `/projects/${pid}?tab=equipment&type=asset_usage&id=${id}` : null,
+    asset_usage_return: pid ? `/projects/${pid}?tab=equipment&type=asset_usage&id=${id}` : null,
     equipment_purchase: `/equipment?tab=approvals&id=${id}`,
     payroll: `/hr/payrolls?id=${id}`,
     warehouse_export: '/warehouse-inventory?tab=export_approvals',
     equipment_inventory: `/equipment?id=${id}`,
-    attendance: pid ? `/projects/${pid}?tab=attendance&id=${id}` : `/hr/attendance?id=${id}`,
-    maintenance: pid ? `/projects/${pid}?tab=technical&id=${id}` : null,
-    warranty: pid ? `/projects/${pid}?tab=acceptance&id=${id}` : null,
+    attendance: pid ? `/projects/${pid}?tab=attendance&type=attendance&id=${id}` : `/hr/attendance?id=${id}`,
+    maintenance: pid ? `/projects/${pid}?tab=maintenances&type=maintenance&id=${id}` : null,
+    warranty: pid ? `/projects/${pid}?tab=warranty&type=warranty&id=${id}` : null,
   }
   return typeUrlMap[record.type] || typeUrlMap[record._approveType] || null
 }
