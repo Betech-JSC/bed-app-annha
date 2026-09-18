@@ -7502,10 +7502,12 @@
             <span class="w-2 h-2 rounded-full bg-blue-500"></span>
             <span class="text-xs font-bold text-gray-700 uppercase tracking-wider">Thêm vật liệu vào phiếu</span>
           </div>
-          <div v-if="detectedCostGroupName" class="flex items-center gap-1.5 text-xs bg-blue-50 text-blue-700 px-3 py-1 rounded-full border border-blue-200/60 font-medium">
-            <span>🏷️ Nhóm:</span>
-            <span class="font-bold text-blue-800">{{ detectedCostGroupName }}</span>
-            <span class="text-[10px] text-blue-600 bg-blue-100 px-1.5 py-0.5 rounded font-medium">Tự động</span>
+          <div v-if="selectedItemCostGroupName" class="flex items-center gap-1.5 text-xs bg-blue-50 text-blue-700 px-3 py-1 rounded-full border border-blue-200/60 font-medium">
+            <span>🏷️ Nhóm vật tư:</span>
+            <span class="font-bold text-blue-800">{{ selectedItemCostGroupName }}</span>
+          </div>
+          <div v-else class="text-[11px] text-gray-400 font-medium italic">
+            ⚡ Tự động bóc tách nhóm chi phí
           </div>
         </div>
 
@@ -7548,7 +7550,10 @@
             <div class="flex items-center gap-3 flex-1 min-w-0">
               <div class="w-7 h-7 rounded-lg bg-orange-50 border border-orange-100 flex items-center justify-center text-xs font-bold text-orange-500">{{ i + 1 }}</div>
               <div class="min-w-0 flex-1">
-                <div class="text-sm font-semibold text-gray-700 truncate" :title="bi._name">{{ bi._name }}</div>
+                <div class="text-sm font-semibold text-gray-700 truncate flex items-center gap-1.5" :title="bi._name">
+                  <span>{{ bi._name }}</span>
+                  <span v-if="bi._cost_group_name" class="inline-block text-[10px] font-medium px-1.5 py-0.5 bg-blue-50 text-blue-600 rounded border border-blue-100/80">{{ bi._cost_group_name }}</span>
+                </div>
                 <div class="flex flex-wrap items-center gap-x-2 gap-y-1.5 mt-1.5">
                   <div class="flex items-center gap-1">
                     <span class="text-[10px] text-gray-400 font-bold uppercase mr-1">SL:</span>
@@ -7577,6 +7582,19 @@
         <div class="flex justify-between items-center mt-3 pt-3 border-t border-gray-200">
           <span class="text-sm font-semibold text-gray-600">Tổng cộng ({{ billForm.items.length }} vật liệu)</span>
           <span class="text-base font-extrabold text-emerald-600">{{ fmt(billForm.items.reduce((s,i) => s + i.quantity * i.unit_price, 0)) }}</span>
+        </div>
+
+        <!-- Phân bổ theo nhóm chi phí -->
+        <div v-if="billCostGroupBreakdown.length > 1" class="mt-2.5 p-2.5 bg-blue-50/40 rounded-xl border border-blue-100/60 text-xs">
+          <div class="text-[10px] uppercase font-bold text-blue-800 mb-1.5 flex items-center gap-1">
+            <span>⚡ Tự động bóc tách theo nhóm chi phí khi báo cáo:</span>
+          </div>
+          <div class="flex flex-wrap gap-1.5">
+            <span v-for="g in billCostGroupBreakdown" :key="g.name" class="inline-flex items-center gap-1 bg-white px-2 py-0.5 rounded-lg border border-blue-100 shadow-2xs text-[11px]">
+              <span class="text-gray-600">{{ g.name }}:</span>
+              <span class="font-bold text-emerald-700">{{ fmt(g.amount) }}</span>
+            </span>
+          </div>
         </div>
       </div>
       <div v-else class="text-center py-6">
@@ -12810,12 +12828,14 @@ const openBillModal = (record = null) => {
       notes: record.notes || '',
       items: (record.items || []).map(i => {
         const mat = i.material || (props.materials || []).find(m => Number(m.id) === Number(i.material_id))
+        const cg = mat?.cost_group_id ? (props.costGroups || []).find(g => Number(g.id) === Number(mat.cost_group_id)) : null
         return {
           material_id: i.material_id,
           quantity: i.quantity,
           unit_price: i.unit_price,
           _name: mat?.name || i.material?.name || '—',
-          _unit: mat?.unit || i.material?.unit || ''
+          _unit: mat?.unit || i.material?.unit || '',
+          _cost_group_name: cg ? cg.name : (mat?.cost_group?.name || '')
         }
       }),
       deleted_attachment_ids: []
@@ -12848,25 +12868,33 @@ const openBillModal = (record = null) => {
   showBillModal.value = true
 }
 
-const detectedCostGroupName = computed(() => {
-  const targetGroupId = billForm.value?.cost_group_id || 
-    (billForm.value?.items?.[0] ? (props.materials || []).find(x => x.id === billForm.value.items[0].material_id)?.cost_group_id : null) ||
-    (billItemForm.value?.material_id ? (props.materials || []).find(x => x.id === billItemForm.value.material_id)?.cost_group_id : null)
-  if (!targetGroupId) return ''
-  const g = (props.costGroups || []).find(x => x.id === targetGroupId)
+const selectedItemCostGroupName = computed(() => {
+  if (!billItemForm.value?.material_id) return ''
+  const m = (props.materials || []).find(x => x.id === billItemForm.value.material_id)
+  if (!m?.cost_group_id) return ''
+  const g = (props.costGroups || []).find(x => Number(x.id) === Number(m.cost_group_id))
   return g ? g.name : ''
+})
+
+const billCostGroupBreakdown = computed(() => {
+  const items = billForm.value?.items || []
+  if (!items.length) return []
+  const map = {}
+  items.forEach(i => {
+    const mat = (props.materials || []).find(m => Number(m.id) === Number(i.material_id))
+    const gid = mat?.cost_group_id || billForm.value?.cost_group_id || 0
+    const gname = i._cost_group_name || (props.costGroups || []).find(g => Number(g.id) === Number(gid))?.name || 'Vật tư khác'
+    if (!map[gname]) map[gname] = { name: gname, amount: 0 }
+    map[gname].amount += (Number(i.quantity) || 0) * (Number(i.unit_price) || 0)
+  })
+  return Object.values(map)
 })
 
 const onBillMaterialSelect = (id) => {
   const m = (props.materials || []).find(x => x.id === id)
-  if (m) {
-    if (m.unit_price) {
-      billItemForm.value.unit_price = m.unit_price
-      billItemForm.value.total_price = billItemForm.value.quantity * m.unit_price
-    }
-    if (m.cost_group_id) {
-      billForm.value.cost_group_id = m.cost_group_id
-    }
+  if (m && m.unit_price) {
+    billItemForm.value.unit_price = m.unit_price
+    billItemForm.value.total_price = billItemForm.value.quantity * m.unit_price
   }
 }
 
@@ -12877,15 +12905,14 @@ const calcBillItemTotal = () => {
 const addBillItem = () => {
   const m = (props.materials || []).find(x => x.id === billItemForm.value.material_id)
   if (!m) return
-  if (m.cost_group_id && !billForm.value.cost_group_id) {
-    billForm.value.cost_group_id = m.cost_group_id
-  }
+  const cg = m.cost_group_id ? (props.costGroups || []).find(g => Number(g.id) === Number(m.cost_group_id)) : null
   billForm.value.items.push({
     material_id: m.id,
     quantity: billItemForm.value.quantity,
     unit_price: billItemForm.value.unit_price,
     _name: m.name,
     _unit: m.unit || '',
+    _cost_group_name: cg ? cg.name : (m.cost_group?.name || '')
   })
   billItemForm.value = { material_id: null, quantity: 1, unit_price: 0, total_price: 0 }
 }
