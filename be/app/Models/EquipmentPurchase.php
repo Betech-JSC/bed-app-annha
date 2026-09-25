@@ -62,9 +62,9 @@ class EquipmentPurchase extends Model
      */
     public function syncToCostTable(): void
     {
-        $costGroupId = \App\Models\CostGroup::where('code', 'equipment')
+        $costGroupId = \App\Models\CostGroup::whereIn('code', ['TBMM', 'equipment', 'TB'])
             ->orWhere('name', 'LIKE', '%Thiết bị%')
-            ->value('id') ?: \App\Models\CostGroup::first()?->id;
+            ->value('id');
 
         $costStatus = match($this->status) {
             'draft'              => 'draft',

@@ -143,9 +143,9 @@ class EquipmentRental extends Model
             $costStatus = 'approved';
         }
 
-        $costGroupId = \App\Models\CostGroup::where('code', 'TBMM')
+        $costGroupId = \App\Models\CostGroup::whereIn('code', ['TBMM', 'equipment', 'TB'])
             ->orWhere('name', 'LIKE', '%Thiết bị%')
-            ->value('id') ?: \App\Models\CostGroup::first()?->id;
+            ->value('id');
 
         Cost::updateOrCreate(
             ['equipment_rental_id' => $this->id],

@@ -254,7 +254,7 @@ class AdditionalCost extends Model
                 ->first();
         }
 
-        $costGroupId = $costGroup?->id ?: \App\Models\CostGroup::first()?->id;
+        $costGroupId = $costGroup?->id;
 
         $costStatus = match($this->status) {
             'pending', 'pending_approval' => 'pending_management_approval',

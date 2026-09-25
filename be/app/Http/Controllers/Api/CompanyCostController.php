@@ -95,6 +95,7 @@ class CompanyCostController extends Controller
             'unit' => 'nullable|string|max:50',
             'supplier_id' => 'nullable|exists:suppliers,id',
             'input_invoice_id' => 'nullable|exists:input_invoices,id',
+            'cost_group_id' => 'nullable|exists:cost_groups,id',
             'attachment_ids' => 'nullable|array',
             'attachment_ids.*' => 'exists:attachments,id',
         ]);
@@ -112,6 +113,7 @@ class CompanyCostController extends Controller
             'name' => $request->name,
             'amount' => $request->amount,
             'expense_category' => $request->expense_category,
+            'cost_group_id' => $request->cost_group_id,
             'cost_date' => $request->cost_date,
             'description' => $request->description,
             'quantity' => $request->quantity,
@@ -199,6 +201,7 @@ class CompanyCostController extends Controller
             'unit' => 'nullable|string|max:50',
             'supplier_id' => 'nullable|exists:suppliers,id',
             'input_invoice_id' => 'nullable|exists:input_invoices,id',
+            'cost_group_id' => 'nullable|exists:cost_groups,id',
             'attachment_ids' => 'nullable|array',
             'attachment_ids.*' => 'exists:attachments,id',
         ]);
@@ -215,6 +218,7 @@ class CompanyCostController extends Controller
             'name',
             'amount',
             'expense_category',
+            'cost_group_id',
             'cost_date',
             'description',
             'quantity',

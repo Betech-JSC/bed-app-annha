@@ -106,6 +106,24 @@ class InputInvoiceService
      */
     protected function syncToCost(InputInvoice $invoice, User $user): void
     {
+        // Xác định nhóm chi phí dựa trên nội dung hóa đơn, mặc định về Chi phí khác (CPK)
+        $costGroupId = null;
+        $category = 'other';
+        $searchTerms = mb_strtolower(($invoice->supplier_name ?? '') . ' ' . ($invoice->description ?? ''));
+
+        if (preg_match('/(vật liệu|xi măng|sắt|thép|gạch|cát|đá|sơn|bê tông)/ui', $searchTerms)) {
+            $costGroupId = \App\Models\CostGroup::where('code', 'VLXD')->orWhere('name', 'LIKE', '%Vật liệu%')->value('id');
+            $category = 'construction_materials';
+        } elseif (preg_match('/(thiết bị|máy móc|máy xúc|cẩu|giàn giáo)/ui', $searchTerms)) {
+            $costGroupId = \App\Models\CostGroup::whereIn('code', ['TBMM', 'equipment', 'TB'])->orWhere('name', 'LIKE', '%Thiết bị%')->value('id');
+            $category = 'equipment';
+        } elseif (preg_match('/(vận chuyển|cước|xe tải)/ui', $searchTerms)) {
+            $costGroupId = \App\Models\CostGroup::where('code', 'VC')->orWhere('name', 'LIKE', '%Vận chuyển%')->value('id');
+            $category = 'transportation';
+        } else {
+            $costGroupId = \App\Models\CostGroup::where('code', 'CPK')->orWhere('name', 'LIKE', '%Khác%')->value('id');
+        }
+
         $cost = Cost::updateOrCreate(
             ['input_invoice_id' => $invoice->id],
             [
@@ -113,8 +131,8 @@ class InputInvoiceService
                 'name' => "Hóa đơn đầu vào: " . ($invoice->supplier_name ?? 'N/A') . " (#" . ($invoice->invoice_number ?? 'N/A') . ")",
                 'amount' => $invoice->total_amount,
                 'cost_date' => $invoice->issue_date,
-                'category' => 'construction_materials',
-                'cost_group_id' => 1, // Vật liệu xây dựng
+                'category' => $category,
+                'cost_group_id' => $costGroupId,
                 'description' => "Đồng bộ từ hóa đơn đầu vào #" . $invoice->id,
                 'status' => 'approved',
                 'created_by' => $invoice->created_by,

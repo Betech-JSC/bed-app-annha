@@ -8569,21 +8569,9 @@ const materialBills = computed(() => {
   });
 })
 const getBillsForGroup = (groupId) => {
-  const group = props.costGroups?.find(g => g.id === groupId)
-  const isVLXD = group && group.code === 'VLXD'
-  
   return materialBills.value?.filter(b => {
     const bGroupId = b.cost_group_id || b.costGroup?.id
-    if (bGroupId === groupId) return true
-    
-    // Fallback: If group is VLXD, include bills with null or non-existent cost_group_id
-    if (isVLXD) {
-      if (bGroupId == null) return true
-      const groupExists = props.costGroups?.some(g => g.id === bGroupId)
-      if (!groupExists) return true
-    }
-    
-    return false
+    return Number(bGroupId) === Number(groupId)
   }) || []
 }
 
@@ -8594,7 +8582,7 @@ const getGroupTotalAmount = (groupId) => {
 const vlxdBills = computed(() => {
   return materialBills.value.filter(b => {
     const code = b.cost_group?.code || b.costGroup?.code
-    return !code || code === 'VLXD' || (code !== 'NC' && code !== 'CPQL')
+    return code === 'VLXD'
   })
 })
 const laborBills = computed(() => {
@@ -12846,14 +12834,10 @@ const openBillModal = (record = null) => {
     if (activeTab.value && activeTab.value.startsWith('cost_group_')) {
       const groupId = Number(activeTab.value.replace('cost_group_', ''))
       defaultGroup = props.costGroups?.find(g => g.id === groupId)
-    } else {
-      let defaultCode = 'VLXD'
-      if (activeTab.value === 'labor_cost') {
-        defaultCode = 'NC'
-      } else if (activeTab.value === 'management_cost') {
-        defaultCode = 'CPQL'
-      }
-      defaultGroup = props.costGroups?.find(g => g.code === defaultCode || g.name?.toLowerCase().includes(defaultCode === 'VLXD' ? 'vật liệu' : (defaultCode === 'NC' ? 'nhân công' : 'quản lý')))
+    } else if (activeTab.value === 'labor_cost') {
+      defaultGroup = props.costGroups?.find(g => g.code === 'NC' || g.name?.toLowerCase().includes('nhân công'))
+    } else if (activeTab.value === 'management_cost') {
+      defaultGroup = props.costGroups?.find(g => g.code === 'CPQL' || g.name?.toLowerCase().includes('quản lý'))
     }
     billForm.value = { 
       bill_date: dayjs().format('YYYY-MM-DD'), 
