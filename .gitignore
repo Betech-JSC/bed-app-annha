@@ -37,8 +37,6 @@ be/database/mysql_local/
 *.sqlite
 
 # Environment & Configs
-.env
-.env.*
 !.env.example
 .env.backup
 
@@ -46,7 +44,6 @@ be/database/mysql_local/
 .DS_Store
 **/ .DS_Store
 Thumbs.db
-.vscode/
 .idea/
 .claude/
 .gemini/

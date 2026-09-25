@@ -106,6 +106,21 @@
             ]"
           />
         </div>
+
+        <!-- Date Range Filter -->
+        <div class="filter-group">
+          <span class="filter-label"><CalendarOutlined /> Thời gian:</span>
+          <a-range-picker
+            v-model:value="dateRange"
+            format="DD/MM/YYYY"
+            value-format="YYYY-MM-DD"
+            :placeholder="['Từ ngày', 'Đến ngày']"
+            size="middle"
+            allow-clear
+            class="rounded-xl border-gray-200"
+            style="width: 240px"
+          />
+        </div>
       </div>
     </div>
   </a-spin>
@@ -899,6 +914,7 @@ import {
   ArrowRightOutlined,
   AppstoreOutlined,
   FilterOutlined,
+  CalendarOutlined,
   EyeOutlined,
   UserOutlined,
   CameraOutlined,
@@ -913,6 +929,7 @@ import {
   DeleteOutlined,
 } from '@ant-design/icons-vue'
 import { message, Modal } from 'ant-design-vue'
+import dayjs from 'dayjs'
 
 defineOptions({ layout: CrmLayout })
 
@@ -1002,6 +1019,7 @@ const getInitialRole = () => 'all'
 const activeRole = ref(getInitialRole())
 const activeCategory = ref('all')
 const activeStatus = ref('all')
+const dateRange = ref([])
 const isRefreshing = ref(false)
 const rejectModalVisible = ref(false)
 const rejectTarget = ref(null)
@@ -1117,6 +1135,24 @@ const roleTypeMap = {
   hr: ['attendance'],
 }
 
+// Helper parse date for filtering by date range
+const parseItemDate = (item) => {
+  if (!item) return null
+  const dateStr = item.approved_at || item.created_at || item.date || ''
+  if (!dateStr) return null
+  const parts = dateStr.split(/[\/ :]/)
+  if (parts.length >= 3 && parts[2]?.length === 4) {
+    const y = parseInt(parts[2], 10)
+    const m = parseInt(parts[1], 10) - 1
+    const d = parseInt(parts[0], 10)
+    const h = parts[3] ? parseInt(parts[3], 10) : 0
+    const min = parts[4] ? parseInt(parts[4], 10) : 0
+    return dayjs(new Date(y, m, d, h, min))
+  }
+  const parsed = dayjs(dateStr)
+  return parsed.isValid() ? parsed : null
+}
+
 // Sort and Filter active items
 const activeItems = computed(() => {
   const APPROVED_STATUSES = ['approved', 'confirmed', 'paid', 'customer_approved', 'in_use', 'returned', 'implemented', 'verified',
@@ -1143,6 +1179,16 @@ const activeItems = computed(() => {
         if (activeCategory.value === 'technical') return ['change_request', 'additional_cost', 'schedule_adjustment', 'defect', 'asset_usage', 'maintenance'].includes(i.type)
         if (activeCategory.value === 'hr') return ['attendance'].includes(i.type)
         return true
+      })
+    }
+
+    // Apply date range filter
+    if (dateRange.value && dateRange.value[0] && dateRange.value[1]) {
+      const start = dayjs(dateRange.value[0]).startOf('day')
+      const end = dayjs(dateRange.value[1]).endOf('day')
+      items = items.filter(i => {
+        const itemDate = parseItemDate(i)
+        return itemDate && (itemDate.isAfter(start) || itemDate.isSame(start)) && (itemDate.isBefore(end) || itemDate.isSame(end))
       })
     }
 
@@ -1183,6 +1229,16 @@ const activeItems = computed(() => {
     items = items.filter(i => ['pending', 'pending_management_approval', 'pending_accountant_approval', 'pending_accountant_confirmation', 'pending_management', 'pending_accountant', 'pending_return', 'submitted', 'under_review', 'project_manager_approved', 'supervisor_approved', 'fixed', 'customer_paid', 'customer_pending_approval', 'overdue', 'pending_customer'].includes(i.status))
   } else if (activeStatus.value === 'draft') {
     items = items.filter(i => i.status === 'draft')
+  }
+
+  // Apply date range filter
+  if (dateRange.value && dateRange.value[0] && dateRange.value[1]) {
+    const start = dayjs(dateRange.value[0]).startOf('day')
+    const end = dayjs(dateRange.value[1]).endOf('day')
+    items = items.filter(i => {
+      const itemDate = parseItemDate(i)
+      return itemDate && (itemDate.isAfter(start) || itemDate.isSame(start)) && (itemDate.isBefore(end) || itemDate.isSame(end))
+    })
   }
 
   return [...items].sort((a, b) => {
@@ -1643,11 +1699,12 @@ const confirmApproveAccountant = () => {
 .ac-controls__filters {
   display: flex;
   align-items: center;
-  gap: 24px;
-  padding: 10px 10px;
+  gap: 20px;
+  padding: 10px 12px;
   background: #F8FAFC;
   border-radius: 14px;
   border: 1px solid #F1F5F9;
+  flex-wrap: wrap;
 }
 .role-selector :deep(.ant-radio-button-wrapper) {
   border-radius: 14px !important;
