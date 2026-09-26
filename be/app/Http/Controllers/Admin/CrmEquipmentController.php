@@ -36,6 +36,17 @@ class CrmEquipmentController extends Controller
 
         $tab = $request->query('tab', 'approvals');
         $search = $request->query('search');
+        $fromDate = $request->query('from_date');
+        $toDate = $request->query('to_date');
+
+        $applyDateFilter = function ($q) use ($fromDate, $toDate) {
+            if ($fromDate) {
+                $q->whereDate('created_at', '>=', $fromDate);
+            }
+            if ($toDate) {
+                $q->whereDate('created_at', '<=', $toDate);
+            }
+        };
 
         if ($tab === 'catalog') {
             $query = GlobalEquipment::query();
@@ -47,6 +58,7 @@ class CrmEquipmentController extends Controller
                         ->orWhere('model', 'like', "%{$search}%");
                 });
             }
+            $applyDateFilter($query);
             $equipment = $query->orderByDesc('created_at')->paginate(20)->withQueryString();
         } elseif ($tab === 'usages') {
             $query = \App\Models\AssetUsage::with(['project:id,name', 'asset:id,name,code,purchase_price,unit', 'receiver:id,name', 'creator:id,name', 'attachments']);
@@ -67,6 +79,7 @@ class CrmEquipmentController extends Controller
             } else {
                 $query->whereIn('status', ['pending_accountant', 'in_use', 'pending_return', 'returned', 'rejected']);
             }
+            $applyDateFilter($query);
             $equipment = $query->orderByDesc('created_at')->paginate(20)->withQueryString();
         } elseif ($tab === 'exports') {
             $query = Equipment::with(['creator:id,name', 'approver:id,name', 'confirmer:id,name', 'supplier:id,name', 'attachments'])
@@ -79,6 +92,7 @@ class CrmEquipmentController extends Controller
                         ->orWhere('serial_number', 'like', "%{$search}%");
                 });
             }
+            $applyDateFilter($query);
             $equipment = $query->orderByDesc('created_at')->paginate(20)->withQueryString();
         } elseif ($tab === 'activity_logs') {
             $query = \App\Models\ActivityLog::with('user:id,name,email,image as avatar');
@@ -95,6 +109,7 @@ class CrmEquipmentController extends Controller
             if ($status = $request->query('status')) {
                 $query->where('action', $status);
             }
+            $applyDateFilter($query);
             $equipment = $query->orderByDesc('created_at')->paginate(20)->withQueryString();
         } else {
 
@@ -117,6 +132,7 @@ class CrmEquipmentController extends Controller
                 } else {
                     $query->whereIn('status', ['draft', 'pending_management', 'pending_accountant', 'completed', 'rejected']);
                 }
+                $applyDateFilter($query);
                 $equipment = $query->orderByDesc('created_at')->paginate(20)->withQueryString();
             } else { // tab === 'assets'
                 $query = Equipment::with(['creator:id,name', 'approver:id,name', 'confirmer:id,name', 'supplier:id,name', 'attachments']);
@@ -132,6 +148,7 @@ class CrmEquipmentController extends Controller
                 } else {
                     $query->whereIn('status', ['available', 'in_use', 'maintenance', 'retired']);
                 }
+                $applyDateFilter($query);
                 $equipment = $query->orderByDesc('created_at')->paginate(20)->withQueryString();
             }
         }
@@ -160,7 +177,7 @@ class CrmEquipmentController extends Controller
             'projects'  => $projects,
             'suppliers' => $suppliers,
             'users'     => $users,
-            'filters'   => $request->only(['search', 'status', 'tab']),
+            'filters'   => $request->only(['search', 'status', 'tab', 'from_date', 'to_date']),
         ]);
     }
 

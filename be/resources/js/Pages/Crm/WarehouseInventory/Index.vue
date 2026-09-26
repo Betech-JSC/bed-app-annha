@@ -68,10 +68,31 @@
 
       <!-- TAB 2: PHIẾU MUA NHẬP KHO (PVT) -->
       <a-tab-pane key="bills" tab="Phiếu mua nhập kho (PVT)">
+        <div class="py-3 flex items-center gap-3 flex-wrap border-b border-gray-100">
+          <a-input-search v-model:value="billSearchQuery" placeholder="Tìm số phiếu, NCC..." style="width: 220px;" allow-clear />
+          <a-select v-model:value="billStatusFilter" placeholder="Trạng thái" style="width: 150px;" allow-clear>
+            <a-select-option value="">Tất cả trạng thái</a-select-option>
+            <a-select-option value="draft">Nháp</a-select-option>
+            <a-select-option value="pending_management">Chờ BĐH</a-select-option>
+            <a-select-option value="pending_accountant">Chờ KT</a-select-option>
+            <a-select-option value="approved">Đã duyệt</a-select-option>
+            <a-select-option value="rejected">Từ chối</a-select-option>
+          </a-select>
+          <a-range-picker
+            v-model:value="billDateRange"
+            format="DD/MM/YYYY"
+            value-format="YYYY-MM-DD"
+            :placeholder="['Từ ngày', 'Đến ngày']"
+            size="middle"
+            allow-clear
+            class="rounded-lg border-gray-200"
+            style="width: 230px;"
+          />
+        </div>
         <a-table 
           :columns="billColumns" 
-          :data-source="bills" 
-          :pagination="{ pageSize: 10 }" 
+          :data-source="filteredBills" 
+          :pagination="{ pageSize: 10, showTotal: (t) => `${t} phiếu` }" 
           row-key="id" 
           size="small" 
           class="crm-table mt-4 pb-6"
@@ -153,10 +174,28 @@
 
       <!-- TAB 3: LỊCH SỬ GIAO DỊCH -->
       <a-tab-pane key="history" tab="Lịch sử giao dịch">
+        <div class="py-3 flex items-center gap-3 flex-wrap border-b border-gray-100">
+          <a-input-search v-model:value="historySearchQuery" placeholder="Tìm vật tư, dự án..." style="width: 220px;" allow-clear />
+          <a-select v-model:value="historyTypeFilter" placeholder="Loại giao dịch" style="width: 150px;" allow-clear>
+            <a-select-option value="">Tất cả loại</a-select-option>
+            <a-select-option value="import">Nhập kho</a-select-option>
+            <a-select-option value="export">Xuất kho</a-select-option>
+          </a-select>
+          <a-range-picker
+            v-model:value="historyDateRange"
+            format="DD/MM/YYYY"
+            value-format="YYYY-MM-DD"
+            :placeholder="['Từ ngày', 'Đến ngày']"
+            size="middle"
+            allow-clear
+            class="rounded-lg border-gray-200"
+            style="width: 230px;"
+          />
+        </div>
         <a-table 
           :columns="historyColumns" 
-          :data-source="history" 
-          :pagination="{ pageSize: 15 }" 
+          :data-source="filteredHistory" 
+          :pagination="{ pageSize: 15, showTotal: (t) => `${t} giao dịch` }" 
           row-key="id" 
           size="small" 
           class="crm-table mt-4 pb-6"
@@ -709,6 +748,7 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue'
+import dayjs from 'dayjs'
 import { Head, useForm, router } from '@inertiajs/vue3'
 import CrmLayout from '@/Layouts/CrmLayout.vue'
 import PageHeader from '@/Components/Crm/PageHeader.vue'
@@ -838,6 +878,69 @@ const filteredInventory = computed(() => {
     item.name.toLowerCase().includes(q) || 
     item.code.toLowerCase().includes(q)
   )
+})
+
+// Filtered Bills Data (Tab 2: Phiếu mua nhập kho PVT)
+const billSearchQuery = ref('')
+const billStatusFilter = ref('')
+const billDateRange = ref([])
+
+const filteredBills = computed(() => {
+  let list = props.bills || []
+  if (billSearchQuery.value) {
+    const q = billSearchQuery.value.toLowerCase().trim()
+    list = list.filter(b => 
+      (b.bill_number && b.bill_number.toLowerCase().includes(q)) ||
+      (b.supplier?.name && b.supplier.name.toLowerCase().includes(q)) ||
+      (b.creator?.name && b.creator.name.toLowerCase().includes(q))
+    )
+  }
+  if (billStatusFilter.value) {
+    list = list.filter(b => b.status === billStatusFilter.value)
+  }
+  if (billDateRange.value && billDateRange.value[0] && billDateRange.value[1]) {
+    const start = dayjs(billDateRange.value[0]).startOf('day')
+    const end = dayjs(billDateRange.value[1]).endOf('day')
+    list = list.filter(b => {
+      const dStr = b.bill_date || b.created_at
+      if (!dStr) return false
+      const d = dayjs(dStr)
+      return d.isValid() && (d.isAfter(start) || d.isSame(start)) && (d.isBefore(end) || d.isSame(end))
+    })
+  }
+  return list
+})
+
+// Filtered History Data (Tab 3: Lịch sử giao dịch)
+const historySearchQuery = ref('')
+const historyTypeFilter = ref('')
+const historyDateRange = ref([])
+
+const filteredHistory = computed(() => {
+  let list = props.history || []
+  if (historySearchQuery.value) {
+    const q = historySearchQuery.value.toLowerCase().trim()
+    list = list.filter(h => 
+      (h.material?.name && h.material.name.toLowerCase().includes(q)) ||
+      (h.material?.code && h.material.code.toLowerCase().includes(q)) ||
+      (h.target_project?.name && h.target_project.name.toLowerCase().includes(q)) ||
+      (h.created_by && h.created_by.toLowerCase().includes(q))
+    )
+  }
+  if (historyTypeFilter.value) {
+    list = list.filter(h => h.type === historyTypeFilter.value)
+  }
+  if (historyDateRange.value && historyDateRange.value[0] && historyDateRange.value[1]) {
+    const start = dayjs(historyDateRange.value[0]).startOf('day')
+    const end = dayjs(historyDateRange.value[1]).endOf('day')
+    list = list.filter(h => {
+      const dStr = h.transaction_date || h.created_at
+      if (!dStr) return false
+      const d = dayjs(dStr)
+      return d.isValid() && (d.isAfter(start) || d.isSame(start)) && (d.isBefore(end) || d.isSame(end))
+    })
+  }
+  return list
 })
 
 // Columns Definitions

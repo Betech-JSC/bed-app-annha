@@ -69,6 +69,16 @@
         </template>
 
       </a-select>
+      <a-range-picker
+        v-model:value="dateRange"
+        format="DD/MM/YYYY"
+        value-format="YYYY-MM-DD"
+        :placeholder="['Từ ngày', 'Đến ngày']"
+        allow-clear
+        class="rounded-lg border-gray-200"
+        style="width: 230px;"
+        @change="applyFilters"
+      />
     </div>
 
     <a-table :columns="columns" :data-source="equipment.data" :pagination="{ current: equipment.current_page, total: equipment.total, pageSize: equipment.per_page, showTotal: (t) => filters.tab === 'catalog' ? `${t} thiết bị mẫu` : `${t} tài sản` }" :loading="loading" row-key="id" size="small" class="crm-table" @change="handleTableChange">
@@ -1346,6 +1356,11 @@ const filters = ref({
   status: props.filters?.status || undefined,
   tab: props.filters?.tab || 'approvals' 
 })
+const dateRange = ref(
+  props.filters?.from_date && props.filters?.to_date
+    ? [props.filters.from_date, props.filters.to_date]
+    : []
+)
 
 const columns = computed(() => {
   if (filters.value.tab === 'catalog') {
@@ -1471,8 +1486,33 @@ const stepperCurrent = (item) => {
 
 let searchTimeout = null
 const debounceSearch = () => { clearTimeout(searchTimeout); searchTimeout = setTimeout(() => applyFilters(), 400) }
-const applyFilters = () => { loading.value = true; router.get('/equipment', { search: filters.value.search || undefined, status: filters.value.status || undefined, tab: filters.value.tab }, { preserveState: true, replace: true, onFinish: () => loading.value = false }) }
-const handleTableChange = (p) => { loading.value = true; router.get('/equipment', { page: p.current, ...filters.value }, { preserveState: true, replace: true, onFinish: () => loading.value = false }) }
+const applyFilters = () => { 
+  loading.value = true; 
+  router.get('/equipment', { 
+    search: filters.value.search || undefined, 
+    status: filters.value.status || undefined, 
+    tab: filters.value.tab,
+    from_date: dateRange.value?.[0] || undefined,
+    to_date: dateRange.value?.[1] || undefined,
+  }, { 
+    preserveState: true, 
+    replace: true, 
+    onFinish: () => loading.value = false 
+  }) 
+}
+const handleTableChange = (p) => { 
+  loading.value = true; 
+  router.get('/equipment', { 
+    page: p.current, 
+    ...filters.value,
+    from_date: dateRange.value?.[0] || undefined,
+    to_date: dateRange.value?.[1] || undefined,
+  }, { 
+    preserveState: true, 
+    replace: true, 
+    onFinish: () => loading.value = false 
+  }) 
+}
 const handleTabChange = () => {
   filters.value.status = undefined; // Reset status filter when switching tabs
   applyFilters();

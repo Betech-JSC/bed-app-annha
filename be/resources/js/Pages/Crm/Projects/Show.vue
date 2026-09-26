@@ -591,12 +591,24 @@
 
           <!-- Toolbar: Status Filters + Action Dropdown Button -->
           <div class="flex items-center justify-between gap-3 mb-4 flex-wrap">
-            <div class="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
-              <button v-for="s in ['all','draft','pending','approved','rejected']" :key="s" @click="costStatusFilter = s" 
-                      :class="[costStatusFilter === s ? 'bg-blue-600 text-white shadow-md' : 'bg-white text-gray-600 hover:bg-gray-50 border border-gray-100']"
-                      class="px-3.5 py-1.5 rounded-full text-xs font-medium transition-all whitespace-nowrap">
-                {{ s === 'all' ? 'Tất cả' : s === 'draft' ? 'Nháp' : s === 'pending' ? 'Chờ duyệt' : s === 'approved' ? 'Đã duyệt' : 'Từ chối' }}
-              </button>
+            <div class="flex items-center gap-2.5 overflow-x-auto pb-1 no-scrollbar flex-wrap">
+              <div class="flex gap-1.5">
+                <button v-for="s in ['all','draft','pending','approved','rejected']" :key="s" @click="costStatusFilter = s" 
+                        :class="[costStatusFilter === s ? 'bg-blue-600 text-white shadow-md' : 'bg-white text-gray-600 hover:bg-gray-50 border border-gray-100']"
+                        class="px-3.5 py-1.5 rounded-full text-xs font-medium transition-all whitespace-nowrap">
+                  {{ s === 'all' ? 'Tất cả' : s === 'draft' ? 'Nháp' : s === 'pending' ? 'Chờ duyệt' : s === 'approved' ? 'Đã duyệt' : 'Từ chối' }}
+                </button>
+              </div>
+              <a-range-picker
+                v-model:value="costDateRange"
+                format="DD/MM/YYYY"
+                value-format="YYYY-MM-DD"
+                :placeholder="['Từ ngày', 'Đến ngày']"
+                size="small"
+                allow-clear
+                class="rounded-lg border-gray-200"
+                style="width: 220px;"
+              />
             </div>
 
             <div class="flex items-center gap-2">
@@ -8943,6 +8955,7 @@ const initialTab = getInitialTab()
 const activeTab = ref(initialTab)
 const activeTabGroup = ref(getGroupForTab(initialTab))
 const costStatusFilter = ref('all')
+const costDateRange = ref([])
 const costGroupFilter = ref(null)
 const commentText = ref('')
 const openDefects = computed(() => defects.value.filter(d => d.status === 'open' || d.status === 'in_progress').length)
@@ -9528,6 +9541,18 @@ const filteredCosts = computed(() => {
       // Filter by cost_group_id
       c = c.filter(item => item.cost_group_id === gf)
     }
+  }
+
+  // Date range filter
+  if (costDateRange.value && costDateRange.value[0] && costDateRange.value[1]) {
+    const start = dayjs(costDateRange.value[0]).startOf('day')
+    const end = dayjs(costDateRange.value[1]).endOf('day')
+    c = c.filter(item => {
+      const d = item.cost_date || item.created_at
+      if (!d) return false
+      const itemDate = dayjs(d)
+      return itemDate.isValid() && (itemDate.isAfter(start) || itemDate.isSame(start)) && (itemDate.isBefore(end) || itemDate.isSame(end))
+    })
   }
 
   return c
