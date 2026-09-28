@@ -26,6 +26,40 @@ use App\Constants\Permissions;
 class AuthorizationService
 {
     /**
+     * Danh sách quyền tài chính & phê duyệt cấp công ty
+     * Cho phép người giữ quyền được thao tác trên mọi dự án mà không cần phân công vào project_personnel.
+     */
+    protected static array $globalProjectPermissions = [
+        // Xác nhận thanh toán & doanh thu
+        Permissions::PAYMENT_CONFIRM,
+        Permissions::PAYMENT_VIEW,
+        Permissions::PAYMENT_REVERT,
+        Permissions::PAYMENT_MARK_AS_PAID_BY_CUSTOMER,
+
+        // Chi phí & Phê duyệt chi phí
+        Permissions::COST_VIEW,
+        Permissions::COST_APPROVE_ACCOUNTANT,
+        Permissions::COST_APPROVE_MANAGEMENT,
+        Permissions::COST_REJECT,
+        Permissions::COST_REVERT,
+
+        // Phiếu mua vật tư nhập kho
+        Permissions::MATERIAL_VIEW,
+        Permissions::MATERIAL_APPROVE_ACCOUNTANT,
+        Permissions::MATERIAL_APPROVE_MANAGEMENT,
+        Permissions::MATERIAL_REVERT,
+
+        // Thanh toán nhà thầu phụ & chi phí phát sinh
+        Permissions::SUBCONTRACTOR_PAYMENT_VIEW,
+        Permissions::SUBCONTRACTOR_PAYMENT_MARK_PAID,
+        Permissions::SUBCONTRACTOR_PAYMENT_APPROVE,
+        Permissions::ADDITIONAL_COST_APPROVE,
+        Permissions::ADDITIONAL_COST_CONFIRM,
+        Permissions::FINANCE_VIEW,
+        Permissions::FINANCE_MANAGE,
+    ];
+
+    /**
      * Check if user has permission for a specific project
      * 
      * @param $user
@@ -91,7 +125,13 @@ class AuthorizationService
             return $user->hasPermission($permission);
         }
 
-        // 5. If NOT assigned and NOT a global admin → Deny access to project-specific data
+        // 5. Nếu chưa được gán vào dự án:
+        // Cho phép truy cập nếu là quyền tài chính / phê duyệt cấp công ty (như Kế toán duyệt tiền, BĐH duyệt chi phí)
+        if (in_array($permission, self::$globalProjectPermissions)) {
+            return $user->hasPermission($permission);
+        }
+
+        // 6. Mặc định từ chối các thao tác kỹ thuật/hiện trường nếu không được phân công
         return false;
     }
 
