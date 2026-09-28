@@ -12,10 +12,37 @@
 
   <!-- ═══ Stats ═══ -->
   <div class="crm-stats-grid">
-    <StatCard :value="stats.totalSuppliers" label="Tổng NCC" :icon="ShopOutlined" variant="primary" />
-    <StatCard :value="formatMoney(stats.totalDebt)" label="Tổng công nợ" :icon="DollarOutlined" variant="warning" format="text" />
-    <StatCard :value="formatMoney(stats.totalPaid)" label="Đã thanh toán" :icon="CheckCircleOutlined" variant="success" format="text" />
-    <StatCard :value="stats.activeSuppliers" label="Đang hoạt động" :icon="VerifiedOutlined" variant="accent" />
+    <StatCard
+      :value="stats.totalSuppliers"
+      label="Tổng NCC"
+      :icon="ShopOutlined"
+      variant="primary"
+    />
+    <StatCard
+      :value="formatMoney(stats.totalDebt)"
+      label="Tổng công nợ"
+      :icon="DollarOutlined"
+      variant="warning"
+      format="text"
+      :subtext="formatCompactMoney(stats.totalDebt)"
+      :tooltip="`Tổng công nợ cần thanh toán: ${formatMoney(stats.totalDebt)}`"
+    />
+    <StatCard
+      :value="formatMoney(stats.totalPaid)"
+      label="Đã thanh toán"
+      :icon="CheckCircleOutlined"
+      variant="success"
+      format="text"
+      :subtext="formatCompactMoney(stats.totalPaid)"
+      :tooltip="`Tổng số tiền đã thanh toán: ${formatMoney(stats.totalPaid)}`"
+    />
+    <StatCard
+      :value="stats.activeSuppliers"
+      label="Đang hoạt động"
+      :icon="VerifiedOutlined"
+      variant="accent"
+      :subtext="`${Math.round((stats.activeSuppliers / (stats.totalSuppliers || 1)) * 100)}%`"
+    />
   </div>
 
   <!-- ═══ Filters ═══ -->
@@ -526,6 +553,18 @@ const props = defineProps({
 const formatMoney = (v) => {
   if (!v && v !== 0) return '0đ'
   return new Intl.NumberFormat('vi-VN').format(parseFloat(v)) + 'đ'
+}
+
+const formatCompactMoney = (v) => {
+  if (!v && v !== 0) return '0 ₫'
+  const num = parseFloat(v)
+  if (num >= 1e9) {
+    return '≈ ' + (num / 1e9).toFixed(2).replace('.', ',') + ' tỷ'
+  }
+  if (num >= 1e6) {
+    return '≈ ' + (num / 1e6).toFixed(1).replace('.', ',') + ' tr'
+  }
+  return '≈ ' + new Intl.NumberFormat('vi-VN').format(num) + ' ₫'
 }
 
 // ============================================================

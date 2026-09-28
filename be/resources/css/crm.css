@@ -67,11 +67,11 @@
    Stats Grid
    ============================================================ */
 .crm-stats-grid {
-  @apply grid grid-cols-2 lg:grid-cols-4 gap-5 mb-8;
+  @apply grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5 mb-8;
 }
 
 .crm-stat-card {
-  @apply bg-white rounded-2xl p-5 flex items-center gap-4
+  @apply bg-white rounded-2xl p-4 sm:p-5 flex items-center gap-3.5
          border border-gray-100
          transition-all duration-300 ease-out;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
@@ -83,7 +83,7 @@
 }
 
 .crm-stat-card__icon {
-  @apply w-14 h-14 rounded-xl flex items-center justify-center text-xl text-white flex-shrink-0;
+  @apply w-12 h-12 rounded-xl flex items-center justify-center text-lg text-white flex-shrink-0;
 }
 
 .crm-stat-card--primary .crm-stat-card__icon {
@@ -106,14 +106,66 @@
   background: linear-gradient(135deg, #8E44AD, #BB6BD9);
 }
 
+.crm-stat-card__value-box {
+  @apply min-w-0 overflow-hidden;
+}
+
 .crm-stat-card__value {
-  @apply text-2xl font-bold block;
-  color: var(--crm-text-primary);
+  @apply font-bold block tracking-tight text-gray-900;
+  white-space: nowrap;
+}
+
+.crm-stat-card__value--2xl {
+  @apply text-2xl leading-8;
+}
+
+.crm-stat-card__value--xl {
+  @apply text-xl leading-7;
+}
+
+.crm-stat-card__value--lg {
+  @apply text-[17px] xl:text-[18px] leading-snug;
+}
+
+.crm-stat-card__value--md {
+  @apply text-[15px] xl:text-[16px] leading-snug;
+}
+
+.crm-stat-card__unit {
+  @apply text-[0.7em] font-semibold text-gray-400 ml-0.5 inline-block align-baseline;
+}
+
+.crm-stat-card__footer {
+  @apply flex items-center justify-between gap-1.5 mt-0.5 min-w-0;
 }
 
 .crm-stat-card__label {
-  @apply text-sm;
+  @apply text-xs sm:text-sm font-medium truncate;
   color: var(--crm-text-secondary);
+}
+
+.crm-stat-card__subtext {
+  @apply text-[11px] font-semibold px-1.5 py-0.5 rounded border whitespace-nowrap leading-none flex-shrink-0;
+}
+
+.crm-stat-card__subtext--primary {
+  @apply bg-blue-50 text-blue-700 border-blue-200/60;
+}
+
+.crm-stat-card__subtext--success {
+  @apply bg-emerald-50 text-emerald-700 border-emerald-200/60;
+}
+
+.crm-stat-card__subtext--warning {
+  @apply bg-amber-50 text-amber-700 border-amber-200/60;
+}
+
+.crm-stat-card__subtext--danger {
+  @apply bg-rose-50 text-rose-700 border-rose-200/60;
+}
+
+.crm-stat-card__subtext--accent {
+  @apply bg-purple-50 text-purple-700 border-purple-200/60;
 }
 
 .crm-stat-card__trend {
