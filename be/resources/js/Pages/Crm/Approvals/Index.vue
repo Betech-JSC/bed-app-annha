@@ -424,6 +424,10 @@
               <div class="text-[10px] text-gray-400 uppercase font-bold mb-1">Ngày tạo</div>
               <div class="text-[11px] font-medium text-gray-500">{{ detailItem.created_at }}</div>
             </div>
+            <div v-if="detailItem.supplier_name">
+              <div class="text-[10px] text-gray-400 uppercase font-bold mb-1">Nhà cung cấp</div>
+              <div class="text-xs font-bold text-slate-800 truncate" :title="detailItem.supplier_name">{{ detailItem.supplier_name }}</div>
+            </div>
             <div v-if="detailItem.approved_at && detailItem.approved_at !== detailItem.created_at">
               <div class="text-[10px] text-emerald-600 uppercase font-bold mb-1">Ngày duyệt</div>
               <div class="text-[11px] font-bold text-emerald-700 flex items-center gap-1">
@@ -433,9 +437,9 @@
             </div>
           </div>
 
-          <div v-if="detailItem.description" class="pt-4 border-t border-gray-100">
-            <div class="text-[10px] text-gray-400 uppercase font-bold mb-2">Mô tả chi tiết</div>
-            <div class="text-xs text-gray-600 leading-relaxed bg-white/80 p-3 rounded-xl border border-gray-50">{{ detailItem.description }}</div>
+          <div v-if="detailItem.description || detailItem.notes" class="pt-4 border-t border-gray-100">
+            <div class="text-[10px] text-gray-400 uppercase font-bold mb-2">Mô tả / Ghi chú</div>
+            <div class="text-xs text-gray-600 leading-relaxed bg-white/80 p-3 rounded-xl border border-gray-50">{{ detailItem.description || detailItem.notes }}</div>
           </div>
         </div>
 
@@ -598,6 +602,41 @@
           </div>
         </div>
 
+        <!-- 5d. Material Bill Items (Danh sách mặt hàng) -->
+        <div v-if="detailItem.type === 'material_bill' && detailItem.items?.length" class="p-5 bg-white rounded-2xl border border-gray-100 shadow-sm space-y-3">
+          <div class="text-xs font-bold text-gray-500 uppercase tracking-widest flex items-center justify-between">
+            <span class="flex items-center gap-2"><AppstoreOutlined class="text-blue-500" /> Danh sách mặt hàng mua</span>
+            <span class="text-[11px] font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-lg">{{ detailItem.items.length }} mặt hàng</span>
+          </div>
+          <div class="border border-slate-100 rounded-xl overflow-hidden">
+            <table class="w-full text-left border-collapse">
+              <thead>
+                <tr class="bg-slate-50 border-b border-slate-100 text-[11px] text-slate-500 font-bold">
+                  <th class="p-2.5">Mặt hàng</th>
+                  <th class="p-2.5 text-right">SL</th>
+                  <th class="p-2.5 text-right">Đơn giá</th>
+                  <th class="p-2.5 text-right">Thành tiền</th>
+                </tr>
+              </thead>
+              <tbody class="text-xs">
+                <tr v-for="it in detailItem.items" :key="it.id" class="border-b border-slate-50 hover:bg-slate-50/50">
+                  <td class="p-2.5">
+                    <div class="font-semibold text-slate-800">{{ it.material_name }}</div>
+                    <div class="text-[9px] text-slate-400 font-mono">{{ it.material_code }}</div>
+                  </td>
+                  <td class="p-2.5 text-right font-medium text-slate-700 whitespace-nowrap">{{ it.quantity }} {{ it.unit }}</td>
+                  <td class="p-2.5 text-right font-medium text-slate-700 whitespace-nowrap">{{ formatCurrency(it.unit_price) }}</td>
+                  <td class="p-2.5 text-right font-bold text-slate-800 whitespace-nowrap">{{ formatCurrency(it.total_amount) }}</td>
+                </tr>
+                <tr class="bg-slate-50/80 font-bold text-slate-800">
+                  <td colspan="3" class="p-2.5 text-right text-xs">TỔNG CỘNG:</td>
+                  <td class="p-2.5 text-right text-xs text-blue-600">{{ formatCurrency(detailItem.amount) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
         <!-- 6. Generic Attachments (Files/Documents) -->
         <div class="p-5 bg-white rounded-2xl border shadow-sm" :class="isAccountantApproveType(detailItem) && !detailItem.attachments?.length ? 'border-red-200 bg-red-50/30' : 'border-gray-100'">
           <div class="flex items-center justify-between mb-4">
@@ -667,13 +706,32 @@
 
       <!-- Action Footer (Sticky) -->
       <div class="fixed bottom-0 right-0 w-[560px] p-4 bg-white border-t border-gray-100 flex justify-end items-center shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.05)] z-40 transition-all rounded-br-2xl">
-        <div class="flex gap-2 w-full">
-           <a-button @click="detailItem = null" class="rounded-xl h-12 font-bold px-4">Đóng</a-button>
+        <div class="flex items-center gap-2 w-full">
+           <a-button @click="detailItem = null" class="rounded-xl h-11 font-bold px-4">Đóng</a-button>
+
+           <template v-if="canApproveDirectly(detailItem)">
+             <a-button 
+               danger 
+               class="rounded-xl h-11 px-4 font-bold"
+               @click="handleRejectDirectly(detailItem)"
+             >
+               Từ chối
+             </a-button>
+             <a-button 
+               type="primary"
+               class="rounded-xl h-11 px-5 font-bold shadow-md flex-1 text-white"
+               style="background-color: #10B981 !important; border-color: #10B981 !important; color: #fff !important;"
+               @click="handleApproveDirectly(detailItem)"
+             >
+               <CheckOutlined /> Phê duyệt
+             </a-button>
+           </template>
+
            <a-button v-if="getDetailUrl(detailItem)" 
-                     type="primary"
-                     class="rounded-xl h-12 px-6 font-bold bg-blue-600 hover:bg-blue-700 shadow-lg shadow-blue-100 border-0 flex-1" 
+                     type="default"
+                     class="rounded-xl h-11 px-3.5 font-bold border-gray-200 text-blue-600 hover:text-blue-700" 
                      @click="navigateToDetail(detailItem)">
-             <ArrowRightOutlined /> Xem chi tiết
+             <ArrowRightOutlined /> Đến nguồn
            </a-button>
         </div>
       </div>
@@ -1335,7 +1393,7 @@ const getDetailUrl = (record) => {
     sub_payment: pid ? `/projects/${pid}?tab=subcontractors&type=sub_payment&id=${id}` : null,
     contract: pid ? `/projects/${pid}?tab=contract&type=contract&id=${id}` : null,
     project_payment: pid ? `/projects/${pid}?tab=payments&type=project_payment&id=${id}` : null,
-    material_bill: pid ? `/projects/${pid}?tab=costs&type=material_bill&id=${id}` : null,
+    material_bill: pid ? `/projects/${pid}?tab=costs&type=material_bill&id=${id}` : `/warehouse-inventory?tab=bills&id=${id}`,
     sub_acceptance: pid ? `/projects/${pid}?tab=subcontractors&type=sub_acceptance&id=${id}` : null,
     supplier_acceptance: pid ? `/projects/${pid}?tab=subcontractors&type=supplier_acceptance&id=${id}` : null,
     construction_log: pid ? `/projects/${pid}?tab=logs&type=log&id=${id}` : null,

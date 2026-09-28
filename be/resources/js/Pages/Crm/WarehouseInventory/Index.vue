@@ -22,8 +22,16 @@
     <a-tabs v-model:activeKey="activeTab" class="crm-tabs px-6 pt-4">
       <!-- TAB 1: TỒN KHO HIỆN TẠI -->
       <a-tab-pane key="inventory" tab="Tồn kho hiện tại">
-        <div class="py-4 flex items-center gap-4 flex-wrap border-b border-gray-100">
-          <a-input-search v-model:value="searchQuery" placeholder="Tìm vật tư..." class="max-w-xs" allow-clear />
+        <div class="py-4 flex items-center justify-between gap-4 flex-wrap border-b border-gray-100">
+          <div class="flex items-center gap-4 flex-wrap">
+            <a-input-search v-model:value="searchQuery" placeholder="Tìm tên, mã vật tư..." class="max-w-xs" allow-clear />
+            <a-checkbox v-model:checked="onlyInStock" class="font-medium text-slate-600 select-none">
+              Chỉ hiện vật tư có tồn kho (> 0)
+            </a-checkbox>
+          </div>
+          <div class="text-xs text-slate-500 font-medium">
+            Đang hiển thị: <span class="font-bold text-blue-600">{{ filteredInventory.length }}</span> / {{ (inventory || []).length }} loại vật tư
+          </div>
         </div>
         <a-table 
           :columns="inventoryColumns" 
@@ -96,10 +104,24 @@
           row-key="id" 
           size="small" 
           class="crm-table mt-4 pb-6"
+          :custom-row="(record) => ({
+            onClick: (e) => {
+              // Tránh kích hoạt khi người dùng click vào các nút thao tác hoặc popconfirm
+              if (e.target.closest('button') || e.target.closest('.ant-btn') || e.target.closest('.ant-popconfirm')) return;
+              viewBillDetails(record);
+            },
+            class: 'cursor-pointer hover:bg-slate-50/70 transition-colors'
+          })"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'bill_number'">
-              <span class="font-bold text-blue-600">{{ record.bill_number }}</span>
+              <!-- Nhấp vào số phiếu để mở chi tiết phiếu PVT -->
+              <a 
+                class="font-bold text-blue-600 hover:text-blue-800 hover:underline cursor-pointer transition-colors"
+                @click.stop="viewBillDetails(record)"
+              >
+                {{ record.bill_number }}
+              </a>
             </template>
             <template v-else-if="column.key === 'supplier'">
               <span>{{ record.supplier?.name || 'Mua nhỏ lẻ' }}</span>
@@ -378,6 +400,7 @@
     @cancel="closeBillModal"
     ok-text="Lưu phiếu" 
     cancel-text="Hủy"
+    :confirm-loading="billForm.processing"
     class="crm-modal" 
     centered
   >
@@ -463,6 +486,31 @@
           <span class="text-blue-600 text-lg">{{ formatCurrency(billTotal) }}</span>
         </div>
       </div>
+
+      <!-- HÌNH ẢNH HÓA ĐƠN / BILL NHẬP KHO -->
+      <div class="mt-4 border-t border-gray-100 pt-4">
+        <label class="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2 flex items-center gap-1.5">
+          <UploadOutlined class="text-blue-600" /> Hình ảnh hóa đơn / Chứng từ nhập kho
+        </label>
+        
+        <a-upload-dragger
+          v-model:file-list="billFileList"
+          name="file"
+          :multiple="true"
+          action="/admin/files/upload"
+          :headers="uploadHeaders"
+          @change="handleBillUploadChange"
+          @preview="handleUploadFilePreview"
+          @remove="handleRemoveBillFile"
+          list-type="picture"
+        >
+          <p class="ant-upload-drag-icon text-blue-500 mb-1">
+            <InboxOutlined style="font-size: 26px;" />
+          </p>
+          <p class="ant-upload-text text-xs font-semibold text-slate-700">Kéo thả ảnh bill hoặc nhấp vào đây để chọn tệp</p>
+          <p class="ant-upload-hint text-[11px] text-slate-400">Hỗ trợ ảnh hóa đơn (JPG, PNG, WEBP) hoặc file chứng từ PDF</p>
+        </a-upload-dragger>
+      </div>
     </a-form>
   </a-modal>
 
@@ -513,14 +561,17 @@
             </tr>
           </thead>
           <tbody>
-            <tr v-for="item in selectedBill.items" :key="item.id" class="border-b border-slate-100 hover:bg-slate-50/50">
+            <tr v-for="item in (selectedBill.items || [])" :key="item.id" class="border-b border-slate-100 hover:bg-slate-50/50">
               <td class="p-3">
-                <div class="font-semibold text-slate-800 text-xs">{{ item.material?.name }}</div>
+                <div class="font-semibold text-slate-800 text-xs">{{ item.material?.name || '—' }}</div>
                 <div class="text-[9px] text-slate-400 font-mono mt-0.5">{{ item.material?.code }}</div>
               </td>
               <td class="p-3 text-right font-medium text-slate-700 text-xs">{{ item.quantity }} {{ item.material?.unit }}</td>
               <td class="p-3 text-right font-medium text-slate-700 text-xs">{{ formatCurrency(item.unit_price) }}</td>
-              <td class="p-3 text-right font-bold text-slate-800 text-xs">{{ formatCurrency(item.quantity * item.unit_price) }}</td>
+              <td class="p-3 text-right font-bold text-slate-800 text-xs">{{ formatCurrency((item.quantity || 0) * (item.unit_price || 0)) }}</td>
+            </tr>
+            <tr v-if="!selectedBill.items || selectedBill.items.length === 0">
+              <td colspan="4" class="p-4 text-center text-xs text-slate-400 italic">Không có dữ liệu mặt hàng</td>
             </tr>
             <tr class="bg-slate-50 font-bold text-slate-800">
               <td colspan="3" class="p-3 text-right text-xs">TỔNG CỘNG:</td>
@@ -756,7 +807,7 @@ import StatCard from '@/Components/Crm/StatCard.vue'
 import { 
   PlusOutlined, EditOutlined, DeleteOutlined, SwapOutlined, SendOutlined, 
   RollbackOutlined, EyeOutlined, CheckOutlined, CloseOutlined, FileDoneOutlined,
-  DollarOutlined, BuildOutlined, InboxOutlined
+  DollarOutlined, BuildOutlined, InboxOutlined, UploadOutlined, PaperClipOutlined
 } from '@ant-design/icons-vue'
 
 defineOptions({ layout: CrmLayout })
@@ -775,6 +826,7 @@ const canApproveAccountant = computed(() => true)
 
 const activeTab = ref('inventory')
 const searchQuery = ref('')
+const onlyInStock = ref(true) // Mặc định chỉ hiển thị vật tư có số lượng tồn kho > 0
 
 onMounted(() => {
   const urlParams = new URLSearchParams(window.location.search)
@@ -870,13 +922,18 @@ const stats = computed(() => {
   }
 })
 
-// Filtered Inventory Data
+// Filtered Inventory Data (Lọc danh sách tồn kho: chỉ hiện số lượng > 0)
 const filteredInventory = computed(() => {
-  if (!searchQuery.value) return props.inventory
-  const q = searchQuery.value.toLowerCase()
-  return props.inventory.filter(item => 
-    item.name.toLowerCase().includes(q) || 
-    item.code.toLowerCase().includes(q)
+  let list = props.inventory || []
+  // Nếu bật lọc chỉ hiện hàng còn tồn (số lượng > 0)
+  if (onlyInStock.value) {
+    list = list.filter(item => Number(item.actual_stock) > 0)
+  }
+  if (!searchQuery.value) return list
+  const q = searchQuery.value.toLowerCase().trim()
+  return list.filter(item => 
+    (item.name && item.name.toLowerCase().includes(q)) || 
+    (item.code && item.code.toLowerCase().includes(q))
   )
 })
 
@@ -1070,8 +1127,43 @@ const billForm = useForm({
   notes: '',
   items: [
     { material_id: null, quantity: 1, unit_price: 0 }
-  ]
+  ],
+  attachment_ids: []
 })
+
+const billFileList = ref([])
+
+const uploadHeaders = computed(() => ({
+  'X-Requested-With': 'XMLHttpRequest',
+  'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content || '',
+  'Accept': 'application/json',
+}))
+
+const handleBillUploadChange = (info) => {
+  billFileList.value = [...info.fileList]
+  
+  billForm.attachment_ids = info.fileList
+    .filter(f => f.status === 'done' || f.status === 'success')
+    .map(f => f.response?.id || f.id)
+    .filter(id => id && !isNaN(Number(id)))
+    .map(id => Number(id))
+}
+
+const handleRemoveBillFile = (file) => {
+  const fileId = Number(file.response?.id || file.id)
+  if (fileId) {
+    billForm.attachment_ids = billForm.attachment_ids.filter(id => id !== fileId)
+  }
+}
+
+const handleUploadFilePreview = (file) => {
+  const target = {
+    file_url: file.url || file.response?.file_url || file.thumbUrl,
+    file_name: file.name || file.response?.original_name,
+    original_name: file.name || file.response?.original_name,
+  }
+  openFilePreview(target)
+}
 
 const billTotal = computed(() => {
   return billForm.items.reduce((sum, item) => sum + (item.quantity * item.unit_price), 0)
@@ -1098,6 +1190,8 @@ const openCreateBillModal = () => {
   editingBill.value = null
   billForm.reset()
   billForm.items = [{ material_id: null, quantity: 1, unit_price: 0 }]
+  billForm.attachment_ids = []
+  billFileList.value = []
   showBillModal.value = true
 }
 
@@ -1112,6 +1206,21 @@ const openEditBillModal = (bill) => {
     quantity: Number(item.quantity),
     unit_price: Number(item.unit_price)
   }))
+  if (bill.attachments && bill.attachments.length > 0) {
+    billFileList.value = bill.attachments.map(att => ({
+      uid: String(att.id),
+      id: att.id,
+      name: att.original_name || att.file_name,
+      status: 'done',
+      url: att.file_url,
+      thumbUrl: att.file_url,
+      response: { id: att.id, file_url: att.file_url, original_name: att.original_name }
+    }))
+    billForm.attachment_ids = bill.attachments.map(att => att.id)
+  } else {
+    billFileList.value = []
+    billForm.attachment_ids = []
+  }
   showBillModal.value = true
 }
 
@@ -1119,6 +1228,8 @@ const closeBillModal = () => {
   showBillModal.value = false
   editingBill.value = null
   billForm.reset()
+  billForm.attachment_ids = []
+  billFileList.value = []
 }
 
 const handleBillSubmit = () => {
@@ -1233,14 +1344,14 @@ const previewFile = ref(null)
 
 const isImageFile = (file) => {
   if (!file) return false
-  const ext = (file.file_name || '').toLowerCase()
-  return ext.endsWith('.jpg') || ext.endsWith('.jpeg') || ext.endsWith('.png') || ext.endsWith('.gif') || ext.endsWith('.webp')
+  const ext = (file.file_name || file.original_name || file.file_url || '').toLowerCase()
+  return ext.includes('.jpg') || ext.includes('.jpeg') || ext.includes('.png') || ext.includes('.gif') || ext.includes('.webp')
 }
 
 const isPdfFile = (file) => {
   if (!file) return false
-  const ext = (file.file_name || '').toLowerCase()
-  return ext.endsWith('.pdf')
+  const ext = (file.file_name || file.original_name || file.file_url || '').toLowerCase()
+  return ext.includes('.pdf')
 }
 
 const openFilePreview = (file) => {

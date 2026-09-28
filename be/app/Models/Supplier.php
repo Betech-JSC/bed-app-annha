@@ -66,7 +66,7 @@ class Supplier extends Model
 
     public function getRemainingDebtAttribute(): float
     {
-        return $this->total_debt - $this->total_paid;
+        return max(0, (float) ($this->total_debt - $this->total_paid));
     }
 
     // ==================================================================
@@ -93,12 +93,14 @@ class Supplier extends Model
 
     public function recalculateFinancials(): void
     {
-        $this->total_debt = 
-            (\App\Models\MaterialBill::where('supplier_id', $this->id)->where('status', 'approved')->sum('total_amount') ?: 0) +
-            (\App\Models\SupplierAcceptance::where('supplier_id', $this->id)->where('status', 'approved')->sum('accepted_amount') ?: 0);
+        $bills = (float) (\App\Models\MaterialBill::where('supplier_id', $this->id)->where('status', '!=', 'rejected')->sum('total_amount') ?: 0);
+        $acceptances = (float) (\App\Models\SupplierAcceptance::where('supplier_id', $this->id)->where('status', '!=', 'rejected')->sum('accepted_amount') ?: 0);
+        $directCosts = (float) (\App\Models\Cost::where('supplier_id', $this->id)->whereNull('material_bill_id')->where('status', '!=', 'rejected')->sum('amount') ?: 0);
 
         $this->total_paid = 
-            \App\Models\Cost::where('supplier_id', $this->id)->where('status', 'approved')->sum('amount') ?: 0;
+            (float) (\App\Models\Cost::where('supplier_id', $this->id)->where('status', 'approved')->sum('amount') ?: 0);
+
+        $this->total_debt = max($bills + $acceptances + $directCosts, $this->total_paid);
 
         $this->save();
     }

@@ -19,13 +19,13 @@
       variant="primary"
     />
     <StatCard
-      :value="formatMoney(stats.totalDebt)"
-      label="Tổng công nợ"
+      :value="formatMoney(stats.totalPayable ?? stats.totalDebt)"
+      label="Tổng số tiền cần TT"
       :icon="DollarOutlined"
       variant="warning"
       format="text"
-      :subtext="formatCompactMoney(stats.totalDebt)"
-      :tooltip="`Tổng công nợ cần thanh toán: ${formatMoney(stats.totalDebt)}`"
+      :subtext="formatCompactMoney(stats.totalPayable ?? stats.totalDebt)"
+      :tooltip="`Tổng số tiền cần thanh toán cho các NCC: ${formatMoney(stats.totalPayable ?? stats.totalDebt)}`"
     />
     <StatCard
       :value="formatMoney(stats.totalPaid)"
@@ -37,11 +37,13 @@
       :tooltip="`Tổng số tiền đã thanh toán: ${formatMoney(stats.totalPaid)}`"
     />
     <StatCard
-      :value="stats.activeSuppliers"
-      label="Đang hoạt động"
-      :icon="VerifiedOutlined"
-      variant="accent"
-      :subtext="`${Math.round((stats.activeSuppliers / (stats.totalSuppliers || 1)) * 100)}%`"
+      :value="formatMoney(stats.remainingDebt ?? 0)"
+      label="Tổng nợ"
+      :icon="DollarCircleOutlined"
+      :variant="(stats.remainingDebt ?? 0) > 0 ? 'danger' : 'accent'"
+      format="text"
+      :subtext="formatCompactMoney(stats.remainingDebt ?? 0)"
+      :tooltip="`Tổng công nợ còn lại chưa thanh toán: ${formatMoney(stats.remainingDebt ?? 0)}`"
     />
   </div>
 
@@ -91,18 +93,32 @@
           </div>
         </template>
 
-        <!-- Debt Info -->
+        <!-- Financial Info -->
         <template v-if="column.dataIndex === 'debt'">
           <div class="text-right">
-            <div class="font-semibold text-red-500 text-sm">{{ formatMoney(record.total_debt) }}</div>
-            <div class="text-xs text-gray-400">Nợ cũ</div>
+            <div class="font-semibold text-gray-800 text-sm">{{ formatMoney(record.total_debt) }}</div>
+            <div class="text-xs text-gray-400">Tổng nhập</div>
           </div>
         </template>
 
         <template v-if="column.dataIndex === 'paid'">
           <div class="text-right">
-            <div class="font-semibold text-green-600 text-sm">{{ formatMoney(record.total_paid) }}</div>
+            <div class="font-semibold text-emerald-600 text-sm">{{ formatMoney(record.total_paid) }}</div>
             <div class="text-xs text-gray-400 text-right">Đã thanh toán</div>
+          </div>
+        </template>
+
+        <template v-if="column.dataIndex === 'remaining_debt'">
+          <div class="text-right">
+            <div v-if="(record.remaining_debt ?? (record.total_debt - record.total_paid)) > 0" class="font-semibold text-red-500 text-sm">
+              {{ formatMoney(record.remaining_debt ?? (record.total_debt - record.total_paid)) }}
+            </div>
+            <div v-else class="text-xs font-medium text-emerald-600">
+              0đ (Đã tất toán)
+            </div>
+            <div v-if="(record.remaining_debt ?? (record.total_debt - record.total_paid)) > 0" class="text-xs text-red-400">
+              Chưa thanh toán
+            </div>
           </div>
         </template>
 
@@ -171,8 +187,8 @@
 
         <div class="grid grid-cols-3 gap-4 border-t border-white/10 pt-3 mt-3">
           <div>
-            <div class="text-[11px] text-blue-200">Tổng công nợ</div>
-            <div class="text-lg font-bold text-red-300">{{ formatMoney(historyData.supplier.total_debt) }}</div>
+            <div class="text-[11px] text-blue-200">Tổng tiền cần TT</div>
+            <div class="text-lg font-bold text-white">{{ formatMoney(historyData.supplier.total_debt) }}</div>
           </div>
           <div>
             <div class="text-[11px] text-blue-200">Đã thanh toán</div>
@@ -180,7 +196,9 @@
           </div>
           <div>
             <div class="text-[11px] text-blue-200">Còn nợ</div>
-            <div class="text-lg font-bold text-amber-300">{{ formatMoney(historyData.supplier.remaining_debt) }}</div>
+            <div class="text-lg font-bold" :class="(historyData.supplier.remaining_debt ?? 0) > 0 ? 'text-amber-300' : 'text-emerald-300'">
+              {{ formatMoney(historyData.supplier.remaining_debt ?? 0) }}
+            </div>
           </div>
         </div>
       </div>
@@ -534,10 +552,10 @@ import dayjs from 'dayjs'
 import FilePreviewModal from '@/Components/Crm/FilePreviewModal.vue'
 import {
   PlusOutlined, ShopOutlined, DollarOutlined, CheckCircleOutlined, 
-  VerifiedOutlined, PhoneOutlined, EditOutlined, DeleteOutlined,
+  PhoneOutlined, EditOutlined, DeleteOutlined,
   BankOutlined, HistoryOutlined, EyeOutlined, PaperClipOutlined,
   PieChartOutlined, FileTextOutlined, CopyOutlined, UserOutlined,
-  MailOutlined, EnvironmentOutlined, FileProtectOutlined
+  MailOutlined, EnvironmentOutlined, FileProtectOutlined, DollarCircleOutlined
 } from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
 
@@ -588,11 +606,12 @@ const applyFilters = () => {
 // TABLE
 // ============================================================
 const columns = [
-  { title: 'Nhà cung cấp', dataIndex: 'name', key: 'name', width: 300 },
-  { title: 'Liên hệ', dataIndex: 'contact', key: 'contact', width: 220 },
-  { title: 'Công nợ', dataIndex: 'debt', key: 'debt', width: 160, align: 'right' },
-  { title: 'Đã trả', dataIndex: 'paid', key: 'paid', width: 160, align: 'right' },
-  { title: 'Trạng thái', dataIndex: 'status', key: 'status', width: 140, align: 'center' },
+  { title: 'Nhà cung cấp', dataIndex: 'name', key: 'name', width: 280 },
+  { title: 'Liên hệ', dataIndex: 'contact', key: 'contact', width: 200 },
+  { title: 'Tổng nhập chi phí', dataIndex: 'debt', key: 'debt', width: 160, align: 'right' },
+  { title: 'Đã trả', dataIndex: 'paid', key: 'paid', width: 140, align: 'right' },
+  { title: 'Chưa thanh toán', dataIndex: 'remaining_debt', key: 'remaining_debt', width: 160, align: 'right' },
+  { title: 'Trạng thái', dataIndex: 'status', key: 'status', width: 130, align: 'center' },
   { title: '', dataIndex: 'actions', key: 'actions', width: 80, fixed: 'right' },
 ]
 

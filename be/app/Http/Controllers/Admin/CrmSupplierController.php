@@ -48,10 +48,16 @@ class CrmSupplierController extends Controller
         $suppliers = $query->paginate(20)->withQueryString();
 
         // Stats
+        $totalPayable = (float) (Supplier::sum('total_debt') ?: 0);
+        $totalPaid = (float) (Supplier::sum('total_paid') ?: 0);
+        $totalRemainingDebt = (float) Supplier::all()->sum(fn($s) => max(0, $s->total_debt - $s->total_paid));
+
         $stats = [
             'totalSuppliers' => Supplier::count(),
-            'totalDebt' => Supplier::sum('total_debt') ?: 0,
-            'totalPaid' => Supplier::sum('total_paid') ?: 0,
+            'totalPayable' => $totalPayable,
+            'totalDebt' => $totalPayable,
+            'totalPaid' => $totalPaid,
+            'remainingDebt' => $totalRemainingDebt,
             'activeSuppliers' => Supplier::where('status', 'active')->count(),
         ];
 

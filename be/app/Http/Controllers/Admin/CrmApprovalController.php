@@ -1094,12 +1094,16 @@ class CrmApprovalController extends Controller
 
     private function formatMaterialBillItem($bill): array
     {
+        $projectSubtitle = $bill->project 
+            ? (($bill->project->code ? $bill->project->code . ' - ' : '') . ($bill->project->name ?? 'Dự án'))
+            : 'Kho vật tư công ty';
+
         return [
             'id' => $bill->id,
             'type' => 'material_bill',
             'type_label' => 'Phiếu vật tư',
             'title' => $bill->bill_number ?? "Phiếu #{$bill->id}",
-            'subtitle' => ($bill->project->code ?? '') . ' - ' . ($bill->project->name ?? 'Dự án'),
+            'subtitle' => $projectSubtitle,
             'amount' => (float) $bill->total_amount,
             'status' => $bill->status,
             'status_label' => match($bill->status) {
@@ -1110,7 +1114,18 @@ class CrmApprovalController extends Controller
             'created_by' => $bill->creator->name ?? 'N/A',
             'created_at' => optional($bill->created_at)->format('d/m/Y H:i') ?? '',
             'project_id' => $bill->project_id,
-            'attachments' => $bill->attachments->map(fn($a) => [
+            'supplier_name' => $bill->supplier->name ?? 'Mua nhỏ lẻ',
+            'notes' => $bill->notes ?? '',
+            'items' => ($bill->items ?? collect([]))->map(fn($item) => [
+                'id' => $item->id,
+                'material_name' => $item->material->name ?? 'Vật tư',
+                'material_code' => $item->material->code ?? '',
+                'unit' => $item->material->unit ?? '',
+                'quantity' => (float) $item->quantity,
+                'unit_price' => (float) $item->unit_price,
+                'total_amount' => (float) ($item->quantity * $item->unit_price),
+            ])->values()->all(),
+            'attachments' => ($bill->attachments ?? collect([]))->map(fn($a) => [
                 'id' => $a->id,
                 'name' => $a->file_name,
                 'url' => $a->file_url,
@@ -1118,7 +1133,7 @@ class CrmApprovalController extends Controller
                 'mime_type' => $a->mime_type,
                 'is_image' => $a->mime_type && str_starts_with($a->mime_type, 'image/'),
             ]),
-            'attachments_count' => $bill->attachments->count(),
+            'attachments_count' => ($bill->attachments ?? collect([]))->count(),
         ];
     }
 

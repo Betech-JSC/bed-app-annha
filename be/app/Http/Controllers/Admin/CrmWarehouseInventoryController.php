@@ -130,7 +130,11 @@ class CrmWarehouseInventoryController extends Controller
         $request->merge(['project_id' => null]);
         $billService = app(\App\Services\MaterialBillService::class);
         try {
-            $billService->upsert($request->all(), null, auth()->user());
+            $bill = $billService->upsert($request->all(), null, auth()->user());
+            if ($request->hasFile('files')) {
+                $attachmentService = app(\App\Services\AttachmentService::class);
+                $attachmentService->handleCrmUpload($request, $bill, "material-bills/company-warehouse/{$bill->id}", false);
+            }
             return back()->with('success', 'Đã tạo phiếu mua vật tư nhập kho tổng thành công.');
         } catch (\Exception $e) {
             return back()->with('error', 'Lỗi: ' . $e->getMessage());
@@ -143,7 +147,11 @@ class CrmWarehouseInventoryController extends Controller
         $request->merge(['project_id' => null]);
         $billService = app(\App\Services\MaterialBillService::class);
         try {
-            $billService->upsert($request->all(), $bill, auth()->user());
+            $bill = $billService->upsert($request->all(), $bill, auth()->user());
+            if ($request->hasFile('files')) {
+                $attachmentService = app(\App\Services\AttachmentService::class);
+                $attachmentService->handleCrmUpload($request, $bill, "material-bills/company-warehouse/{$bill->id}", false);
+            }
             return back()->with('success', 'Đã cập nhật phiếu mua vật tư thành công.');
         } catch (\Exception $e) {
             return back()->with('error', 'Lỗi: ' . $e->getMessage());

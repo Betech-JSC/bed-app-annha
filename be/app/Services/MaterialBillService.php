@@ -102,10 +102,26 @@ class MaterialBillService
 
             // Handle attachment linkage
             if (isset($data['attachment_ids'])) {
-                Attachment::whereIn('id', $data['attachment_ids'])->update([
-                    'attachable_id'   => $bill->id,
-                    'attachable_type' => MaterialBill::class,
-                ]);
+                $attachmentIds = array_values(array_filter(array_map('intval', (array) $data['attachment_ids'])));
+
+                // Unlink any attachments that were removed (preserve accountant proof attachments with description 'after')
+                Attachment::where('attachable_type', MaterialBill::class)
+                    ->where('attachable_id', $bill->id)
+                    ->whereNotIn('id', $attachmentIds)
+                    ->where(function ($q) {
+                        $q->whereNull('description')->orWhere('description', '!=', 'after');
+                    })
+                    ->update([
+                        'attachable_id'   => null,
+                        'attachable_type' => null,
+                    ]);
+
+                if (!empty($attachmentIds)) {
+                    Attachment::whereIn('id', $attachmentIds)->update([
+                        'attachable_id'   => $bill->id,
+                        'attachable_type' => MaterialBill::class,
+                    ]);
+                }
             }
 
             return $bill;

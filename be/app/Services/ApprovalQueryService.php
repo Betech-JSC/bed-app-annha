@@ -272,7 +272,8 @@ class ApprovalQueryService
                             'additionalCost.attachments', 
                             'equipmentRental.attachments'
                         ],
-                        \App\Models\MaterialBill::class => ['attachments'],
+                        // Eager-load đầy đủ nhà cung cấp, danh sách mặt hàng và dự án cho phiếu vật tư
+                        \App\Models\MaterialBill::class => ['attachments', 'supplier', 'items.material', 'project', 'creator'],
                         \App\Models\SubcontractorPayment::class => ['attachments'],
                     ]);
                 },
