@@ -121,7 +121,7 @@
   <!-- ═══ Supplier History Drawer ═══ -->
   <a-drawer
     v-model:open="historyDrawerVisible"
-    title="Lịch sử chi trả nhà cung cấp"
+    title="Chi tiết & Lịch sử chi trả nhà cung cấp"
     width="780"
     :body-style="{ paddingBottom: '30px' }"
   >
@@ -154,6 +154,135 @@
           <div>
             <div class="text-[11px] text-blue-200">Còn nợ</div>
             <div class="text-lg font-bold text-amber-300">{{ formatMoney(historyData.supplier.remaining_debt) }}</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Supplier Profile & Banking Details Card -->
+      <div class="bg-white p-5 rounded-2xl border border-gray-100 shadow-sm space-y-4">
+        <div class="flex items-center justify-between pb-3 border-b border-gray-100">
+          <div class="text-sm font-bold text-gray-800 flex items-center gap-2">
+            <ShopOutlined class="text-blue-600" /> Thông tin đối tác & Thanh toán
+          </div>
+          <div class="flex items-center gap-2">
+            <span class="crm-tag" :class="historyData.supplier.status === 'active' ? 'crm-tag--active' : 'crm-tag--cancelled'">
+              {{ historyData.supplier.status === 'active' ? 'Đang hoạt động' : 'Tạm ngưng' }}
+            </span>
+            <a-button type="link" size="small" class="flex items-center gap-1 text-blue-600 p-0 font-medium" @click="showEditModal(historyData.supplier)">
+              <EditOutlined /> Sửa thông tin
+            </a-button>
+          </div>
+        </div>
+
+        <!-- Bank Account / STK Highlight Box -->
+        <div class="p-4 rounded-xl border border-blue-100 bg-gradient-to-r from-blue-50/70 to-indigo-50/50">
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-xs font-bold uppercase tracking-wider text-blue-800 flex items-center gap-1.5">
+              <BankOutlined /> Tài khoản thanh toán (STK)
+            </span>
+            <a-button 
+              v-if="historyData.supplier.bank_account" 
+              type="primary" 
+              size="small" 
+              ghost 
+              class="flex items-center gap-1 text-xs rounded-lg"
+              @click="copyToClipboard(historyData.supplier.bank_account, 'số tài khoản')"
+            >
+              <CopyOutlined /> Sao chép STK
+            </a-button>
+          </div>
+
+          <div v-if="historyData.supplier.bank_account" class="space-y-1">
+            <div class="text-xl font-bold font-mono text-blue-900 tracking-wide flex items-center gap-2">
+              {{ historyData.supplier.bank_account }}
+            </div>
+            <div class="text-xs text-gray-600 flex items-center gap-2 flex-wrap">
+              <span class="font-medium text-gray-800">{{ historyData.supplier.bank_name || 'Chưa rõ ngân hàng' }}</span>
+              <span v-if="historyData.supplier.bank_account_holder" class="text-gray-400">•</span>
+              <span v-if="historyData.supplier.bank_account_holder" class="font-semibold text-gray-700 uppercase">
+                Chủ TK: {{ historyData.supplier.bank_account_holder }}
+              </span>
+            </div>
+          </div>
+          <div v-else class="text-xs text-gray-400 italic py-1 flex items-center justify-between">
+            <span>Chưa cập nhật thông tin tài khoản ngân hàng</span>
+            <a-button type="link" size="small" class="p-0 text-blue-600 font-medium" @click="showEditModal(historyData.supplier)">
+              + Cập nhật STK
+            </a-button>
+          </div>
+        </div>
+
+        <!-- Contact & Legal Grid (2 columns) -->
+        <div class="grid grid-cols-2 gap-3 text-xs">
+          <div class="p-2.5 rounded-lg bg-gray-50/70 border border-gray-100">
+            <div class="text-gray-400 text-[10px] uppercase font-bold mb-1">Người liên hệ</div>
+            <div class="font-semibold text-gray-800 flex items-center gap-1.5">
+              <UserOutlined class="text-gray-400" />
+              <span>{{ historyData.supplier.contact_person || '—' }}</span>
+            </div>
+          </div>
+
+          <div class="p-2.5 rounded-lg bg-gray-50/70 border border-gray-100">
+            <div class="text-gray-400 text-[10px] uppercase font-bold mb-1">Số điện thoại</div>
+            <div class="font-semibold text-gray-800 flex items-center justify-between">
+              <span class="flex items-center gap-1.5">
+                <PhoneOutlined class="text-green-600" />
+                <a v-if="historyData.supplier.phone" :href="`tel:${historyData.supplier.phone}`" class="text-blue-600 hover:underline">
+                  {{ historyData.supplier.phone }}
+                </a>
+                <span v-else>—</span>
+              </span>
+              <CopyOutlined 
+                v-if="historyData.supplier.phone" 
+                class="text-gray-400 hover:text-blue-600 cursor-pointer text-xs" 
+                title="Sao chép SĐT" 
+                @click="copyToClipboard(historyData.supplier.phone, 'số điện thoại')" 
+              />
+            </div>
+          </div>
+
+          <div class="p-2.5 rounded-lg bg-gray-50/70 border border-gray-100">
+            <div class="text-gray-400 text-[10px] uppercase font-bold mb-1">Mã số thuế (MST)</div>
+            <div class="font-semibold text-gray-800 flex items-center justify-between font-mono">
+              <span class="flex items-center gap-1.5">
+                <FileProtectOutlined class="text-orange-500" />
+                <span>{{ historyData.supplier.tax_code || '—' }}</span>
+              </span>
+              <CopyOutlined 
+                v-if="historyData.supplier.tax_code" 
+                class="text-gray-400 hover:text-blue-600 cursor-pointer text-xs" 
+                title="Sao chép MST" 
+                @click="copyToClipboard(historyData.supplier.tax_code, 'mã số thuế')" 
+              />
+            </div>
+          </div>
+
+          <div class="p-2.5 rounded-lg bg-gray-50/70 border border-gray-100">
+            <div class="text-gray-400 text-[10px] uppercase font-bold mb-1">Email</div>
+            <div class="font-semibold text-gray-800 truncate" :title="historyData.supplier.email">
+              <span class="flex items-center gap-1.5">
+                <MailOutlined class="text-blue-500" />
+                <a v-if="historyData.supplier.email" :href="`mailto:${historyData.supplier.email}`" class="text-blue-600 hover:underline truncate">
+                  {{ historyData.supplier.email }}
+                </a>
+                <span v-else>—</span>
+              </span>
+            </div>
+          </div>
+
+          <div class="col-span-2 p-2.5 rounded-lg bg-gray-50/70 border border-gray-100" v-if="historyData.supplier.address">
+            <div class="text-gray-400 text-[10px] uppercase font-bold mb-1">Địa chỉ trụ sở</div>
+            <div class="font-medium text-gray-700 flex items-start gap-1.5 leading-relaxed">
+              <EnvironmentOutlined class="text-red-500 mt-0.5" />
+              <span>{{ historyData.supplier.address }}</span>
+            </div>
+          </div>
+
+          <div class="col-span-2 p-2.5 rounded-lg bg-amber-50/50 border border-amber-100" v-if="historyData.supplier.description">
+            <div class="text-amber-700 text-[10px] uppercase font-bold mb-1">Ghi chú đối tác</div>
+            <div class="text-gray-700 italic leading-relaxed whitespace-pre-wrap">
+              {{ historyData.supplier.description }}
+            </div>
           </div>
         </div>
       </div>
@@ -380,8 +509,10 @@ import {
   PlusOutlined, ShopOutlined, DollarOutlined, CheckCircleOutlined, 
   VerifiedOutlined, PhoneOutlined, EditOutlined, DeleteOutlined,
   BankOutlined, HistoryOutlined, EyeOutlined, PaperClipOutlined,
-  PieChartOutlined, FileTextOutlined
+  PieChartOutlined, FileTextOutlined, CopyOutlined, UserOutlined,
+  MailOutlined, EnvironmentOutlined, FileProtectOutlined
 } from '@ant-design/icons-vue'
+import { message } from 'ant-design-vue'
 
 defineOptions({ layout: CrmLayout })
 
@@ -473,11 +604,30 @@ const showEditModal = (record) => {
   formModalVisible.value = true
 }
 
+const copyToClipboard = (text, label = 'thông tin') => {
+  if (!text) return
+  if (navigator?.clipboard?.writeText) {
+    navigator.clipboard.writeText(text).then(() => {
+      message.success(`Đã sao chép ${label}!`)
+    }).catch(() => {
+      message.info(`${label}: ${text}`)
+    })
+  } else {
+    message.info(`${label}: ${text}`)
+  }
+}
+
 const saveForm = () => {
   if (editingSupplier.value) {
-    form.put(`/suppliers/${editingSupplier.value.id}`, {
+    const editedId = editingSupplier.value.id
+    form.put(`/suppliers/${editedId}`, {
       preserveScroll: true,
-      onSuccess: () => { formModalVisible.value = false },
+      onSuccess: () => { 
+        formModalVisible.value = false 
+        if (historyDrawerVisible.value && historyData.value?.supplier?.id === editedId) {
+          showSupplierHistory({ id: editedId })
+        }
+      },
     })
   } else {
     form.post('/suppliers', {

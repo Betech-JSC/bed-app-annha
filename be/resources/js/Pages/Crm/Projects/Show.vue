@@ -4066,9 +4066,28 @@
             <span class="text-gray-400">Nhóm chi phí</span>
             <a-tag class="rounded-full bg-blue-50 text-blue-600 border-blue-100">{{ costDetailRecord.cost_group?.name || '—' }}</a-tag>
           </div>
-          <div v-if="costDetailRecord.supplier || costDetailRecord.material_bill?.supplier" class="flex justify-between items-center py-2.5" :class="{ 'border-b border-gray-50': costDetailRecord.subcontractor || (costDetailRecord.quantity && costDetailRecord.unit) }">
+          <div v-if="costDetailRecord.supplier || costDetailRecord.material_bill?.supplier" class="flex justify-between items-center py-2.5 border-b border-gray-50">
             <span class="text-gray-400">Nhà cung cấp</span>
             <span class="font-bold text-gray-800">{{ (costDetailRecord.supplier || costDetailRecord.material_bill?.supplier)?.name || '—' }}</span>
+          </div>
+          <!-- Thông tin STK / Ngân hàng thụ hưởng của NCC -->
+          <div v-if="costDetailRecord.supplier || costDetailRecord.material_bill?.supplier" class="flex justify-between items-start py-2.5" :class="{ 'border-b border-gray-50': costDetailRecord.subcontractor || (costDetailRecord.quantity && costDetailRecord.unit) }">
+            <span class="text-gray-400 pt-0.5">Tài khoản thụ hưởng (STK)</span>
+            <div v-if="(costDetailRecord.supplier || costDetailRecord.material_bill?.supplier)?.bank_account" class="text-right">
+              <div class="font-bold text-blue-700 font-mono text-sm flex items-center gap-1.5 justify-end">
+                <span>{{ (costDetailRecord.supplier || costDetailRecord.material_bill?.supplier)?.bank_account }}</span>
+                <a-tooltip title="Sao chép STK">
+                  <CopyOutlined class="text-gray-400 hover:text-blue-600 cursor-pointer text-xs" @click.stop="copyToClipboard((costDetailRecord.supplier || costDetailRecord.material_bill?.supplier)?.bank_account)" />
+                </a-tooltip>
+              </div>
+              <div class="text-xs text-gray-500 mt-0.5">
+                {{ (costDetailRecord.supplier || costDetailRecord.material_bill?.supplier)?.bank_name || 'Ngân hàng' }}
+                <span v-if="(costDetailRecord.supplier || costDetailRecord.material_bill?.supplier)?.bank_account_holder" class="font-medium text-gray-700">
+                  • {{ (costDetailRecord.supplier || costDetailRecord.material_bill?.supplier)?.bank_account_holder }}
+                </span>
+              </div>
+            </div>
+            <span v-else class="text-xs text-gray-400 italic">Chưa cập nhật STK</span>
           </div>
           <div v-if="costDetailRecord.subcontractor" class="flex justify-between items-center py-2.5" :class="{ 'border-b border-gray-50': costDetailRecord.quantity && costDetailRecord.unit }">
             <span class="text-gray-400">Nhà thầu phụ</span>
@@ -4403,6 +4422,25 @@
           <div class="flex justify-between items-center py-2.5 border-b border-gray-50">
             <span class="text-gray-400">Nhà cung cấp</span>
             <span class="font-bold text-gray-800">{{ materialDetail.supplier?.name || '—' }}</span>
+          </div>
+          <!-- Thông tin STK / Ngân hàng thụ hưởng của NCC -->
+          <div v-if="materialDetail.supplier" class="flex justify-between items-start py-2.5 border-b border-gray-50">
+            <span class="text-gray-400 pt-0.5">Tài khoản thụ hưởng (STK)</span>
+            <div v-if="materialDetail.supplier.bank_account" class="text-right">
+              <div class="font-bold text-blue-700 font-mono text-sm flex items-center gap-1.5 justify-end">
+                <span>{{ materialDetail.supplier.bank_account }}</span>
+                <a-tooltip title="Sao chép STK">
+                  <CopyOutlined class="text-gray-400 hover:text-blue-600 cursor-pointer text-xs" @click.stop="copyToClipboard(materialDetail.supplier.bank_account)" />
+                </a-tooltip>
+              </div>
+              <div class="text-xs text-gray-500 mt-0.5">
+                {{ materialDetail.supplier.bank_name || 'Ngân hàng' }}
+                <span v-if="materialDetail.supplier.bank_account_holder" class="font-medium text-gray-700">
+                  • {{ materialDetail.supplier.bank_account_holder }}
+                </span>
+              </div>
+            </div>
+            <span v-else class="text-xs text-gray-400 italic">Chưa cập nhật STK</span>
           </div>
           <div class="flex justify-between items-center py-2.5 border-b border-gray-50">
             <span class="text-gray-400">Ngày nhập</span>
@@ -8490,7 +8528,7 @@ dayjs.extend(utc)
 dayjs.extend(relativeTime)
 dayjs.locale('vi')
 import {
-  ArrowLeftOutlined, EditOutlined, PlusOutlined, DeleteOutlined,
+  ArrowLeftOutlined, EditOutlined, PlusOutlined, DeleteOutlined, CopyOutlined,
   SendOutlined, CheckCircleOutlined, CloseCircleOutlined, PlayCircleOutlined, CheckOutlined, CloseOutlined, DollarOutlined, ReloadOutlined,
   UploadOutlined, DownloadOutlined, FileOutlined, FileTextOutlined,
   UserOutlined, CalendarOutlined, EyeOutlined,
@@ -8779,6 +8817,19 @@ const fmt = (v) => v ? new Intl.NumberFormat('vi-VN', { style: 'currency', curre
 const fmtMoney = fmt
 const fmtDate = (d) => d ? dayjs.utc(d).local().format('DD/MM/YYYY') : '—'
 const fmtDateTime = (d) => d ? dayjs.utc(d).local().format('DD/MM/YYYY HH:mm') : '—'
+
+const copyToClipboard = (text, label = 'số tài khoản') => {
+  if (!text) return
+  if (navigator?.clipboard?.writeText) {
+    navigator.clipboard.writeText(text).then(() => {
+      message.success(`Đã sao chép ${label}!`)
+    }).catch(() => {
+      message.info(`STK: ${text}`)
+    })
+  } else {
+    message.info(`STK: ${text}`)
+  }
+}
 
 const getSubcontractorCostStatus = (record) => {
   if (!record.subcontractor_id || record.subcontractor_payment_id) {

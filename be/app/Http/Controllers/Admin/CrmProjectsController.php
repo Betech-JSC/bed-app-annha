@@ -231,7 +231,7 @@ class CrmProjectsController extends Controller
         $costGroups = class_exists(\App\Models\CostGroup::class) ? \App\Models\CostGroup::where('is_active', true)->orderBy('name')->get(['id', 'name', 'code']) : [];
         $personnelRoles = class_exists(\App\Models\PersonnelRole::class) ? \App\Models\PersonnelRole::orderBy('name')->get(['id', 'name']) : [];
         $materials = class_exists(\App\Models\Material::class) ? \App\Models\Material::select('id', 'name', 'code', 'unit', 'unit_price', 'cost_group_id')->orderBy('name')->get() : [];
-        $suppliers = \App\Models\Supplier::select('id', 'name', 'phone', 'email')->orderBy('name')->get();
+        $suppliers = \App\Models\Supplier::select('id', 'name', 'phone', 'email', 'bank_name', 'bank_account', 'bank_account_holder', 'tax_code', 'address')->orderBy('name')->get();
         $acceptanceTemplates = \App\Models\AcceptanceTemplate::with(['documents', 'images', 'criteria'])->select('id', 'name', 'standard', 'description')->orderBy('name')->get();
         $globalSubcontractors = class_exists(\App\Models\GlobalSubcontractor::class) ? \App\Models\GlobalSubcontractor::select('id', 'name', 'category', 'bank_name', 'bank_account_number', 'bank_account_name')->orderBy('name')->get() : [];
 
@@ -273,7 +273,7 @@ class CrmProjectsController extends Controller
                         'materialBill' => function($q) {
                             $q->select('id', 'project_id', 'cost_group_id', 'status', 'bill_number', 'bill_date', 'notes', 'supplier_id', 'total_amount')
                               ->with([
-                                  'supplier:id,name,phone',
+                                  'supplier:id,name,phone,bank_name,bank_account,bank_account_holder,tax_code,address',
                                   'items.material:id,name,unit,code',
                                   'attachments:id,attachable_id,attachable_type,file_name,original_name,file_size,file_url,mime_type,description'
                               ]);

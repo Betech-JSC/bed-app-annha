@@ -114,7 +114,7 @@ class CrmEquipmentController extends Controller
         } else {
 
             if ($tab === 'approvals') {
-                $query = EquipmentPurchase::with(['creator:id,name', 'approver:id,name', 'confirmer:id,name', 'project:id,name', 'supplier:id,name', 'items', 'attachments']);
+                $query = EquipmentPurchase::with(['creator:id,name', 'approver:id,name', 'confirmer:id,name', 'project:id,name', 'supplier:id,name,phone,bank_name,bank_account,bank_account_holder', 'items', 'attachments']);
                 if ($search) {
                     $query->where(function ($q) use ($search) {
                         $q->where('notes', 'like', "%{$search}%")
@@ -167,7 +167,7 @@ class CrmEquipmentController extends Controller
         $globalEquipments = GlobalEquipment::orderBy('name')->get(['id', 'name', 'code', 'category', 'brand', 'model', 'unit', 'unit_price']);
 
         $projects = Project::orderBy('name')->get(['id', 'name', 'code']);
-        $suppliers = Supplier::orderBy('name')->get(['id', 'name']);
+        $suppliers = Supplier::orderBy('name')->get(['id', 'name', 'phone', 'bank_name', 'bank_account', 'bank_account_holder']);
         $users = \App\Models\User::orderBy('name')->get(['id', 'name']);
 
         return Inertia::render('Crm/Equipment/Index', [

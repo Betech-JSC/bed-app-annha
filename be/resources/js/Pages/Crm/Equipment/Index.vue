@@ -678,6 +678,25 @@
               <span class="text-gray-400">Nhà cung cấp</span>
               <span class="font-semibold text-gray-800">{{ selectedItem.supplier?.name || '—' }}</span>
             </div>
+            <!-- Thông tin STK / Ngân hàng thụ hưởng của NCC -->
+            <div v-if="selectedItem.supplier" class="flex justify-between items-start py-2.5 border-b border-gray-50">
+              <span class="text-gray-400 pt-0.5">Tài khoản thụ hưởng (STK)</span>
+              <div v-if="selectedItem.supplier.bank_account" class="text-right">
+                <div class="font-bold text-blue-700 font-mono text-sm flex items-center gap-1.5 justify-end">
+                  <span>{{ selectedItem.supplier.bank_account }}</span>
+                  <a-tooltip title="Sao chép STK">
+                    <CopyOutlined class="text-gray-400 hover:text-blue-600 cursor-pointer text-xs" @click.stop="copyToClipboard(selectedItem.supplier.bank_account)" />
+                  </a-tooltip>
+                </div>
+                <div class="text-xs text-gray-500 mt-0.5">
+                  {{ selectedItem.supplier.bank_name || 'Ngân hàng' }}
+                  <span v-if="selectedItem.supplier.bank_account_holder" class="font-medium text-gray-700">
+                    • {{ selectedItem.supplier.bank_account_holder }}
+                  </span>
+                </div>
+              </div>
+              <span v-else class="text-xs text-gray-400 italic">Chưa cập nhật STK</span>
+            </div>
             <div class="flex justify-between items-center py-2.5 border-b border-gray-50">
               <span class="text-gray-400">Ngày mua</span>
               <span class="font-semibold text-gray-800">{{ fmtDate(selectedItem.purchase_date) }}</span>
@@ -1250,11 +1269,24 @@ import CrmLayout from '@/Layouts/CrmLayout.vue'
 import PageHeader from '@/Components/Crm/PageHeader.vue'
 import StatCard from '@/Components/Crm/StatCard.vue'
 import FilePreviewModal from '@/Components/Crm/FilePreviewModal.vue'
-import { PlusOutlined, EditOutlined, DeleteOutlined, EyeOutlined, UploadOutlined, SendOutlined, CheckCircleOutlined, CheckSquareOutlined, InfoCircleOutlined, SafetyCertificateOutlined, FileOutlined, DownloadOutlined, CloseOutlined, PaperClipOutlined, ExportOutlined, CheckOutlined, RollbackOutlined } from '@ant-design/icons-vue'
+import { PlusOutlined, EditOutlined, DeleteOutlined, EyeOutlined, UploadOutlined, SendOutlined, CheckCircleOutlined, CheckSquareOutlined, InfoCircleOutlined, SafetyCertificateOutlined, FileOutlined, DownloadOutlined, CloseOutlined, PaperClipOutlined, ExportOutlined, CheckOutlined, RollbackOutlined, CopyOutlined } from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
 
 defineOptions({ layout: CrmLayout })
 const props = defineProps({ equipment: Object, stats: Object, filters: Object, globalEquipments: Array, projects: Array, suppliers: Array, users: Array })
+
+const copyToClipboard = (text, label = 'số tài khoản') => {
+  if (!text) return
+  if (navigator?.clipboard?.writeText) {
+    navigator.clipboard.writeText(text).then(() => {
+      message.success(`Đã sao chép ${label}!`)
+    }).catch(() => {
+      message.info(`STK: ${text}`)
+    })
+  } else {
+    message.info(`STK: ${text}`)
+  }
+}
 
 const showPreviewModal = ref(false)
 const previewTargetFile = ref(null)
