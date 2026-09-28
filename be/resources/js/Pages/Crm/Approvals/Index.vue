@@ -706,20 +706,18 @@
 
       <!-- Action Footer (Sticky) -->
       <div class="fixed bottom-0 right-0 w-[560px] p-4 bg-white border-t border-gray-100 flex justify-end items-center shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.05)] z-40 transition-all rounded-br-2xl">
-        <div class="flex items-center gap-2 w-full">
-           <a-button @click="detailItem = null" class="rounded-xl h-11 font-bold px-4">Đóng</a-button>
-
+        <div class="flex items-center gap-3 w-full">
            <template v-if="canApproveDirectly(detailItem)">
              <a-button 
                danger 
-               class="rounded-xl h-11 px-4 font-bold"
+               class="rounded-xl h-11 font-bold flex-1 flex items-center justify-center gap-1.5"
                @click="handleRejectDirectly(detailItem)"
              >
-               Từ chối
+               <CloseOutlined /> Từ chối
              </a-button>
              <a-button 
                type="primary"
-               class="rounded-xl h-11 px-5 font-bold shadow-md flex-1 text-white"
+               class="rounded-xl h-11 font-bold shadow-md flex-1 text-white flex items-center justify-center gap-1.5"
                style="background-color: #10B981 !important; border-color: #10B981 !important; color: #fff !important;"
                @click="handleApproveDirectly(detailItem)"
              >
@@ -729,7 +727,7 @@
 
            <a-button v-if="getDetailUrl(detailItem)" 
                      type="default"
-                     class="rounded-xl h-11 px-3.5 font-bold border-gray-200 text-blue-600 hover:text-blue-700" 
+                     class="rounded-xl h-11 px-4 font-bold border-gray-200 text-blue-600 hover:text-blue-700 shrink-0 flex items-center gap-1.5" 
                      @click="navigateToDetail(detailItem)">
              <ArrowRightOutlined /> Đến nguồn
            </a-button>
