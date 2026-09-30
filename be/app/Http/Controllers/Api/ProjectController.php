@@ -30,7 +30,9 @@ class ProjectController extends Controller
         
         // Check if user has permission to view all projects (from permissions, not role)
         $canViewAllProjects = $user->isAdmin()
-            || $user->hasPermission(\App\Constants\Permissions::PROJECT_MANAGE);
+            || $user->hasPermission(\App\Constants\Permissions::PROJECT_MANAGE)
+            || $user->hasPermission(\App\Constants\Permissions::PROJECT_VIEW)
+            || $user->hasPermission(\App\Constants\Permissions::FINANCE_VIEW);
 
         $query = Project::with([
             'customer',
@@ -344,6 +346,8 @@ class ProjectController extends Controller
         // Check permission
         $canView = $user->isAdmin()
             || $user->hasPermission(Permissions::PROJECT_MANAGE)
+            || $user->hasPermission(Permissions::PROJECT_VIEW)
+            || $user->hasPermission(Permissions::FINANCE_VIEW)
             || $project->customer_id === $user->id
             || $project->project_manager_id === $user->id
             || $this->authService->isAssignedToProject($user, $project);

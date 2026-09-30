@@ -30,6 +30,13 @@ class AuthorizationService
      * Cho phép người giữ quyền được thao tác trên mọi dự án mà không cần phân công vào project_personnel.
      */
     protected static array $globalProjectPermissions = [
+        // Xem dự án, hợp đồng, hóa đơn & ngân sách cấp công ty
+        Permissions::PROJECT_VIEW,
+        Permissions::CONTRACT_VIEW,
+        Permissions::INVOICE_VIEW,
+        Permissions::INPUT_INVOICE_VIEW,
+        Permissions::BUDGET_VIEW,
+
         // Xác nhận thanh toán & doanh thu
         Permissions::PAYMENT_CONFIRM,
         Permissions::PAYMENT_VIEW,

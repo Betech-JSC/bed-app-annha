@@ -3,6 +3,8 @@
 namespace App\Services;
 
 use App\Models\Project;
+use App\Models\User;
+use App\Constants\Permissions;
 use App\Models\ConstructionLog;
 use App\Models\SubcontractorProgress;
 use App\Models\MaterialTransaction;
@@ -19,16 +21,52 @@ class ProjectReportingService
     /**
      * Get high-level global project statistics for CRM Index.
      */
-    public function getGlobalProjectStats(): array
+    public function getGlobalProjectStats(?User $user = null): array
     {
+        $query = Project::query();
+
+        if ($user) {
+            $isGlobalAdmin = false;
+            if (method_exists($user, 'isSuperAdmin') && $user->isSuperAdmin()) {
+                $isGlobalAdmin = true;
+            } elseif ($user instanceof User) {
+                $isGlobalAdmin = (bool) $user->owner;
+            }
+
+            $canViewAll = $isGlobalAdmin || (
+                $user->hasPermission(Permissions::PROJECT_MANAGE)
+                || $user->hasPermission(Permissions::PROJECT_VIEW)
+                || $user->hasPermission(Permissions::FINANCE_VIEW)
+            );
+
+            if (!$canViewAll) {
+                $query->where(function ($q) use ($user) {
+                    $q->where('customer_id', $user->id)
+                      ->orWhere('project_manager_id', $user->id)
+                      ->orWhere('supervisor_id', $user->id)
+                      ->orWhereHas('personnel', function ($p) use ($user) {
+                          $p->where('user_id', $user->id);
+                      });
+                });
+            }
+        }
+
+        $projectIds = (clone $query)->select('id');
+
         return [
-            'total' => Project::count(),
-            'in_progress' => Project::where('status', 'in_progress')->count(),
-            'planning' => Project::where('status', 'planning')->count(),
-            'completed' => Project::where('status', 'completed')->count(),
-            'total_contract_value' => (float) \App\Models\Contract::where('status', 'approved')->sum('contract_value'),
-            'total_revenue_collected' => (float) ProjectPayment::where('status', 'paid')->sum('amount'),
-            'total_costs' => (float) Cost::where('status', 'approved')->sum('amount'),
+            'total' => (clone $query)->count(),
+            'in_progress' => (clone $query)->where('status', 'in_progress')->count(),
+            'planning' => (clone $query)->where('status', 'planning')->count(),
+            'completed' => (clone $query)->where('status', 'completed')->count(),
+            'total_contract_value' => (float) \App\Models\Contract::where('status', 'approved')
+                ->whereIn('project_id', $projectIds)
+                ->sum('contract_value'),
+            'total_revenue_collected' => (float) ProjectPayment::where('status', 'paid')
+                ->whereIn('project_id', $projectIds)
+                ->sum('amount'),
+            'total_costs' => (float) Cost::where('status', 'approved')
+                ->whereIn('project_id', $projectIds)
+                ->sum('amount'),
         ];
     }
 

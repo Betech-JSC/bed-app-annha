@@ -124,7 +124,11 @@ class CrmProjectsController extends Controller
             $isGlobalAdmin = $user->owner;
         }
 
-        $canManageAll = $isGlobalAdmin || ($user && $user->hasPermission(Permissions::PROJECT_MANAGE));
+        $canViewAll = $isGlobalAdmin || ($user && (
+            $user->hasPermission(Permissions::PROJECT_MANAGE)
+            || $user->hasPermission(Permissions::PROJECT_VIEW)
+            || $user->hasPermission(Permissions::FINANCE_VIEW)
+        ));
 
         $query = Project::with([
             'customer:id,name,email,phone',
@@ -133,7 +137,7 @@ class CrmProjectsController extends Controller
             'progress',
         ]);
 
-        if (!$canManageAll && $user) {
+        if (!$canViewAll && $user) {
             $query->where(function ($q) use ($user) {
                 $q->where('customer_id', $user->id)
                   ->orWhere('project_manager_id', $user->id)
@@ -158,7 +162,7 @@ class CrmProjectsController extends Controller
 
         $projects = $query->orderByDesc('created_at')->paginate(20)->withQueryString();
 
-        $stats = $this->reportingService->getGlobalProjectStats();
+        $stats = $this->reportingService->getGlobalProjectStats($user);
 
         return Inertia::render('Crm/Projects/Index', [
             'projects' => $projects,
