@@ -36,7 +36,6 @@ class AuthorizationService
         Permissions::INVOICE_VIEW,
         Permissions::INPUT_INVOICE_VIEW,
         Permissions::BUDGET_VIEW,
-
         // Xác nhận thanh toán & doanh thu
         Permissions::PAYMENT_CONFIRM,
         Permissions::PAYMENT_VIEW,
