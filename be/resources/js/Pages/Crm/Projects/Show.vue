@@ -4121,7 +4121,10 @@
           <tbody class="divide-y divide-gray-50">
             <tr v-for="item in getCostMaterialBillItems(costDetailRecord)" :key="item.id">
               <td class="py-2.5">
-                <div class="font-bold text-gray-700">{{ item.material?.name || ('Vật liệu #' + item.material_id) }}</div>
+                <div class="font-bold text-gray-700 flex items-center gap-1.5 flex-wrap">
+                  <span>{{ item.material?.name || ('Vật liệu #' + item.material_id) }}</span>
+                  <span v-if="getItemCostGroupName(item)" class="text-[10px] font-normal px-1.5 py-0.5 bg-blue-50 text-blue-600 rounded border border-blue-100/80">{{ getItemCostGroupName(item) }}</span>
+                </div>
                 <div class="text-[10px] text-gray-400" v-if="item.material?.code">{{ item.material?.code }}</div>
               </td>
               <td class="py-2.5 text-right font-medium text-blue-600">
@@ -4136,6 +4139,19 @@
             </tr>
           </tbody>
         </table>
+
+        <!-- Phân bổ theo nhóm chi phí -->
+        <div v-if="getCostLinkedGroupBreakdown(costDetailRecord).length" class="mt-3.5 p-3 bg-blue-50/40 rounded-xl border border-blue-100/60 text-xs">
+          <div class="text-[10px] uppercase font-bold text-blue-800 mb-1.5 flex items-center gap-1">
+            <span>⚡ Phân bổ theo nhóm chi phí:</span>
+          </div>
+          <div class="flex flex-wrap gap-1.5">
+            <span v-for="g in getCostLinkedGroupBreakdown(costDetailRecord)" :key="g.name" class="inline-flex items-center gap-1 bg-white px-2 py-0.5 rounded-lg border border-blue-100 shadow-2xs text-[11px]">
+              <span class="text-gray-600">{{ g.name }}:</span>
+              <span class="font-bold text-emerald-700">{{ fmt(g.amount) }}</span>
+            </span>
+          </div>
+        </div>
       </div>
 
       <!-- People Information -->
@@ -10594,6 +10610,29 @@ const getCostMaterialBillItems = (costRecord) => {
     return bill.items
   }
   return []
+}
+
+const getItemCostGroupName = (item) => {
+  if (!item) return ''
+  const mat = item.material || (props.materials || []).find(m => Number(m.id) === Number(item.material_id))
+  const gid = mat?.cost_group_id
+  if (gid) {
+    const cg = (props.costGroups || []).find(g => Number(g.id) === Number(gid))
+    return cg?.name || mat?.cost_group?.name || ''
+  }
+  return mat?.cost_group?.name || ''
+}
+
+const getCostLinkedGroupBreakdown = (costRecord) => {
+  const items = getCostMaterialBillItems(costRecord)
+  if (!items.length) return []
+  const map = {}
+  items.forEach(i => {
+    const gname = getItemCostGroupName(i) || 'Vật tư'
+    if (!map[gname]) map[gname] = { name: gname, amount: 0 }
+    map[gname].amount += Number(i.total_price || (i.quantity * i.unit_price) || 0)
+  })
+  return Object.values(map)
 }
 const openPaymentDetail = (p) => { paymentDetailRecord.value = p; showPaymentDetail.value = true }
 

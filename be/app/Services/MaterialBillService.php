@@ -295,34 +295,7 @@ class MaterialBillService
     }
 
     /**
-     * Tạo dữ liệu Cost cho từng nhóm chi phí bóc tách.
-     */
-    protected function buildCostPayload(MaterialBill $bill, array $groupInfo, string $billCode, string $supplier): array
-    {
-        $costGroupId = $groupInfo['cost_group_id'];
-        $groupName = $costGroupId ? CostGroup::where('id', $costGroupId)->value('name') : 'Vật tư khác';
-        $costName = "Phiếu vật liệu #{$billCode} - {$groupName}" . ($supplier ? " - {$supplier}" : '');
-
-        return [
-            'project_id'             => $bill->project_id,
-            'cost_group_id'          => $costGroupId,
-            'supplier_id'            => $bill->supplier_id,
-            'category'               => 'construction_materials',
-            'material_bill_id'       => $bill->id,
-            'name'                   => $costName,
-            'amount'                 => $groupInfo['amount'],
-            'description'            => $bill->notes ?? "Từ phiếu vật tư {$billCode} ({$groupName})",
-            'cost_date'              => $bill->bill_date,
-            'status'                 => $this->mapStatusToCost($bill->status),
-            'management_approved_by' => $bill->management_approved_by,
-            'management_approved_at' => $bill->management_approved_at,
-            'accountant_approved_by' => $bill->accountant_approved_by,
-            'accountant_approved_at' => $bill->accountant_approved_at,
-        ];
-    }
-
-    /**
-     * Bóc tách và đồng bộ các bản ghi Cost tương ứng với các nhóm vật liệu trong phiếu.
+     * Đồng bộ duy nhất 1 bản ghi Cost tổng tương ứng với Phiếu nhập vật tư (1 Bill = 1 Cost).
      */
     protected function ensureLinkedCost(MaterialBill $bill, $user = null): void
     {
@@ -331,35 +304,51 @@ class MaterialBillService
             return;
         }
 
-        $groups = $this->groupBillItems($bill);
-        if (empty($groups)) {
+        $bill->loadMissing(['items.material', 'supplier']);
+        if ($bill->items->isEmpty()) {
             Cost::where('material_bill_id', $bill->id)->delete();
             return;
         }
 
-        $existingCosts = Cost::where('material_bill_id', $bill->id)->get();
-        $matchedCostIds = [];
         $supplierName = $bill->supplier ? $bill->supplier->name : '';
         $billCode = $bill->bill_number ?? $bill->id;
+        $primaryGroupId = $bill->cost_group_id ?: $bill->items->first()?->material?->cost_group_id;
 
-        foreach ($groups as $groupInfo) {
-            $costGroupId = $groupInfo['cost_group_id'];
-            $costData = $this->buildCostPayload($bill, $groupInfo, $billCode, $supplierName);
+        $costData = [
+            'project_id'             => $bill->project_id,
+            'cost_group_id'          => $primaryGroupId,
+            'supplier_id'            => $bill->supplier_id,
+            'category'               => 'construction_materials',
+            'material_bill_id'       => $bill->id,
+            'name'                   => "Phiếu vật liệu #{$billCode}" . ($supplierName ? " - {$supplierName}" : ''),
+            'amount'                 => (float) $bill->total_amount,
+            'description'            => $bill->notes ?? "Từ phiếu vật tư {$billCode}",
+            'cost_date'              => $bill->bill_date,
+            'status'                 => $this->mapStatusToCost($bill->status),
+            'management_approved_by' => $bill->management_approved_by,
+            'management_approved_at' => $bill->management_approved_at,
+            'accountant_approved_by' => $bill->accountant_approved_by,
+            'accountant_approved_at' => $bill->accountant_approved_at,
+        ];
 
-            $matchedCost = $existingCosts->first(fn($c) => !in_array($c->id, $matchedCostIds) && $c->cost_group_id == $costGroupId)
-                ?: $existingCosts->first(fn($c) => !in_array($c->id, $matchedCostIds));
+        $existingCosts = Cost::where('material_bill_id', $bill->id)->orderBy('id')->get();
+        if ($existingCosts->isNotEmpty()) {
+            $mainCost = $existingCosts->first();
+            $mainCost->update($costData);
 
-            if ($matchedCost) {
-                $matchedCost->update($costData);
-                $matchedCostIds[] = $matchedCost->id;
-            } else {
-                $costData['created_by'] = $bill->created_by ?? ($user ? $user->id : 1);
-                $newCost = Cost::create($costData);
-                $matchedCostIds[] = $newCost->id;
+            // Dọn dẹp các dòng cost thừa nếu trước đó bị tách nhiều dòng
+            if ($existingCosts->count() > 1) {
+                foreach ($existingCosts->slice(1) as $excess) {
+                    Attachment::where('attachable_type', Cost::class)
+                        ->where('attachable_id', $excess->id)
+                        ->update(['attachable_id' => $mainCost->id]);
+                    $excess->delete();
+                }
             }
+        } else {
+            $costData['created_by'] = $bill->created_by ?? ($user ? $user->id : 1);
+            Cost::create($costData);
         }
-
-        $existingCosts->whereNotIn('id', $matchedCostIds)->each(fn($c) => $c->delete());
     }
 
     protected function mapStatusToCost(string $status): string

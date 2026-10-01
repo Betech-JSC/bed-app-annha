@@ -45,6 +45,15 @@ class CrmSupplierController extends Controller
             $query->where('category', $category);
         }
 
+        // Lọc theo trạng thái thanh toán (công nợ còn lại)
+        if ($paymentStatus = $request->get('payment_status')) {
+            if ($paymentStatus === 'unpaid') {
+                $query->whereRaw('(COALESCE(total_debt, 0) - COALESCE(total_paid, 0)) > 0');
+            } elseif ($paymentStatus === 'paid') {
+                $query->whereRaw('(COALESCE(total_debt, 0) - COALESCE(total_paid, 0)) <= 0');
+            }
+        }
+
         $suppliers = $query->paginate(20)->withQueryString();
 
         // Stats
@@ -72,6 +81,7 @@ class CrmSupplierController extends Controller
                 'search' => $request->get('search', ''),
                 'status' => $request->get('status', 'active'),
                 'category' => $request->get('category', ''),
+                'payment_status' => $request->get('payment_status', ''),
             ],
         ]);
     }

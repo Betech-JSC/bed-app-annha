@@ -63,6 +63,11 @@
           <a-select-option value="active">Đang hoạt động</a-select-option>
           <a-select-option value="inactive">Tạm ngưng</a-select-option>
         </a-select>
+        <a-select v-model:value="localFilters.payment_status" style="width: 175px;" size="large" @change="applyFilters" placeholder="Thanh toán" allow-clear>
+          <a-select-option value="">Tất cả thanh toán</a-select-option>
+          <a-select-option value="unpaid">Chưa thanh toán</a-select-option>
+          <a-select-option value="paid">Đã thanh toán</a-select-option>
+        </a-select>
       </div>
     </div>
   </div>
@@ -595,6 +600,7 @@ const buildQuery = () => {
   if (localFilters.search) params.set('search', localFilters.search)
   if (localFilters.category) params.set('category', localFilters.category)
   if (localFilters.status) params.set('status', localFilters.status)
+  if (localFilters.payment_status) params.set('payment_status', localFilters.payment_status)
   return params.toString()
 }
 
