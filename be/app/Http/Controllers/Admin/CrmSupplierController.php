@@ -18,7 +18,11 @@ class CrmSupplierController extends Controller
         $user = Auth::guard('admin')->user();
         $this->crmRequire($user, Permissions::SUPPLIER_VIEW);
 
-        // Self-heal: recalculate financials for all suppliers to ensure correct stats and columns
+        // Self-heal: đồng bộ chi phí cho các phiếu vật tư còn thiếu và tính lại tài chính
+        \App\Models\MaterialBill::whereNotNull('project_id')
+            ->whereNotIn('id', \App\Models\Cost::whereNotNull('material_bill_id')->pluck('material_bill_id'))
+            ->each(fn($b) => $b->syncToCost());
+
         Supplier::all()->each(function ($supplier) {
             $supplier->recalculateFinancials();
         });
@@ -175,6 +179,13 @@ class CrmSupplierController extends Controller
         $this->crmRequire($user, Permissions::SUPPLIER_VIEW);
 
         $supplier = Supplier::findOrFail($id);
+
+        // Tự động đồng bộ các phiếu vật tư của NCC chưa có bản ghi Cost
+        \App\Models\MaterialBill::where('supplier_id', $id)
+            ->whereNotNull('project_id')
+            ->whereNotIn('id', \App\Models\Cost::whereNotNull('material_bill_id')->pluck('material_bill_id'))
+            ->each(fn($b) => $b->syncToCost());
+
         $supplier->recalculateFinancials();
 
         // Fetch all costs linked to this supplier
@@ -226,8 +237,19 @@ class CrmSupplierController extends Controller
                 'remaining_debt' => (float) $supplier->remaining_debt,
             ],
             'costs' => $costs->map(function ($c) {
+                // Tạo URL điều hướng tới đúng phiếu chi tiết tại dự án hoặc chi phí công ty
+                $navUrl = null;
+                if ($c->material_bill_id && $c->project_id) {
+                    $navUrl = "/projects/{$c->project_id}?tab=materials&type=material_bill&id={$c->material_bill_id}";
+                } elseif ($c->project_id) {
+                    $navUrl = "/projects/{$c->project_id}?tab=costs&type=project_cost&id={$c->id}";
+                } else {
+                    $navUrl = "/finance/company-costs?id={$c->id}";
+                }
+
                 return [
                     'id' => $c->id,
+                    'material_bill_id' => $c->material_bill_id,
                     'name' => $c->name,
                     'amount' => (float) $c->amount,
                     'cost_date' => $c->cost_date ? $c->cost_date->format('Y-m-d') : null,
@@ -235,6 +257,7 @@ class CrmSupplierController extends Controller
                     'status' => $c->status,
                     'description' => $c->description,
                     'expense_category' => $c->expense_category,
+                    'navigation_url' => $navUrl,
                     'project' => $c->project ? [
                         'id' => $c->project->id,
                         'name' => $c->project->name,

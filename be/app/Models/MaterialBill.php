@@ -245,6 +245,20 @@ class MaterialBill extends Model
         $supplierName = $this->supplier ? $this->supplier->name : '';
         $name = "Phiếu vật liệu #" . ($this->bill_number ?? $this->id) . ($supplierName ? " - {$supplierName}" : '');
 
+        // Đảm bảo user ID hợp lệ trước khi gán vào Cost để tránh lỗi Foreign Key Constraint
+        $defaultUserId = \App\Models\User::first()?->id;
+        $createdBy = ($this->created_by && \App\Models\User::where('id', $this->created_by)->exists())
+            ? $this->created_by
+            : $defaultUserId;
+
+        $mgmtApprovedBy = ($this->management_approved_by && \App\Models\User::where('id', $this->management_approved_by)->exists())
+            ? $this->management_approved_by
+            : null;
+
+        $acctApprovedBy = ($this->accountant_approved_by && \App\Models\User::where('id', $this->accountant_approved_by)->exists())
+            ? $this->accountant_approved_by
+            : null;
+
         Cost::updateOrCreate(
             ['material_bill_id' => $this->id],
             [
@@ -257,10 +271,10 @@ class MaterialBill extends Model
                 'budget_item_id'           => $this->budget_item_id,
                 'supplier_id'              => $this->supplier_id,
                 'status'                   => $newCostStatus,
-                'created_by'               => $this->created_by,
-                'management_approved_by'   => $this->management_approved_by,
+                'created_by'               => $createdBy,
+                'management_approved_by'   => $mgmtApprovedBy,
                 'management_approved_at'   => $this->management_approved_at,
-                'accountant_approved_by'   => $this->accountant_approved_by,
+                'accountant_approved_by'   => $acctApprovedBy,
                 'accountant_approved_at'   => $this->accountant_approved_at,
                 'rejected_reason'          => $this->rejected_reason,
             ]

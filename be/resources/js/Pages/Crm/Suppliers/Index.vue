@@ -339,21 +339,39 @@
 
       <!-- Section 1: Itemized Cost / Payment History -->
       <div>
-        <div class="flex items-center justify-between mb-3">
+        <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
           <div class="text-base font-bold text-gray-800 flex items-center gap-2">
-            <HistoryOutlined class="text-blue-600" /> Danh sách phiếu chi ({{ historyData.costs?.length || 0 }})
+            <HistoryOutlined class="text-blue-600" /> Danh sách phiếu chi & Vật tư ({{ historyData.costs?.length || 0 }})
           </div>
-          <div class="text-xs text-gray-500 font-medium">
-            Tổng cộng: <span class="font-bold text-blue-700">{{ formatMoney(historyData.grand_total) }}</span>
+          <div class="flex items-center gap-2">
+            <a-radio-group v-model:value="historyFilterTab" size="small" button-style="solid">
+              <a-radio-button value="all">Tất cả ({{ historyData.costs?.length || 0 }})</a-radio-button>
+              <a-radio-button value="unpaid">
+                <span class="text-amber-600 font-medium">Còn nợ ({{ historyUnpaidCount }})</span>
+              </a-radio-button>
+              <a-radio-button value="paid">
+                <span class="text-emerald-600 font-medium">Đã thanh toán ({{ historyPaidCount }})</span>
+              </a-radio-button>
+            </a-radio-group>
           </div>
         </div>
 
-        <div v-if="historyData.costs?.length" class="space-y-3">
-          <div v-for="cost in historyData.costs" :key="cost.id" class="p-3.5 bg-white border border-gray-100 rounded-xl hover:border-blue-300 hover:shadow-sm transition-all">
+        <div v-if="filteredHistoryCosts.length" class="space-y-3">
+          <div 
+            v-for="cost in filteredHistoryCosts" 
+            :key="cost.id" 
+            class="p-3.5 bg-white border border-gray-100 rounded-xl hover:border-blue-400 hover:shadow-md cursor-pointer transition-all group"
+            :class="cost.status !== 'approved' ? 'bg-amber-50/20 border-amber-100/70' : ''"
+            :title="cost.navigation_url ? 'Bấm để xem chi tiết phiếu tại dự án' : ''"
+            @click="navigateToCostTarget(cost)"
+          >
             <div class="flex justify-between items-start">
               <div class="space-y-1 min-w-0 flex-1 pr-4">
                 <div class="flex items-center gap-2 flex-wrap">
-                  <span class="font-bold text-sm text-gray-800">{{ cost.name }}</span>
+                  <span class="font-bold text-sm text-gray-800 group-hover:text-blue-600 transition-colors flex items-center gap-1.5">
+                    {{ cost.name }}
+                    <ArrowRightOutlined class="text-xs text-blue-500 opacity-0 group-hover:opacity-100 transition-all -translate-x-1 group-hover:translate-x-0" />
+                  </span>
                   <span v-if="cost.project" class="text-xs px-2 py-0.5 rounded-lg bg-blue-50 text-blue-700 font-semibold border border-blue-100">
                     🏢 {{ cost.project.name }}
                   </span>
@@ -374,9 +392,14 @@
               </div>
 
               <div class="text-right flex flex-col items-end flex-shrink-0">
-                <div class="text-base font-bold text-blue-700">{{ formatMoney(cost.amount) }}</div>
+                <div class="text-base font-bold" :class="cost.status === 'approved' ? 'text-blue-700' : 'text-amber-600'">
+                  {{ formatMoney(cost.amount) }}
+                </div>
                 <span class="crm-tag mt-1" :class="statusClass(cost.status)">
                   {{ statusLabel(cost.status) }}
+                </span>
+                <span v-if="cost.navigation_url" class="text-[10px] text-blue-500 mt-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                  Mở phiếu ↗
                 </span>
               </div>
             </div>
@@ -388,7 +411,7 @@
               </span>
               <div v-for="att in cost.attachments" :key="att.id" 
                    class="flex items-center gap-1 px-2 py-0.5 rounded bg-gray-50 border border-gray-200/60 hover:border-blue-400 cursor-pointer text-xs transition-colors"
-                   @click="openFilePreview(att)">
+                   @click.stop="openFilePreview(att)">
                 <FileTextOutlined class="text-blue-500 text-[11px]" />
                 <span class="text-[10px] text-gray-700 font-medium truncate max-w-[150px] hover:text-blue-600">{{ att.original_name || att.file_name }}</span>
                 <EyeOutlined class="text-[10px] text-gray-400 hover:text-blue-600" />
@@ -399,7 +422,7 @@
 
         <div v-else class="text-center py-10 bg-gray-50 rounded-xl border border-dashed border-gray-200">
           <DollarOutlined class="text-4xl text-gray-300 mb-2" />
-          <div class="text-sm text-gray-400">Chưa có phiếu chi nào cho nhà cung cấp này</div>
+          <div class="text-sm text-gray-400">Không có phiếu nào trong mục này</div>
         </div>
       </div>
 
@@ -415,8 +438,9 @@
               <tr>
                 <th class="py-2.5 px-4">STT</th>
                 <th class="py-2.5 px-4">Tên Dự Án</th>
-                <th class="py-2.5 px-4 text-center">Số lượt chi</th>
+                <th class="py-2.5 px-4 text-center">Số phiếu</th>
                 <th class="py-2.5 px-4 text-right">Đã thanh toán</th>
+                <th class="py-2.5 px-4 text-right">Còn nợ</th>
                 <th class="py-2.5 px-4 text-right">Tổng chi phí</th>
               </tr>
             </thead>
@@ -427,16 +451,22 @@
                   <span v-if="ps.is_company" class="text-gray-600">🏢 {{ ps.project_name }}</span>
                   <span v-else class="text-blue-900">🏗️ {{ ps.project_name }} <span class="text-gray-400 text-[10px] font-normal">[{{ ps.project_code }}]</span></span>
                 </td>
-                <td class="py-2.5 px-4 text-center font-medium">{{ ps.count }} lượt</td>
+                <td class="py-2.5 px-4 text-center font-medium">{{ ps.count }}</td>
                 <td class="py-2.5 px-4 text-right font-semibold text-emerald-600">{{ formatMoney(ps.approved_amount) }}</td>
+                <td class="py-2.5 px-4 text-right font-semibold" :class="(ps.total_amount - ps.approved_amount) > 0 ? 'text-amber-600' : 'text-gray-400'">
+                  {{ formatMoney(Math.max(0, ps.total_amount - ps.approved_amount)) }}
+                </td>
                 <td class="py-2.5 px-4 text-right font-bold text-blue-700">{{ formatMoney(ps.total_amount) }}</td>
               </tr>
             </tbody>
             <tfoot class="bg-gray-100/90 font-bold border-t border-gray-200 text-gray-800">
               <tr>
-                <td colspan="2" class="py-3 px-4 text-right uppercase tracking-wider text-[11px]">Tổng cộng toàn bộ:</td>
-                <td class="py-3 px-4 text-center text-blue-800">{{ historyData.costs?.length || 0 }} lượt</td>
+                <td colspan="2" class="py-3 px-4 text-right uppercase tracking-wider text-[11px]">Tổng cộng:</td>
+                <td class="py-3 px-4 text-center text-blue-800">{{ historyData.costs?.length || 0 }}</td>
                 <td class="py-3 px-4 text-right text-emerald-700 text-sm">{{ formatMoney(historyData.grand_approved) }}</td>
+                <td class="py-3 px-4 text-right text-amber-600 text-sm">
+                  {{ formatMoney(Math.max(0, historyData.grand_total - historyData.grand_approved)) }}
+                </td>
                 <td class="py-3 px-4 text-right text-blue-800 text-sm font-extrabold">{{ formatMoney(historyData.grand_total) }}</td>
               </tr>
             </tfoot>
@@ -560,7 +590,8 @@ import {
   PhoneOutlined, EditOutlined, DeleteOutlined,
   BankOutlined, HistoryOutlined, EyeOutlined, PaperClipOutlined,
   PieChartOutlined, FileTextOutlined, CopyOutlined, UserOutlined,
-  MailOutlined, EnvironmentOutlined, FileProtectOutlined, DollarCircleOutlined
+  MailOutlined, EnvironmentOutlined, FileProtectOutlined, DollarCircleOutlined,
+  ArrowRightOutlined
 } from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
 
@@ -711,11 +742,13 @@ const deleteSupplier = (id) => {
 const historyDrawerVisible = ref(false)
 const historyLoading = ref(false)
 const historyData = ref(null)
+const historyFilterTab = ref('all')
 
 const showSupplierHistory = (supplier) => {
   historyDrawerVisible.value = true
   historyLoading.value = true
   historyData.value = null
+  historyFilterTab.value = 'all'
 
   fetch(`/suppliers/${supplier.id}/history`, {
     headers: { 'Accept': 'application/json' }
@@ -730,21 +763,48 @@ const showSupplierHistory = (supplier) => {
     })
 }
 
+// Lọc phiếu theo tab: Tất cả / Còn nợ / Đã thanh toán
+const filteredHistoryCosts = computed(() => {
+  const list = historyData.value?.costs || []
+  if (historyFilterTab.value === 'unpaid') {
+    return list.filter(c => c.status !== 'approved' && c.status !== 'rejected')
+  }
+  if (historyFilterTab.value === 'paid') {
+    return list.filter(c => c.status === 'approved')
+  }
+  return list
+})
+
+const historyUnpaidCount = computed(() => {
+  return (historyData.value?.costs || []).filter(c => c.status !== 'approved' && c.status !== 'rejected').length
+})
+
+const historyPaidCount = computed(() => {
+  return (historyData.value?.costs || []).filter(c => c.status === 'approved').length
+})
+
+// Chuyển tới màn hình phiếu chi tiết của dự án
+const navigateToCostTarget = (cost) => {
+  if (cost.navigation_url) {
+    router.visit(cost.navigation_url)
+  }
+}
+
 const formatDate = (d, fmt = 'DD/MM/YYYY') => {
   if (!d) return '—'
   return dayjs(d).format(fmt)
 }
 
 const statusLabel = (s) => ({
-  draft: 'Nháp',
-  pending_management_approval: 'Chờ BĐH',
-  pending_accountant_approval: 'Chờ KT',
+  draft: 'Nháp (Còn nợ)',
+  pending_management_approval: 'Chờ BĐH (Còn nợ)',
+  pending_accountant_approval: 'Chờ KT (Còn nợ)',
   approved: 'Đã thanh toán',
   rejected: 'Từ chối',
 })[s] || s
 
 const statusClass = (s) => ({
-  draft: 'crm-tag--cancelled',
+  draft: 'crm-tag--pending',
   pending_management_approval: 'crm-tag--pending',
   pending_accountant_approval: 'crm-tag--active',
   approved: 'crm-tag--completed',
