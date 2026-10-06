@@ -519,6 +519,7 @@ Route::name('crm.')->middleware(['auth:admin'])->group(function () {
         Route::get('/{project}/finance/profit-loss', [CrmProjectsController::class, 'getProfitLoss'])->name('finance.profit-loss');
         Route::get('/{project}/finance/budget-vs-actual', [CrmProjectsController::class, 'getBudgetVsActual'])->name('finance.budget-vs-actual');
         Route::get('/{project}/finance/subcontractor-debt', [CrmProjectsController::class, 'getSubcontractorDebt'])->name('finance.subcontractor-debt');
+        Route::get('/{project}/finance/supplier-debt', [CrmProjectsController::class, 'getSupplierDebt'])->name('finance.supplier-debt');
         Route::get('/{project}/finance/warranty-retentions', [CrmProjectsController::class, 'getWarrantyRetentions'])->name('finance.warranty-retentions');
 
 

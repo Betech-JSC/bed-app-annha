@@ -264,7 +264,7 @@ class CrmProjectsController extends Controller
                     ])
                     ->orderByDesc('payment_number')->get(),
                 'costs' => $project->costs()
-                    ->select('id', 'project_id', 'name', 'amount', 'status', 'category', 'description', 'quantity', 'unit', 'material_id', 'attendance_id', 'cost_date', 'created_by', 'management_approved_by', 'accountant_approved_by', 'cost_group_id', 'subcontractor_id', 'supplier_id', 'budget_item_id', 'created_at', 'material_bill_id', 'subcontractor_payment_id', 'equipment_rental_id', 'equipment_allocation_id', 'additional_cost_id')
+                    ->select('id', 'project_id', 'name', 'amount', 'status', 'category', 'description', 'quantity', 'unit', 'material_id', 'attendance_id', 'cost_date', 'created_by', 'management_approved_by', 'management_approved_at', 'accountant_approved_by', 'accountant_approved_at', 'rejected_reason', 'cost_group_id', 'subcontractor_id', 'supplier_id', 'budget_item_id', 'created_at', 'material_bill_id', 'subcontractor_payment_id', 'equipment_rental_id', 'equipment_allocation_id', 'additional_cost_id')
                     ->with([
                         'creator:id,name',
                         'costGroup:id,name,code',
@@ -275,14 +275,17 @@ class CrmProjectsController extends Controller
                         'managementApprover:id,name',
                         'accountantApprover:id,name',
                         'materialBill' => function($q) {
-                            $q->select('id', 'project_id', 'cost_group_id', 'status', 'bill_number', 'bill_date', 'notes', 'supplier_id', 'total_amount')
+                            $q->select('id', 'project_id', 'cost_group_id', 'status', 'bill_number', 'bill_date', 'notes', 'supplier_id', 'total_amount', 'management_approved_at', 'accountant_approved_at')
                               ->with([
                                   'supplier:id,name,phone,bank_name,bank_account,bank_account_holder,tax_code,address',
                                   'items.material:id,name,unit,code',
                                   'attachments:id,attachable_id,attachable_type,file_name,original_name,file_size,file_url,mime_type,description'
                               ]);
                         },
-                        'subcontractorPayment.attachments:id,attachable_id,attachable_type,file_name,original_name,file_size,file_url,mime_type,description',
+                        'subcontractorPayment' => function($q) {
+                            $q->select('id', 'project_id', 'subcontractor_id', 'payment_number', 'payment_date', 'payment_stage', 'approved_by', 'approved_at', 'paid_by', 'paid_at', 'rejection_reason')
+                              ->with(['attachments:id,attachable_id,attachable_type,file_name,original_name,file_size,file_url,mime_type,description']);
+                        },
                         'additionalCost.attachments:id,attachable_id,attachable_type,file_name,original_name,file_size,file_url,mime_type,description',
                         'equipmentRental.attachments:id,attachable_id,attachable_type,file_name,original_name,file_size,file_url,mime_type,description'
                     ])
@@ -4879,6 +4882,14 @@ class CrmProjectsController extends Controller
         $project = Project::findOrFail($projectId);
         $this->crmRequire(auth('admin')->user(), Permissions::FINANCE_VIEW, $project);
         $data = app(\App\Services\FinanceService::class)->getSubcontractorDebt($project->id);
+        return response()->json(['success' => true, 'data' => $data]);
+    }
+
+    public function getSupplierDebt(string $projectId)
+    {
+        $project = Project::findOrFail($projectId);
+        $this->crmRequire(auth('admin')->user(), Permissions::FINANCE_VIEW, $project);
+        $data = app(\App\Services\FinanceService::class)->getSupplierDebt($project->id);
         return response()->json(['success' => true, 'data' => $data]);
     }
 

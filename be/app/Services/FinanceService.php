@@ -19,8 +19,34 @@ class FinanceService
     {
         $project = Project::findOrFail($projectId);
 
-        $from = $fromDate ? Carbon::parse($fromDate) : ($project->start_date ? Carbon::parse($project->start_date) : now()->subMonths(6));
-        $to   = $toDate ? Carbon::parse($toDate) : ($project->end_date ? Carbon::parse($project->end_date) : now()->addMonths(6));
+        // Tự động mở rộng phạm vi ngày để bao quát toàn bộ chi phí và thanh toán thực tế
+        $latestCost = Cost::where('project_id', $projectId)->where('status', 'approved')->orderByRaw('COALESCE(cost_date, created_at) DESC')->first();
+        $latestPayment = ProjectPayment::where('project_id', $projectId)->whereIn('status', ['paid', 'confirmed'])->orderByRaw('COALESCE(paid_date, created_at) DESC')->first();
+        $latestCostDate = $latestCost ? ($latestCost->cost_date ?: $latestCost->created_at) : null;
+        $latestPaymentDate = $latestPayment ? ($latestPayment->paid_date ?: $latestPayment->created_at) : null;
+
+        $candidateTos = array_filter([
+            $project->end_date ? Carbon::parse($project->end_date)->endOfMonth() : null,
+            $latestCostDate ? Carbon::parse($latestCostDate)->endOfMonth() : null,
+            $latestPaymentDate ? Carbon::parse($latestPaymentDate)->endOfMonth() : null,
+            now()->endOfMonth(),
+        ]);
+        $defaultTo = !empty($candidateTos) ? max($candidateTos) : now()->addMonths(6)->endOfMonth();
+        $to = $toDate ? Carbon::parse($toDate)->endOfDay() : $defaultTo;
+
+        $earliestCost = Cost::where('project_id', $projectId)->where('status', 'approved')->orderByRaw('COALESCE(cost_date, created_at) ASC')->first();
+        $earliestPayment = ProjectPayment::where('project_id', $projectId)->whereIn('status', ['paid', 'confirmed'])->orderByRaw('COALESCE(paid_date, created_at) ASC')->first();
+        $earliestCostDate = $earliestCost ? ($earliestCost->cost_date ?: $earliestCost->created_at) : null;
+        $earliestPaymentDate = $earliestPayment ? ($earliestPayment->paid_date ?: $earliestPayment->created_at) : null;
+
+        $candidateFroms = array_filter([
+            $project->start_date ? Carbon::parse($project->start_date)->startOfMonth() : null,
+            $earliestCostDate ? Carbon::parse($earliestCostDate)->startOfMonth() : null,
+            $earliestPaymentDate ? Carbon::parse($earliestPaymentDate)->startOfMonth() : null,
+            now()->subMonths(6)->startOfMonth(),
+        ]);
+        $defaultFrom = !empty($candidateFroms) ? min($candidateFroms) : now()->subMonths(6)->startOfMonth();
+        $from = $fromDate ? Carbon::parse($fromDate)->startOfDay() : $defaultFrom;
 
         // 1. Lấy tất cả cash flow records thủ công
         $flows = CashFlow::where('project_id', $projectId)
@@ -34,13 +60,23 @@ class FinanceService
         // 2. Lấy các phiếu thanh toán thực tế của khách hàng (Inflow)
         $actualPayments = ProjectPayment::where('project_id', $projectId)
             ->whereIn('status', ['paid', 'confirmed'])
-            ->whereBetween('paid_date', [$from, $to])
+            ->where(function ($q) use ($from, $to) {
+                $q->whereBetween('paid_date', [$from, $to])
+                  ->orWhere(function ($sub) use ($from, $to) {
+                      $sub->whereNull('paid_date')->whereBetween('created_at', [$from, $to]);
+                  });
+            })
             ->get();
 
         // 3. Lấy các chi phí thực tế đã được duyệt (Outflow)
         $actualCosts = Cost::where('project_id', $projectId)
             ->where('status', 'approved')
-            ->whereBetween('cost_date', [$from, $to])
+            ->where(function ($q) use ($from, $to) {
+                $q->whereBetween('cost_date', [$from, $to])
+                  ->orWhere(function ($sub) use ($from, $to) {
+                      $sub->whereNull('cost_date')->whereBetween('created_at', [$from, $to]);
+                  });
+            })
             ->get();
 
         // Aggregate theo tháng
@@ -54,13 +90,13 @@ class FinanceService
             $plannedOut = $flows->where('type', 'outflow')->filter(fn($f) => $f->planned_date instanceof \DateTimeInterface && $f->planned_date->format('Y-m') === $monthKey)->sum('amount');
             
             // Actual Inflow = manual actual inflow + actual project payments
-            $manualActualIn = $flows->where('type', 'inflow')->filter(fn($f) => $f->actual_date instanceof \DateTimeInterface && $f->actual_date->format('Y-m') === $monthKey)->sum('amount');
-            $paymentActualIn = $actualPayments->filter(fn($p) => $p->paid_date instanceof \DateTimeInterface && $p->paid_date->format('Y-m') === $monthKey)->sum('amount');
+            $manualActualIn = $flows->where('type', 'inflow')->filter(fn($f) => $f->actual_date && Carbon::parse($f->actual_date)->format('Y-m') === $monthKey)->sum('amount');
+            $paymentActualIn = $actualPayments->filter(fn($p) => ($p->paid_date || $p->created_at) && Carbon::parse($p->paid_date ?: $p->created_at)->format('Y-m') === $monthKey)->sum('amount');
             $actualIn = $manualActualIn + $paymentActualIn;
 
             // Actual Outflow = manual actual outflow + approved costs
-            $manualActualOut = $flows->where('type', 'outflow')->filter(fn($f) => $f->actual_date instanceof \DateTimeInterface && $f->actual_date->format('Y-m') === $monthKey)->sum('amount');
-            $costActualOut = $actualCosts->filter(fn($c) => $c->cost_date instanceof \DateTimeInterface && $c->cost_date->format('Y-m') === $monthKey)->sum('amount');
+            $manualActualOut = $flows->where('type', 'outflow')->filter(fn($f) => $f->actual_date && Carbon::parse($f->actual_date)->format('Y-m') === $monthKey)->sum('amount');
+            $costActualOut = $actualCosts->filter(fn($c) => ($c->cost_date || $c->created_at) && Carbon::parse($c->cost_date ?: $c->created_at)->format('Y-m') === $monthKey)->sum('amount');
             $actualOut = $manualActualOut + $costActualOut;
 
             $months[] = [
@@ -289,6 +325,57 @@ class FinanceService
             'summary' => [
                 'total_contract' => collect($debts)->sum('total_quote'),
                 'total_paid'     => collect($debts)->sum('total_paid'),
+                'total_remaining' => collect($debts)->sum('remaining'),
+            ],
+        ];
+    }
+
+    /**
+     * Công nợ nhà cung cấp (Vật tư)
+     */
+    public function getSupplierDebt(int $projectId): array
+    {
+        $project = Project::findOrFail($projectId);
+
+        $billSupplierIds = \App\Models\MaterialBill::where('project_id', $projectId)->whereNotNull('supplier_id')->pluck('supplier_id');
+        $costSupplierIds = Cost::where('project_id', $projectId)->whereNotNull('supplier_id')->pluck('supplier_id');
+        $contractSupplierIds = \App\Models\SupplierContract::where('project_id', $projectId)->pluck('supplier_id');
+        $supplierIds = $billSupplierIds->concat($costSupplierIds)->concat($contractSupplierIds)->unique()->filter()->values();
+
+        $suppliers = \App\Models\Supplier::whereIn('id', $supplierIds)->get();
+        $debts = [];
+
+        foreach ($suppliers as $sup) {
+            $billsTotal = (float) \App\Models\MaterialBill::where('project_id', $projectId)->where('supplier_id', $sup->id)->where('status', '!=', 'rejected')->sum('total_amount');
+            $contractTotal = (float) \App\Models\SupplierContract::where('project_id', $projectId)->where('supplier_id', $sup->id)->sum('contract_value');
+            $totalPaid = (float) Cost::where('project_id', $projectId)->where('supplier_id', $sup->id)->where('status', 'approved')->sum('amount');
+            $totalOrder = max($contractTotal, $billsTotal);
+            if ($totalOrder < $totalPaid) {
+                $totalOrder = $totalPaid;
+            }
+            $remaining = max(0, $totalOrder - $totalPaid);
+            $paidPct = $totalOrder > 0 ? round(($totalPaid / $totalOrder) * 100, 2) : ($totalPaid > 0 ? 100 : 0);
+
+            $debts[] = [
+                'id'             => $sup->id,
+                'name'           => $sup->name,
+                'category'       => $sup->category ?? 'Vật liệu xây dựng',
+                'phone'          => $sup->phone,
+                'total_order'    => $totalOrder,
+                'total_paid'     => $totalPaid,
+                'remaining'      => $remaining,
+                'paid_pct'       => $paidPct,
+                'payment_status' => $remaining <= 0 ? 'completed' : ($totalPaid > 0 ? 'partial' : 'pending'),
+            ];
+        }
+
+        $debts = collect($debts)->sortByDesc('remaining')->values()->toArray();
+
+        return [
+            'suppliers' => $debts,
+            'summary' => [
+                'total_order'     => collect($debts)->sum('total_order'),
+                'total_paid'      => collect($debts)->sum('total_paid'),
                 'total_remaining' => collect($debts)->sum('remaining'),
             ],
         ];
