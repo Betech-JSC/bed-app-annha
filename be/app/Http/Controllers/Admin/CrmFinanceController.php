@@ -212,6 +212,43 @@ class CrmFinanceController extends Controller
     }
 
     /**
+     * Xuất Excel danh sách chi phí công ty đã duyệt
+     */
+    public function exportCompanyCosts(Request $request)
+    {
+        $user = Auth::guard('admin')->user();
+        $this->crmRequire($user, Permissions::COMPANY_COST_VIEW);
+
+        $query = Cost::companyCosts()
+            ->with(['creator:id,name', 'managementApprover:id,name', 'accountantApprover:id,name', 'costGroup:id,name', 'supplier:id,name'])
+            ->orderByDesc('cost_date');
+
+        if ($status = $request->get('status')) {
+            $query->where('status', $status);
+        } else {
+            // Mặc định xuất các bill đã được BĐH hoặc Kế toán duyệt nếu không chỉ định
+            $query->where(fn($q) => $q->whereNotNull('management_approved_at')->orWhereNotNull('accountant_approved_at')->orWhere('status', 'approved'));
+        }
+
+        if ($expenseCategory = $request->get('expense_category')) {
+            $query->where('expense_category', $expenseCategory);
+        }
+        if ($startDate = $request->get('start_date')) {
+            $query->whereDate('cost_date', '>=', $startDate);
+        }
+        if ($endDate = $request->get('end_date')) {
+            $query->whereDate('cost_date', '<=', $endDate);
+        }
+        if ($search = $request->get('search')) {
+            $query->where(fn($q) => $q->where('name', 'like', "%{$search}%")->orWhere('description', 'like', "%{$search}%"));
+        }
+
+        $costs = $query->get();
+        $fileName = 'Chi_phi_cong_ty_' . now()->format('Ymd_His') . '.xlsx';
+        return \Maatwebsite\Excel\Facades\Excel::download(new \App\Exports\CompanyCostsExport($costs), $fileName);
+    }
+
+    /**
      * Store company cost from CRM
      */
     public function storeCompanyCost(Request $request)

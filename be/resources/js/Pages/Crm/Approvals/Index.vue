@@ -6,10 +6,20 @@
     subtitle="Duyệt nhanh theo vai trò của bạn"
   >
     <template #actions>
-      <a-button size="large" class="rounded-xl" @click="refreshPage">
-        <template #icon><ReloadOutlined /></template>
-        Làm mới
-      </a-button>
+      <div class="flex items-center gap-2">
+        <a-button
+          size="large"
+          class="rounded-xl !bg-emerald-600 !border-emerald-600 hover:!bg-emerald-700 !text-white flex items-center gap-1.5 shadow-sm"
+          @click="handleExportApprovedBills"
+        >
+          <template #icon><FileExcelOutlined /></template>
+          Xuất Excel đã duyệt
+        </a-button>
+        <a-button size="large" class="rounded-xl" @click="refreshPage">
+          <template #icon><ReloadOutlined /></template>
+          Làm mới
+        </a-button>
+      </div>
     </template>
   </PageHeader>
 
@@ -1452,6 +1462,18 @@ const refreshPage = () => {
       message.success('Đã cập nhật dữ liệu mới nhất')
     }
   })
+}
+
+const handleExportApprovedBills = () => {
+  const params = new URLSearchParams()
+  if (dateRange.value && dateRange.value[0] && dateRange.value[1]) {
+    params.append('start_date', dayjs(dateRange.value[0]).format('YYYY-MM-DD'))
+    params.append('end_date', dayjs(dateRange.value[1]).format('YYYY-MM-DD'))
+  }
+  if (activeRole.value) {
+    params.append('role', activeRole.value)
+  }
+  window.open(`/approvals/export-excel?${params.toString()}`, '_blank')
 }
 
 const openDetailDrawer = (record) => { detailItem.value = record }

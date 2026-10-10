@@ -128,6 +128,7 @@ Route::name('crm.')->middleware(['auth:admin'])->group(function () {
     // Approval Center (Trung tâm duyệt yêu cầu)
     Route::prefix('approvals')->name('approvals.')->group(function () {
         Route::get('/', [CrmApprovalController::class, 'index'])->name('index');
+        Route::get('/export-excel', [CrmApprovalController::class, 'exportApprovedBills'])->name('export-excel');
         Route::post('/{id}/approve-management', [CrmApprovalController::class, 'approveManagement'])->name('approve.management');
         Route::post('/{id}/approve-accountant', [CrmApprovalController::class, 'approveAccountant'])->name('approve.accountant');
         Route::post('/{id}/reject', [CrmApprovalController::class, 'reject'])->name('reject');
@@ -653,6 +654,7 @@ Route::name('crm.')->middleware(['auth:admin'])->group(function () {
     Route::prefix('finance')->name('finance.')->group(function () {
         Route::get('/', [CrmFinanceController::class, 'index'])->name('index');
         Route::get('/company-costs', [CrmFinanceController::class, 'companyCosts'])->name('company-costs');
+        Route::get('/company-costs/export-excel', [CrmFinanceController::class, 'exportCompanyCosts'])->name('company-costs.export-excel');
         Route::get('/company-costs/{id}', function ($id) {
             return redirect("/finance/company-costs?id={$id}");
         })->name('company-costs.show');
@@ -666,6 +668,7 @@ Route::name('crm.')->middleware(['auth:admin'])->group(function () {
     });
 
     // Top-level alias for company-costs
+    Route::get('/company-costs/export-excel', [CrmFinanceController::class, 'exportCompanyCosts']);
     Route::get('/company-costs', function () {
         $query = request()->getQueryString();
         return redirect('/finance/company-costs' . ($query ? "?{$query}" : ''));

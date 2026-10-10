@@ -3,10 +3,20 @@
 
   <PageHeader title="Chi Phí Công Ty" subtitle="Quản lý toàn bộ chi phí hoạt động công ty (không thuộc dự án)">
     <template #actions>
-      <a-button type="primary" size="large" class="rounded-xl" style="background: linear-gradient(135deg, #1B4F72, #2E86C1);" @click="showCreateModal">
-        <template #icon><PlusOutlined /></template>
-        Tạo chi phí
-      </a-button>
+      <div class="flex items-center gap-2">
+        <a-button
+          size="large"
+          class="rounded-xl !bg-emerald-600 !border-emerald-600 hover:!bg-emerald-700 !text-white flex items-center gap-1.5 shadow-sm"
+          @click="handleExportCompanyCosts"
+        >
+          <template #icon><FileExcelOutlined /></template>
+          Xuất Excel
+        </a-button>
+        <a-button type="primary" size="large" class="rounded-xl" style="background: linear-gradient(135deg, #1B4F72, #2E86C1);" @click="showCreateModal">
+          <template #icon><PlusOutlined /></template>
+          Tạo chi phí
+        </a-button>
+      </div>
     </template>
   </PageHeader>
 
@@ -666,7 +676,7 @@ import {
   PlusOutlined, DollarOutlined, CheckCircleOutlined, ClockCircleOutlined,
   FileTextOutlined, EditOutlined, DeleteOutlined, SendOutlined, UndoOutlined,
   UploadOutlined, InboxOutlined, PaperClipOutlined, EyeOutlined, InfoCircleOutlined,
-  CloseCircleOutlined, CloseOutlined,
+  CloseCircleOutlined, CloseOutlined, FileExcelOutlined,
 } from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
 
@@ -744,6 +754,10 @@ const buildQuery = () => {
 
 const applyFilters = () => {
   router.visit(`/finance/company-costs?${buildQuery()}`, { preserveState: true })
+}
+
+const handleExportCompanyCosts = () => {
+  window.open(`/company-costs/export-excel?${buildQuery()}`, '_blank')
 }
 
 const filterOption = (input, option) => {

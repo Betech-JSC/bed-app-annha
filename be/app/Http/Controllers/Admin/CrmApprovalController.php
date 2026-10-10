@@ -1705,4 +1705,125 @@ class CrmApprovalController extends Controller
             'mime_type' => $a->mime_type, 'is_image' => $a->mime_type && str_starts_with($a->mime_type, 'image/'),
         ]);
     }
+
+    /**
+     * Xuất Excel tổng hợp các bill kế toán hoặc admin tổng đã duyệt
+     */
+    public function exportApprovedBills(Request $request)
+    {
+        $user = Auth::guard('admin')->user();
+        $canExport = $user->isSuperAdmin() 
+            || $this->crmCan($user, Permissions::COST_APPROVE_MANAGEMENT) 
+            || $this->crmCan($user, Permissions::COST_APPROVE_ACCOUNTANT) 
+            || $this->crmCan($user, Permissions::PAYMENT_CONFIRM)
+            || $this->crmCan($user, Permissions::COMPANY_COST_VIEW);
+
+        if (!$canExport) {
+            abort(403, 'Bạn không có quyền xuất dữ liệu này.');
+        }
+
+        $startDate = $request->get('start_date');
+        $endDate = $request->get('end_date');
+        $role = $request->get('role', 'all');
+
+        $bills = $this->collectApprovedBills($startDate, $endDate, $role);
+        $fileName = 'Danh_sach_bill_da_duyet_' . now()->format('Ymd_His') . '.xlsx';
+
+        return \Maatwebsite\Excel\Facades\Excel::download(
+            new \App\Exports\ApprovedBillsExport($bills),
+            $fileName
+        );
+    }
+
+    private function collectApprovedBills(?string $startDate, ?string $endDate, string $role): array
+    {
+        $bills = [];
+
+        // 1. Chi phí dự án & Chi phí công ty (Cost model)
+        $costQuery = Cost::with([
+            'project:id,name,code', 'creator:id,name', 'costGroup:id,name',
+            'supplier:id,name', 'managementApprover:id,name', 'accountantApprover:id,name'
+        ]);
+
+        if ($role === 'management') {
+            $costQuery->whereNotNull('management_approved_at');
+        } elseif ($role === 'accountant') {
+            $costQuery->whereNotNull('accountant_approved_at');
+        } else {
+            $costQuery->where(fn($q) => $q->whereNotNull('management_approved_at')->orWhereNotNull('accountant_approved_at')->orWhere('status', 'approved'));
+        }
+
+        if ($startDate) $costQuery->whereDate('cost_date', '>=', $startDate);
+        if ($endDate) $costQuery->whereDate('cost_date', '<=', $endDate);
+
+        foreach ($costQuery->orderByDesc('cost_date')->get() as $c) {
+            $mgmt = $c->managementApprover ? ($c->managementApprover->name . ($c->management_approved_at ? ' (' . $c->management_approved_at->format('d/m/Y') . ')' : '')) : '—';
+            $acc = $c->accountantApprover ? ($c->accountantApprover->name . ($c->accountant_approved_at ? ' (' . $c->accountant_approved_at->format('d/m/Y') . ')' : '')) : '—';
+            $pName = $c->project ? ('[' . ($c->project->code ?: 'DA' . $c->project->id) . '] ' . $c->project->name) : 'Chi phí công ty';
+
+            $bills[] = [
+                'code' => 'COST-' . $c->id, 'name' => $c->name,
+                'type_label' => $c->project_id ? 'Chi phí dự án' : 'Chi phí công ty',
+                'project_name' => $pName, 'category_label' => $c->costGroup?->name ?? ($c->expense_category ? strtoupper($c->expense_category) : 'Chi phí'),
+                'partner_name' => $c->supplier?->name ?? '—', 'amount' => (float) $c->amount,
+                'date' => $c->cost_date ? $c->cost_date->format('d/m/Y') : $c->created_at->format('d/m/Y'),
+                'creator_name' => $c->creator?->name ?? '—', 'management_approver' => $mgmt, 'accountant_approver' => $acc,
+                'status_label' => $c->status === 'approved' ? 'Đã duyệt' : ($c->accountant_approved_at ? 'KT đã duyệt' : 'BĐH đã duyệt'),
+                'description' => $c->description ?? '—',
+            ];
+        }
+
+        return $this->collectOtherApprovedBills($bills, $startDate, $endDate, $role);
+    }
+
+    private function collectOtherApprovedBills(array $bills, ?string $startDate, ?string $endDate, string $role): array
+    {
+        // 2. Phiếu mua vật tư (MaterialBill)
+        $mbQuery = MaterialBill::with(['project:id,name,code', 'creator:id,name', 'costGroup:id,name', 'supplier:id,name', 'managementApprover:id,name', 'accountantApprover:id,name']);
+        if ($role === 'management') $mbQuery->whereNotNull('management_approved_at');
+        elseif ($role === 'accountant') $mbQuery->whereNotNull('accountant_approved_at');
+        else $mbQuery->where(fn($q) => $q->whereNotNull('management_approved_at')->orWhereNotNull('accountant_approved_at')->orWhere('status', 'approved'));
+        if ($startDate) $mbQuery->whereDate('bill_date', '>=', $startDate);
+        if ($endDate) $mbQuery->whereDate('bill_date', '<=', $endDate);
+
+        foreach ($mbQuery->orderByDesc('bill_date')->get() as $mb) {
+            $mgmt = $mb->managementApprover ? ($mb->managementApprover->name . ($mb->management_approved_at ? ' (' . $mb->management_approved_at->format('d/m/Y') . ')' : '')) : '—';
+            $acc = $mb->accountantApprover ? ($mb->accountantApprover->name . ($mb->accountant_approved_at ? ' (' . $mb->accountant_approved_at->format('d/m/Y') . ')' : '')) : '—';
+            $pName = $mb->project ? ('[' . ($mb->project->code ?: 'DA' . $mb->project->id) . '] ' . $mb->project->name) : '—';
+            $bills[] = [
+                'code' => $mb->bill_number ?: ('BILL-' . $mb->id), 'name' => 'Mua vật tư ' . ($mb->bill_number ?: ''),
+                'type_label' => 'Mua vật tư', 'project_name' => $pName, 'category_label' => $mb->costGroup?->name ?? 'Vật tư',
+                'partner_name' => $mb->supplier?->name ?? '—', 'amount' => (float) $mb->total_amount,
+                'date' => $mb->bill_date ? $mb->bill_date->format('d/m/Y') : $mb->created_at->format('d/m/Y'),
+                'creator_name' => $mb->creator?->name ?? '—', 'management_approver' => $mgmt, 'accountant_approver' => $acc,
+                'status_label' => $mb->status === 'approved' ? 'Đã duyệt' : ($mb->accountant_approved_at ? 'KT đã duyệt' : 'BĐH đã duyệt'),
+                'description' => $mb->notes ?? '—',
+            ];
+        }
+
+        // 3. Thanh toán thầu phụ (SubcontractorPayment)
+        $spQuery = SubcontractorPayment::with(['project:id,name,code', 'creator:id,name', 'approver:id,name', 'payer:id,name', 'subcontractor:id,name']);
+        if ($role === 'management') $spQuery->whereNotNull('approved_at');
+        elseif ($role === 'accountant') $spQuery->whereNotNull('paid_at');
+        else $spQuery->where(fn($q) => $q->whereNotNull('approved_at')->orWhereNotNull('paid_at')->orWhereIn('status', ['approved', 'confirmed', 'paid']));
+        if ($startDate) $spQuery->whereDate('payment_date', '>=', $startDate);
+        if ($endDate) $spQuery->whereDate('payment_date', '<=', $endDate);
+
+        foreach ($spQuery->orderByDesc('payment_date')->get() as $sp) {
+            $mgmt = $sp->approver ? ($sp->approver->name . ($sp->approved_at ? ' (' . $sp->approved_at->format('d/m/Y') . ')' : '')) : '—';
+            $acc = $sp->payer ? ($sp->payer->name . ($sp->paid_at ? ' (' . $sp->paid_at->format('d/m/Y') . ')' : '')) : '—';
+            $pName = $sp->project ? ('[' . ($sp->project->code ?: 'DA' . $sp->project->id) . '] ' . $sp->project->name) : '—';
+            $bills[] = [
+                'code' => $sp->payment_number ?: ('SUB-' . $sp->id), 'name' => 'Thanh toán NTP đợt ' . ($sp->payment_stage ?: '1'),
+                'type_label' => 'Thầu phụ', 'project_name' => $pName, 'category_label' => 'Chi phí thầu phụ',
+                'partner_name' => $sp->subcontractor?->name ?? '—', 'amount' => (float) $sp->amount,
+                'date' => $sp->payment_date ? \Carbon\Carbon::parse($sp->payment_date)->format('d/m/Y') : $sp->created_at->format('d/m/Y'),
+                'creator_name' => $sp->creator?->name ?? '—', 'management_approver' => $mgmt, 'accountant_approver' => $acc,
+                'status_label' => in_array($sp->status, ['confirmed', 'paid', 'approved']) ? 'Đã chi trả' : 'BĐH đã duyệt',
+                'description' => $sp->description ?? '—',
+            ];
+        }
+
+        return $bills;
+    }
 }
