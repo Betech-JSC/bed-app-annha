@@ -121,6 +121,19 @@
             style="width: 240px"
           />
         </div>
+
+        <!-- Search Filter -->
+        <div class="filter-group">
+          <span class="filter-label"><SearchOutlined /> Tìm kiếm:</span>
+          <a-input-search
+            v-model:value="searchQuery"
+            placeholder="Tìm tên phiếu, người tạo..."
+            allow-clear
+            size="middle"
+            class="rounded-xl border-gray-200"
+            style="width: 250px"
+          />
+        </div>
       </div>
     </div>
   </a-spin>
@@ -998,6 +1011,7 @@ import {
   ExclamationCircleOutlined,
   CloudUploadOutlined,
   DeleteOutlined,
+  SearchOutlined,
 } from '@ant-design/icons-vue'
 import { message, Modal } from 'ant-design-vue'
 import dayjs from 'dayjs'
@@ -1090,6 +1104,7 @@ const getInitialRole = () => 'all'
 const activeRole = ref(getInitialRole())
 const activeCategory = ref('all')
 const activeStatus = ref('all')
+const searchQuery = ref('')
 const dateRange = ref([])
 const isRefreshing = ref(false)
 const rejectModalVisible = ref(false)
@@ -1225,6 +1240,48 @@ const parseItemDate = (item) => {
   return parsed.isValid() ? parsed : null
 }
 
+// Chuẩn hóa chuỗi tiếng Việt để tìm kiếm không dấu
+const removeVietnameseTones = (str) => {
+  if (!str) return ''
+  return String(str)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase()
+    .trim()
+}
+
+// Lọc danh sách theo từ khóa tìm kiếm (tên phiếu, người tạo, mã...)
+const filterBySearch = (list) => {
+  if (!searchQuery.value || !searchQuery.value.trim()) return list
+  const q = searchQuery.value.trim().toLowerCase()
+  const qNorm = removeVietnameseTones(searchQuery.value)
+
+  return list.filter(item => {
+    const title = item.title || ''
+    const subtitle = item.subtitle || ''
+    const createdBy = item.created_by || ''
+    const code = item.code || ''
+
+    if (
+      title.toLowerCase().includes(q) ||
+      subtitle.toLowerCase().includes(q) ||
+      createdBy.toLowerCase().includes(q) ||
+      String(code).toLowerCase().includes(q)
+    ) {
+      return true
+    }
+
+    return (
+      removeVietnameseTones(title).includes(qNorm) ||
+      removeVietnameseTones(subtitle).includes(qNorm) ||
+      removeVietnameseTones(createdBy).includes(qNorm) ||
+      removeVietnameseTones(String(code)).includes(qNorm)
+    )
+  })
+}
+
 // Sort and Filter active items
 const activeItems = computed(() => {
   const APPROVED_STATUSES = ['approved', 'confirmed', 'paid', 'customer_approved', 'in_use', 'returned', 'implemented', 'verified',
@@ -1263,6 +1320,9 @@ const activeItems = computed(() => {
         return itemDate && (itemDate.isAfter(start) || itemDate.isSame(start)) && (itemDate.isBefore(end) || itemDate.isSame(end))
       })
     }
+
+    // Lọc theo từ khóa tìm kiếm
+    items = filterBySearch(items)
 
     const parseToTimestamp = (dateStr) => {
       if (!dateStr) return 0
@@ -1312,6 +1372,9 @@ const activeItems = computed(() => {
       return itemDate && (itemDate.isAfter(start) || itemDate.isSame(start)) && (itemDate.isBefore(end) || itemDate.isSame(end))
     })
   }
+
+  // Lọc theo từ khóa tìm kiếm
+  items = filterBySearch(items)
 
   return [...items].sort((a, b) => {
     const dateA = a.created_at || ''
