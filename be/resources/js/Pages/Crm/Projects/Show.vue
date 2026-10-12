@@ -7901,16 +7901,32 @@
 
       <div v-if="confirmPaymentType !== 'project_payment'">
         <div class="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2 flex items-center gap-1">
-          CHỌN HẠNG MỤC NGÂN SÁCH <span class="text-gray-400 font-normal text-[11px]">(TÙY CHỌN)</span>
+          CHỌN HẠNG MỤC NGÂN SÁCH / NHÀ THẦU PHỤ <span class="text-red-500 font-bold">* (BẮT BUỘC)</span>
         </div>
         <a-select 
           v-model:value="confirmPaymentBudgetItem" 
           class="w-full" 
-          placeholder="Chọn hạng mục dự toán..." 
+          placeholder="Tìm kiếm tên nhà thầu phụ hoặc hạng mục dự toán..." 
           show-search 
           allow-clear
           :filter-option="filterBudgetItemOption"
         >
+          <!-- Nhóm Nhà thầu phụ khi thanh toán thầu phụ -->
+          <a-select-opt-group v-if="confirmPaymentType === 'sub'" label="Danh sách Nhà thầu phụ">
+            <a-select-option 
+              v-for="sub in allSubcontractorsList" 
+              :key="`sub_${sub.id}`" 
+              :value="`sub_${sub.id}`" 
+              :label="`${sub.name} ${sub.category || ''}`"
+            >
+              <div class="flex justify-between items-center w-full">
+                <span class="font-medium text-gray-800">{{ sub.name }}</span>
+                <span v-if="sub.category" class="text-[11px] text-gray-400">({{ sub.category }})</span>
+              </div>
+            </a-select-option>
+          </a-select-opt-group>
+
+          <!-- Nhóm Ngân sách dự toán (nếu dự án có lập) -->
           <a-select-opt-group v-for="budget in (budgets || []).filter(b => b.status === 'approved' || b.status === 'active')" :key="budget.id" :label="`${budget.name} - ĐÃ DUYỆT`">
             <a-select-option v-for="item in (budget.items || [])" :key="item.id" :value="item.id" :label="`${budget.name} - ${item.name}`">
               <div class="flex justify-between items-center w-full">
@@ -7927,8 +7943,10 @@
              </template>
           </a-select-opt-group>
         </a-select>
-        <div v-if="!budgets?.length" class="mt-1 text-[11px] text-gray-400 font-medium">💡 Dự án chưa lập ngân sách (khoản chi này sẽ ghi nhận trực tiếp vào chi phí thực tế).</div>
-        <div v-else class="mt-1 text-[10px] text-gray-400">Hạng mục dự toán để tự động theo dõi định mức (không bắt buộc).</div>
+        <div v-if="!confirmPaymentBudgetItem" class="mt-1 text-[10px] text-red-500 font-semibold">* Bắt buộc: Vui lòng tìm và chọn Nhà thầu phụ hoặc Hạng mục ngân sách.</div>
+        <div v-else-if="!budgets?.length && confirmPaymentType === 'sub'" class="mt-1 text-[11px] text-blue-600 font-medium">💡 Khoản chi này sẽ trừ vào Báo giá của thầu phụ (Dự án chưa lập bảng dự toán).</div>
+        <div v-else-if="!budgets?.length" class="mt-1 text-[11px] text-gray-400 font-medium">💡 Dự án chưa lập ngân sách (khoản chi này sẽ ghi nhận trực tiếp vào chi phí thực tế).</div>
+        <div v-else class="mt-1 text-[10px] text-gray-400">Hạng mục dự toán để tự động theo dõi định mức.</div>
       </div>
 
 
@@ -8751,6 +8769,29 @@ const additionalCosts = computed(() => props.monitorData?.additional_costs || pr
 const changeRequests = computed(() => props.monitorData?.change_requests || props.project.change_requests || [])
 const personnel = computed(() => props.teamData?.personnel || props.project.personnel || [])
 const subcontractors = computed(() => props.teamData?.subcontractors || props.project.subcontractors || [])
+
+const allSubcontractorsList = computed(() => {
+  const map = new Map();
+  (subcontractors.value || []).forEach(s => {
+    if (s.name && !map.has(s.name.trim().toLowerCase())) {
+      map.set(s.name.trim().toLowerCase(), {
+        id: s.id,
+        name: s.name.trim(),
+        category: s.category ? s.category.trim() : ''
+      });
+    }
+  });
+  (props.globalSubcontractors || []).forEach(s => {
+    if (s.name && !map.has(s.name.trim().toLowerCase())) {
+      map.set(s.name.trim().toLowerCase(), {
+        id: s.id,
+        name: s.name.trim(),
+        category: s.category ? s.category.trim() : ''
+      });
+    }
+  });
+  return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+});
 
 const allSubcontractorPayments = computed(() => {
   const payments = [];
@@ -13238,6 +13279,12 @@ const filterBudgetItemOption = (input, option) => {
     }
   }
 
+  // Tra cứu theo ID trong danh sách allSubcontractorsList
+  const foundSub = allSubcontractorsList.value.find(s => `sub_${s.id}` === option?.value)
+  if (foundSub) {
+    itemName = `${foundSub.name} ${foundSub.category || ''}`
+  }
+
   const fullSearchText = String(itemName || option?.label || option?.value || '')
   const textLower = fullSearchText.toLowerCase()
   const textNorm = removeVietnameseTones(fullSearchText)
@@ -13280,7 +13327,11 @@ const confirmSubPayment = (sub, p) => {
 
 const confirmApprovePayment = () => {
   if (confirmPaymentType.value !== 'project_payment') {
-    if (!confirmPaymentFiles.value.length) {
+    if (!confirmPaymentBudgetItem.value) {
+      message.warning('Vui lòng chọn Hạng mục ngân sách hoặc Nhà thầu phụ.')
+      return
+    }
+    if (!confirmPaymentFiles.value.length && !hasConfirmPaymentTargetAttachments.value) {
       message.warning('Vui lòng chọn ít nhất một chứng từ chuyển khoản.')
       return
     }
@@ -13290,7 +13341,11 @@ const confirmApprovePayment = () => {
   confirmPaymentLoading.value = true
   const fd = new FormData()
   if (confirmPaymentBudgetItem.value) {
-    fd.append('budget_item_id', confirmPaymentBudgetItem.value)
+    if (typeof confirmPaymentBudgetItem.value === 'number' || /^\d+$/.test(String(confirmPaymentBudgetItem.value))) {
+      fd.append('budget_item_id', confirmPaymentBudgetItem.value)
+    } else {
+      fd.append('budget_item_ref', confirmPaymentBudgetItem.value)
+    }
   }
   if (confirmPaymentNotes.value) {
     fd.append('notes', confirmPaymentNotes.value)

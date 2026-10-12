@@ -2390,7 +2390,7 @@ class CrmProjectsController extends Controller
         $payment = SubcontractorPayment::where('project_id', $project->id)->findOrFail($paymentId);
 
         try {
-            if ($request->filled('budget_item_id')) {
+            if ($request->filled('budget_item_id') && is_numeric($request->budget_item_id)) {
                 $payment->budget_item_id = $request->budget_item_id;
                 $payment->save();
             }
