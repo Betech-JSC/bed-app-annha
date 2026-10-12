@@ -67,7 +67,7 @@ class CompanyCostsExport implements FromArray, WithTitle, ShouldAutoSize, WithSt
                 $catLabel,
                 $c->costGroup?->name ?? '—',
                 $c->supplier?->name ?? '—',
-                number_format($amount, 0, ',', '.') . ' đ',
+                $amount,
                 $c->cost_date ? \Carbon\Carbon::parse($c->cost_date)->format('d/m/Y') : '—',
                 $c->creator?->name ?? '—',
                 $mgmt,
@@ -78,7 +78,7 @@ class CompanyCostsExport implements FromArray, WithTitle, ShouldAutoSize, WithSt
         }
 
         $rows[] = [''];
-        $rows[] = ['', '', '', '', 'TỔNG CỘNG:', number_format($totalAmount, 0, ',', '.') . ' đ'];
+        $rows[] = ['', '', '', '', 'TỔNG CỘNG:', $totalAmount];
         return $rows;
     }
 
@@ -92,6 +92,12 @@ class CompanyCostsExport implements FromArray, WithTitle, ShouldAutoSize, WithSt
 
         // Bật tính năng AutoFilter của Excel cho dòng tiêu đề từ cột A đến L
         $sheet->setAutoFilter('A4:L4');
+
+        $highestRow = $sheet->getHighestRow();
+        // Định dạng số có dấu phân cách hàng nghìn cho cột F (Số tiền) và căn phải
+        $sheet->getStyle('F5:F' . $highestRow)->getNumberFormat()->setFormatCode('#,##0');
+        $sheet->getStyle('F5:F' . $highestRow)->getAlignment()->setHorizontal(\PhpOffice\PhpSpreadsheet\Style\Alignment::HORIZONTAL_RIGHT);
+        $sheet->getStyle('E' . $highestRow . ':F' . $highestRow)->getFont()->setBold(true);
 
         return [
             4 => [

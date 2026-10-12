@@ -52,7 +52,7 @@ class ApprovedBillsExport implements FromArray, WithTitle, ShouldAutoSize, WithS
                 $b['project_name'] ?? 'Chi phí công ty',
                 $b['category_label'] ?? '—',
                 $b['partner_name'] ?? '—',
-                number_format($amount, 0, ',', '.') . ' đ',
+                $amount,
                 $b['date'] ?? '—',
                 $b['creator_name'] ?? '—',
                 $b['management_approver'] ?? '—',
@@ -63,7 +63,7 @@ class ApprovedBillsExport implements FromArray, WithTitle, ShouldAutoSize, WithS
         }
 
         $rows[] = [''];
-        $rows[] = ['', '', '', '', '', '', 'TỔNG CỘNG:', number_format($totalAmount, 0, ',', '.') . ' đ'];
+        $rows[] = ['', '', '', '', '', '', 'TỔNG CỘNG:', $totalAmount];
         return $rows;
     }
 
@@ -77,6 +77,12 @@ class ApprovedBillsExport implements FromArray, WithTitle, ShouldAutoSize, WithS
 
         // Bật tính năng AutoFilter cho dòng tiêu đề để người dùng lọc theo DA dễ dàng
         $sheet->setAutoFilter('A4:N4');
+
+        $highestRow = $sheet->getHighestRow();
+        // Định dạng số có dấu phân cách hàng nghìn cho cột H (Số tiền) và căn phải
+        $sheet->getStyle('H5:H' . $highestRow)->getNumberFormat()->setFormatCode('#,##0');
+        $sheet->getStyle('H5:H' . $highestRow)->getAlignment()->setHorizontal(\PhpOffice\PhpSpreadsheet\Style\Alignment::HORIZONTAL_RIGHT);
+        $sheet->getStyle('G' . $highestRow . ':H' . $highestRow)->getFont()->setBold(true);
 
         return [
             4 => [
