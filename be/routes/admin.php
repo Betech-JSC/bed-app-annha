@@ -384,6 +384,7 @@ Route::name('crm.')->middleware(['auth:admin'])->group(function () {
         Route::post('/{project}/subcontractors', [CrmProjectsController::class, 'storeSubcontractor'])->name('subcontractors.store');
         Route::put('/{project}/subcontractors/{sub}', [CrmProjectsController::class, 'updateSubcontractor'])->name('subcontractors.update');
         Route::post('/{project}/subcontractors/{sub}/approve', [CrmProjectsController::class, 'approveSubcontractor'])->name('subcontractors.approve');
+        Route::post('/{project}/subcontractors/{sub}/progress-status', [CrmProjectsController::class, 'updateSubcontractorProgressStatus'])->name('subcontractors.progress-status');
         Route::post('/{project}/subcontractors/{sub}/revert', [CrmProjectsController::class, 'revertSubcontractorToDraft'])->name('subcontractors.revert');
         Route::delete('/{project}/subcontractors/{sub}', [CrmProjectsController::class, 'destroySubcontractor'])->name('subcontractors.destroy');
         Route::post('/{project}/subcontractors/{sub}/attach-files', [CrmProjectsController::class, 'attachFilesToSubcontractor'])->name('subcontractors.attach-files');

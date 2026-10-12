@@ -4061,10 +4061,43 @@
         <a-popconfirm v-if="can('subcontractor.delete')" title="Xóa NTP này khỏi dự án?" @confirm="deleteSub(subDetail)">
           <a-button danger type="text" class="px-0"><DeleteOutlined /> Gỡ khỏi dự án</a-button>
         </a-popconfirm>
-        <div class="flex gap-2">
+        <div class="flex items-center gap-2">
           <a-button type="link" @click="openSubModal(subDetail)" class="p-0 border-0 shadow-none"><EditOutlined /> Sửa thông tin</a-button>
-          <a-button v-if="subDetail.progress_status === 'not_started'" type="primary" size="small" @click="approveSub(subDetail)">Bắt đầu</a-button>
-          <a-button v-if="subDetail.status === 'pending_customer_approval' && hasSystemPermission('subcontractor.revert')" type="primary" size="small" ghost danger @click="revertSubcontractorAction(subDetail)">Hoàn duyệt</a-button>
+          
+          <!-- Bắt đầu thi công (khi Chưa bắt đầu) -->
+          <a-button
+            v-if="subDetail.progress_status === 'not_started' || !subDetail.progress_status"
+            type="primary"
+            size="small"
+            class="rounded-lg shadow-sm"
+            @click="changeSubProgressStatus(subDetail, 'in_progress')"
+          >
+            <template #icon><PlayCircleOutlined /></template>
+            Bắt đầu
+          </a-button>
+
+          <!-- Hoàn thành thi công (khi Đang thi công hoặc Chậm tiến độ) -->
+          <a-button
+            v-if="subDetail.progress_status === 'in_progress' || subDetail.progress_status === 'delayed'"
+            type="primary"
+            size="small"
+            class="rounded-lg !bg-emerald-600 !border-emerald-600 text-white shadow-sm hover:!bg-emerald-500 hover:!border-emerald-500"
+            @click="changeSubProgressStatus(subDetail, 'completed')"
+          >
+            <template #icon><CheckCircleOutlined /></template>
+            Hoàn thành
+          </a-button>
+
+          <!-- Thi công lại / Mở lại (khi Đã hoàn thành) -->
+          <a-button
+            v-if="subDetail.progress_status === 'completed'"
+            size="small"
+            class="rounded-lg text-amber-600 border-amber-300 hover:text-amber-500 hover:border-amber-400"
+            @click="changeSubProgressStatus(subDetail, 'in_progress')"
+          >
+            <template #icon><ReloadOutlined /></template>
+            Thi công lại
+          </a-button>
         </div>
       </div>
 
@@ -6668,23 +6701,36 @@
               </div>
             </div>
           </div>
-          <!-- Upload new files -->
-          <div class="flex justify-between items-center mb-1">
-            <label class="text-[10px] font-bold text-gray-500 uppercase block">Chọn tệp mới để tải lên ({{ subFiles.length }}) - Click để xem trước</label>
-          </div>
-          <div class="flex flex-wrap gap-2">
-            <div v-for="(file, idx) in subFiles" :key="idx" class="relative group cursor-pointer" @click="openLocalFilePreview(file)">
-              <div class="w-16 h-16 rounded-lg bg-white border border-blue-200 flex flex-col items-center justify-center overflow-hidden hover:border-blue-400 transition">
-                <FileOutlined class="text-blue-400 text-lg" />
-                <span class="text-[8px] text-gray-400 px-1 truncate w-full text-center">{{ file.name }}</span>
+          <!-- Upload new files Dropzone -->
+          <div class="relative group mt-1">
+            <input 
+              type="file" 
+              multiple 
+              @change="onSubFilesChange" 
+              class="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10" 
+            />
+            <div class="border-2 border-dashed border-blue-200 group-hover:border-blue-400 group-hover:bg-blue-50/40 rounded-xl p-4 transition-all flex flex-col items-center justify-center text-center bg-white/70">
+              <div class="w-10 h-10 bg-blue-50 rounded-full flex items-center justify-center mb-2 group-hover:bg-blue-100 transition-colors shadow-sm">
+                <UploadOutlined class="text-blue-500 text-base" />
               </div>
-              <button type="button" @click.stop="subFiles.splice(idx, 1)" class="absolute -top-1 -right-1 w-4 h-4 bg-red-500 text-white rounded-full flex items-center justify-center text-[10px] opacity-100 transition-opacity">×</button>
+              <div class="text-xs font-bold text-gray-700">Kéo thả tệp vào đây hoặc nhấp để chọn tệp</div>
+              <div class="text-[10px] text-gray-400 mt-0.5">Hỗ trợ: PDF, Word, Excel, Hình ảnh (PNG, JPG) - Tối đa 50MB/file</div>
             </div>
-            <label class="w-16 h-16 rounded-lg border border-dashed border-blue-300 bg-white/50 flex flex-col items-center justify-center cursor-pointer hover:bg-blue-50 transition-colors">
-              <PlusOutlined class="text-blue-400" />
-              <span class="text-[8px] text-blue-400 mt-1 uppercase font-bold">Thêm file</span>
-              <input type="file" multiple class="hidden" @change="e => subFiles = [...subFiles, ...Array.from(e.target.files)]" />
-            </label>
+          </div>
+
+          <!-- New Selected Files List -->
+          <div v-if="subFiles.length > 0" class="mt-3 space-y-1.5">
+            <div class="text-[10px] font-bold text-blue-600 uppercase tracking-wider">Tệp mới chuẩn bị tải lên ({{ subFiles.length }}):</div>
+            <div v-for="(file, idx) in subFiles" :key="idx" class="flex items-center justify-between p-2 bg-blue-50/50 border border-blue-100 rounded-lg hover:border-blue-200 transition-all">
+              <div class="flex items-center gap-2 min-w-0 flex-1 cursor-pointer" @click="openLocalFilePreview(file)">
+                <PaperClipOutlined class="text-blue-500 shrink-0 text-xs" />
+                <span class="truncate text-xs font-medium text-gray-700 hover:text-blue-600">{{ file.name }}</span>
+                <span class="text-[10px] text-gray-400 shrink-0">({{ formatFileSize(file.size) }})</span>
+              </div>
+              <button type="button" @click.stop="subFiles.splice(idx, 1)" class="ml-2 text-gray-400 hover:text-red-500 p-1 transition-colors" title="Xóa tệp">
+                <CloseOutlined class="text-xs" />
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -7863,27 +7909,26 @@
           placeholder="Chọn hạng mục dự toán..." 
           show-search 
           allow-clear
-          option-filter-prop="label"
           :filter-option="filterBudgetItemOption"
         >
-          <a-select-opt-group v-for="budget in (budgets || []).filter(b => b.status === 'approved' || b.status === 'active')" :key="budget.id">
-            <template #label><span class="text-indigo-600 font-bold uppercase text-[10px]">{{ budget.name }} - ĐÃ DUYỆT</span></template>
-            <a-select-option v-for="item in (budget.items || [])" :key="item.id" :value="item.id" :label="`${budget.name} - ${item.name}`" :searchValue="`${budget.name} ${item.name}`">
+          <a-select-opt-group v-for="budget in (budgets || []).filter(b => b.status === 'approved' || b.status === 'active')" :key="budget.id" :label="`${budget.name} - ĐÃ DUYỆT`">
+            <a-select-option v-for="item in (budget.items || [])" :key="item.id" :value="item.id" :label="`${budget.name} - ${item.name}`">
               <div class="flex justify-between items-center w-full">
                 <span>{{ item.name }}</span>
                 <span class="text-[10px] text-gray-400">Định mức: {{ fmt(item.remaining_amount ?? item.estimated_amount ?? 0) }}</span>
               </div>
             </a-select-option>
           </a-select-opt-group>
-          <a-select-opt-group label="Các ngân sách khác (Bản nháp/Chờ duyệt)">
+          <a-select-opt-group v-if="(budgets || []).some(b => b.status !== 'approved' && b.status !== 'active')" label="Các ngân sách khác (Bản nháp/Chờ duyệt)">
              <template v-for="budget in (budgets || []).filter(b => b.status !== 'approved' && b.status !== 'active')" :key="budget.id">
-                <a-select-option v-for="item in (budget.items || [])" :key="item.id" :value="item.id" :label="`${budget.name} - ${item.name}`" :searchValue="`${budget.name} ${item.name}`">
+                <a-select-option v-for="item in (budget.items || [])" :key="item.id" :value="item.id" :label="`${budget.name} - ${item.name}`">
                   <span class="text-gray-400">[{{ budget.name }}]</span> {{ item.name }}
                 </a-select-option>
              </template>
           </a-select-opt-group>
         </a-select>
-        <div v-if="!confirmPaymentBudgetItem" class="mt-1 text-[10px] text-red-500 font-semibold">* Bắt buộc: Vui lòng chọn hạng mục ngân sách để hệ thống tự động trừ định mức.</div>
+        <div v-if="!budgets?.length" class="mt-1 text-[11px] text-amber-600 font-medium">⚠️ Dự án này chưa có ngân sách dự toán nào được tạo.</div>
+        <div v-else-if="!confirmPaymentBudgetItem" class="mt-1 text-[10px] text-red-500 font-semibold">* Bắt buộc: Vui lòng chọn hạng mục ngân sách để hệ thống tự động trừ định mức.</div>
       </div>
 
 
@@ -11871,6 +11916,12 @@ const recalculateTasks = async () => {
 const showSubModal = ref(false)
 const editingSub = ref(null)
 const subFiles = ref([])
+const onSubFilesChange = (e) => {
+  if (e.target?.files?.length) {
+    subFiles.value = [...subFiles.value, ...Array.from(e.target.files)]
+    e.target.value = ''
+  }
+}
 const subForm = ref({ name: '', category: '', total_quote: null, bank_name: '', bank_account_number: '', bank_account_name: '', progress_start_date: null, progress_end_date: null, progress_status: 'not_started', global_subcontractor_id: null, create_cost: false, cost_group_id: null, deleted_attachment_ids: [] })
 const openSubModal = (s) => {
   editingSub.value = s
@@ -11918,7 +11969,46 @@ const saveSub = () => {
   }
 }
 const deleteSub = (s) => router.delete(`/projects/${props.project.id}/subcontractors/${s.id}`, loadingOptions(`delete-sub-${s.id}`, { preserveScroll: true }))
-const approveSub = (s) => router.post(`/projects/${props.project.id}/subcontractors/${s.id}/approve`, {}, loadingOptions(`approve-sub-${s.id}`, { preserveScroll: true }))
+const changeSubProgressStatus = (s, targetStatus) => {
+  const executeChange = () => {
+    router.post(`/projects/${props.project.id}/subcontractors/${s.id}/progress-status`, {
+      progress_status: targetStatus,
+    }, loadingOptions(`sub-status-${s.id}`, {
+      preserveScroll: true,
+      onSuccess: () => {
+        if (subDetail.value && subDetail.value.id === s.id) {
+          subDetail.value.progress_status = targetStatus
+          if (targetStatus === 'in_progress' && !subDetail.value.progress_start_date) {
+            subDetail.value.progress_start_date = dayjs().format('YYYY-MM-DD')
+          } else if (targetStatus === 'completed' && !subDetail.value.progress_end_date) {
+            subDetail.value.progress_end_date = dayjs().format('YYYY-MM-DD')
+          }
+        }
+      },
+    }))
+  }
+
+  if (targetStatus === 'completed') {
+    Modal.confirm({
+      title: 'Xác nhận hoàn thành thi công?',
+      content: `Đánh dấu nhà thầu phụ "${s.name}" đã hoàn thành thi công trên dự án này?`,
+      okText: 'Xác nhận hoàn thành',
+      cancelText: 'Hủy',
+      onOk: executeChange,
+    })
+  } else if (targetStatus === 'in_progress' && s.progress_status === 'completed') {
+    Modal.confirm({
+      title: 'Mở lại thi công cho NTP?',
+      content: `Đưa trạng thái nhà thầu phụ "${s.name}" về lại "Đang thi công"?`,
+      okText: 'Xác nhận',
+      cancelText: 'Hủy',
+      onOk: executeChange,
+    })
+  } else {
+    executeChange()
+  }
+}
+const approveSub = (s) => changeSubProgressStatus(s, 'in_progress')
 
 const openSubDetail = (s) => { subDetail.value = s; showSubDetailDrawer.value = true }
 const openMaterialDetail = (m) => { materialDetail.value = m; showMaterialDetailDrawer.value = true }
@@ -13121,18 +13211,38 @@ const hasConfirmPaymentTargetAttachments = computed(() => {
   )
 })
 
+// Chuẩn hóa chuỗi tiếng Việt để tìm kiếm không dấu
+const removeVietnameseTones = (str) => {
+  if (!str) return ''
+  return String(str)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase()
+    .trim()
+}
+
 const filterBudgetItemOption = (input, option) => {
   if (!input || !input.trim()) return true
-  const query = input.trim().toLowerCase()
-  const label = (
-    option.label || 
-    option.props?.label || 
-    option.searchValue || 
-    option.props?.searchValue || 
-    option.value || 
-    ''
-  ).toString().toLowerCase()
-  return label.includes(query)
+  const q = input.trim().toLowerCase()
+  const qNorm = removeVietnameseTones(input)
+
+  // Tra cứu theo ID trong danh sách budgets hiện tại
+  let itemName = ''
+  for (const b of (budgets.value || [])) {
+    const it = (b.items || []).find(item => item.id === option?.value)
+    if (it) {
+      itemName = `${b.name} ${it.name} ${it.code || ''}`
+      break
+    }
+  }
+
+  const fullSearchText = String(itemName || option?.label || option?.value || '')
+  const textLower = fullSearchText.toLowerCase()
+  const textNorm = removeVietnameseTones(fullSearchText)
+
+  return textLower.includes(q) || textNorm.includes(qNorm)
 }
 
 watch(showConfirmPaymentModal, (val) => {

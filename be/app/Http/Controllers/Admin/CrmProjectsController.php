@@ -2106,7 +2106,61 @@ class CrmProjectsController extends Controller
 
         try {
             $this->subcontractorService->approve($sub, null); // Pass null as User to match current admin logic
-            return back()->with('success', 'Đã duyệt nhà thầu phụ.');
+            if ($sub->progress_status === 'not_started' || empty($sub->progress_status)) {
+                $sub->progress_status = 'in_progress';
+                if (!$sub->progress_start_date) {
+                    $sub->progress_start_date = now()->toDateString();
+                }
+                $sub->save();
+            }
+            return back()->with('success', 'Đã duyệt và bắt đầu thi công nhà thầu phụ.');
+        } catch (\Exception $e) {
+            return back()->with('error', 'Lỗi: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * Chuyển trạng thái tiến độ thi công của NTP (not_started, in_progress, completed, delayed)
+     */
+    public function updateSubcontractorProgressStatus(Request $request, string $projectId, string $id)
+    {
+        $project = Project::findOrFail($projectId);
+        $admin = auth('admin')->user();
+        $this->crmRequire($admin, Permissions::SUBCONTRACTOR_UPDATE, $project);
+
+        $sub = Subcontractor::where('project_id', $project->id)->findOrFail($id);
+        $validated = $request->validate([
+            'progress_status' => 'required|in:not_started,in_progress,completed,delayed',
+        ]);
+
+        try {
+            $status = $validated['progress_status'];
+            $sub->progress_status = $status;
+
+            if ($status === 'in_progress') {
+                if (!$sub->progress_start_date) {
+                    $sub->progress_start_date = now()->toDateString();
+                }
+                if (!$sub->approved_at) {
+                    $sub->approved_at = now();
+                    $sub->approved_by = $admin->id ?? null;
+                }
+            } elseif ($status === 'completed') {
+                if (!$sub->progress_end_date) {
+                    $sub->progress_end_date = now()->toDateString();
+                }
+            }
+
+            $sub->save();
+
+            $statusLabels = [
+                'not_started' => 'Chưa bắt đầu',
+                'in_progress' => 'Đang thi công',
+                'completed' => 'Hoàn thành',
+                'delayed' => 'Chậm tiến độ',
+            ];
+
+            return back()->with('success', 'Đã chuyển trạng thái NTP sang: ' . ($statusLabels[$status] ?? $status));
         } catch (\Exception $e) {
             return back()->with('error', 'Lỗi: ' . $e->getMessage());
         }
