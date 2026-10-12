@@ -4606,69 +4606,11 @@ class CrmProjectsController extends Controller
         ];
 
         foreach ($bills as $bill) {
-            // Check if a Cost record already exists for this bill
-            $existingCost = \App\Models\Cost::where('project_id', $project->id)
-                ->where('category', 'construction_materials')
-                ->where('name', 'LIKE', "%#{$bill->bill_number}%")
-                ->first();
-
-            if ($existingCost) {
-                // Update status if out of sync
-                $expectedStatus = $statusMap[$bill->status] ?? 'draft';
-                if ($existingCost->status !== $expectedStatus) {
-                    $existingCost->update(['status' => $expectedStatus]);
-                    $synced++;
-                }
-                continue;
-            }
-
             try {
-                DB::beginTransaction();
-
-                $costStatus = $statusMap[$bill->status] ?? 'draft';
-
-                $cost = \App\Models\Cost::create([
-                    'project_id' => $project->id,
-                    'cost_group_id' => $bill->cost_group_id,
-                    'supplier_id' => $bill->supplier_id,
-                    'category' => 'construction_materials',
-                    'name' => "Phiếu vật liệu #" . ($bill->bill_number ?? $bill->id) . " - " . ($bill->supplier->name ?? ""),
-                    'amount' => $bill->total_amount,
-                    'description' => $bill->notes ?? "Đồng bộ từ phiếu vật tư",
-                    'cost_date' => $bill->bill_date,
-                    'status' => $costStatus,
-                    'created_by' => $bill->created_by,
-                    'management_approved_by' => $bill->management_approved_by,
-                    'management_approved_at' => $bill->management_approved_at,
-                    'accountant_approved_by' => $bill->accountant_approved_by,
-                    'accountant_approved_at' => $bill->accountant_approved_at,
-                ]);
-
-                // Only create transactions for approved bills
-                if ($bill->status === 'approved') {
-                    foreach ($bill->items as $item) {
-                        \App\Models\MaterialTransaction::create([
-                            'material_id' => $item->material_id,
-                            'project_id' => $project->id,
-                            'cost_id' => $cost->id,
-                            'type' => 'in',
-                            'quantity' => $item->quantity,
-                            'unit_price' => $item->unit_price,
-                            'total_amount' => $item->total_price,
-                            'supplier_id' => $bill->supplier_id,
-                            'reference_number' => $bill->bill_number,
-                            'transaction_date' => $bill->bill_date,
-                            'notes' => "Đồng bộ từ phiếu vật tư #" . ($bill->bill_number ?? $bill->id),
-                            'status' => 'approved',
-                            'created_by' => $bill->created_by,
-                        ]);
-                    }
-                }
-
-                DB::commit();
+                // Tự động phân tách và đồng bộ các bản ghi Cost theo từng nhóm vật tư liên kết
+                $this->materialBillService->ensureLinkedCost($bill, $user);
                 $synced++;
             } catch (\Exception $e) {
-                DB::rollBack();
                 \Log::error("Sync material bill cost failed for bill #{$bill->id}: " . $e->getMessage());
             }
         }

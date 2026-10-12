@@ -225,7 +225,7 @@ class MaterialBill extends Model
 
 
     /**
-     * Đồng bộ hóa dữ liệu sang bản ghi Chi phí liên kết
+     * Đồng bộ hóa dữ liệu sang các bản ghi Chi phí liên kết (tự động bóc tách theo nhóm vật tư)
      */
     public function syncToCost(): void
     {
@@ -234,51 +234,8 @@ class MaterialBill extends Model
             return;
         }
 
-        $newCostStatus = match ($this->status) {
-            'approved'           => 'approved',
-            'pending_management' => 'pending_management_approval',
-            'pending_accountant' => 'pending_accountant_approval',
-            'rejected'           => 'rejected',
-            default              => 'draft',
-        };
-
-        $supplierName = $this->supplier ? $this->supplier->name : '';
-        $name = "Phiếu vật liệu #" . ($this->bill_number ?? $this->id) . ($supplierName ? " - {$supplierName}" : '');
-
-        // Đảm bảo user ID hợp lệ trước khi gán vào Cost để tránh lỗi Foreign Key Constraint
-        $defaultUserId = \App\Models\User::first()?->id;
-        $createdBy = ($this->created_by && \App\Models\User::where('id', $this->created_by)->exists())
-            ? $this->created_by
-            : $defaultUserId;
-
-        $mgmtApprovedBy = ($this->management_approved_by && \App\Models\User::where('id', $this->management_approved_by)->exists())
-            ? $this->management_approved_by
-            : null;
-
-        $acctApprovedBy = ($this->accountant_approved_by && \App\Models\User::where('id', $this->accountant_approved_by)->exists())
-            ? $this->accountant_approved_by
-            : null;
-
-        Cost::updateOrCreate(
-            ['material_bill_id' => $this->id],
-            [
-                'project_id'               => $this->project_id,
-                'name'                     => $name,
-                'amount'                   => $this->total_amount ?? 0,
-                'description'              => $this->notes,
-                'cost_date'                => $this->bill_date ?: now(),
-                'cost_group_id'            => $this->cost_group_id,
-                'budget_item_id'           => $this->budget_item_id,
-                'supplier_id'              => $this->supplier_id,
-                'status'                   => $newCostStatus,
-                'created_by'               => $createdBy,
-                'management_approved_by'   => $mgmtApprovedBy,
-                'management_approved_at'   => $this->management_approved_at,
-                'accountant_approved_by'   => $acctApprovedBy,
-                'accountant_approved_at'   => $this->accountant_approved_at,
-                'rejected_reason'          => $this->rejected_reason,
-            ]
-        );
+        // Tự động phân tách và đồng bộ các bản ghi Cost theo từng nhóm chi phí của vật tư
+        app(\App\Services\MaterialBillService::class)->ensureLinkedCost($this);
     }
 
     protected static function boot()
