@@ -7901,7 +7901,7 @@
 
       <div v-if="confirmPaymentType !== 'project_payment'">
         <div class="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2 flex items-center gap-1">
-          CHỌN HẠNG MỤC NGÂN SÁCH <span class="text-red-500 font-bold">* (BẮT BUỘC)</span>
+          CHỌN HẠNG MỤC NGÂN SÁCH <span class="text-gray-400 font-normal text-[11px]">(TÙY CHỌN)</span>
         </div>
         <a-select 
           v-model:value="confirmPaymentBudgetItem" 
@@ -7927,8 +7927,8 @@
              </template>
           </a-select-opt-group>
         </a-select>
-        <div v-if="!budgets?.length" class="mt-1 text-[11px] text-amber-600 font-medium">⚠️ Dự án này chưa có ngân sách dự toán nào được tạo.</div>
-        <div v-else-if="!confirmPaymentBudgetItem" class="mt-1 text-[10px] text-red-500 font-semibold">* Bắt buộc: Vui lòng chọn hạng mục ngân sách để hệ thống tự động trừ định mức.</div>
+        <div v-if="!budgets?.length" class="mt-1 text-[11px] text-gray-400 font-medium">💡 Dự án chưa lập ngân sách (khoản chi này sẽ ghi nhận trực tiếp vào chi phí thực tế).</div>
+        <div v-else class="mt-1 text-[10px] text-gray-400">Hạng mục dự toán để tự động theo dõi định mức (không bắt buộc).</div>
       </div>
 
 
@@ -13280,10 +13280,6 @@ const confirmSubPayment = (sub, p) => {
 
 const confirmApprovePayment = () => {
   if (confirmPaymentType.value !== 'project_payment') {
-    if (!confirmPaymentBudgetItem.value) {
-      message.warning('Vui lòng chọn Hạng mục ngân sách để hệ thống trừ định mức.')
-      return
-    }
     if (!confirmPaymentFiles.value.length) {
       message.warning('Vui lòng chọn ít nhất một chứng từ chuyển khoản.')
       return

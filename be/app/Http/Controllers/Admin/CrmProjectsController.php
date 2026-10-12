@@ -647,10 +647,6 @@ class CrmProjectsController extends Controller
 
         $cost = Cost::where('project_id', $project->id)->findOrFail($costId);
 
-        if (!$request->filled('budget_item_id') && !$cost->budget_item_id) {
-            return back()->with('error', 'Vui lòng chọn Hạng mục ngân sách trước khi xác nhận.');
-        }
-
         try {
             // Mandatorily attach uploaded files to the Cost
 
@@ -2393,10 +2389,6 @@ class CrmProjectsController extends Controller
         $this->crmRequire($admin, Permissions::COST_APPROVE_ACCOUNTANT, $project);
         $payment = SubcontractorPayment::where('project_id', $project->id)->findOrFail($paymentId);
 
-        if (!$request->filled('budget_item_id') && !$payment->budget_item_id) {
-            return back()->with('error', 'Vui lòng chọn Hạng mục ngân sách trước khi xác nhận.');
-        }
-
         try {
             if ($request->filled('budget_item_id')) {
                 $payment->budget_item_id = $request->budget_item_id;
@@ -3559,10 +3551,6 @@ class CrmProjectsController extends Controller
             return back()->with('error', 'Phiếu thuê thiết bị không ở trạng thái chờ Kế toán xác nhận. Trạng thái hiện tại: ' . ($rental->status ?? 'Nháp'));
         }
 
-        if (!$request->filled('budget_item_id') && !$rental->budget_item_id) {
-            return back()->with('error', 'Vui lòng chọn Hạng mục ngân sách trước khi xác nhận.');
-        }
-
         try {
             if ($request->filled('budget_item_id')) {
                 $rental->budget_item_id = $request->budget_item_id;
@@ -4497,10 +4485,6 @@ class CrmProjectsController extends Controller
 
         if ($bill->status !== 'pending_accountant') {
             return back()->with('error', 'Phiếu vật tư không ở trạng thái chờ Kế toán xác nhận. Trạng thái hiện tại: ' . ($bill->status ?? 'Nháp'));
-        }
-
-        if (!$request->filled('budget_item_id')) {
-            return back()->with('error', 'Vui lòng chọn Hạng mục ngân sách trước khi xác nhận.');
         }
 
         try {
