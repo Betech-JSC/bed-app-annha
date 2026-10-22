@@ -6788,21 +6788,49 @@
           <div class="p-4 bg-orange-50/20 rounded-2xl border border-dashed border-orange-200">
              <div v-if="editingAC?.attachments?.length" class="flex flex-wrap gap-2 mb-3">
                <div v-for="a in editingAC.attachments" :key="a.id" class="relative group">
-                 <div @click="openFilePreview(a)" class="flex items-center gap-2 p-2 rounded-xl border transition-all cursor-pointer shadow-sm text-xs bg-white text-gray-700 border-gray-100 hover:border-orange-300">
+                 <div @click="openFilePreview(a)" class="flex items-center gap-2 p-2 rounded-xl border transition-all cursor-pointer shadow-sm text-xs"
+                     :class="isAttachmentDeleted(acForm, a.id) ? 'bg-gray-100/50 text-gray-400 border-gray-100 grayscale' : 'bg-white text-gray-700 border-gray-100 hover:border-orange-300'">
                    <FileTextOutlined class="text-orange-500" />
                    <span class="truncate max-w-[120px] font-medium">{{ a.original_name || a.file_name }}</span>
+                   <span v-if="isAttachmentDeleted(acForm, a.id)" class="text-[8px] font-black text-red-500 italic">ĐÃ XÓA</span>
                  </div>
-                 <div class="absolute -top-1.5 -right-1.5 opacity-0 group-hover:opacity-100 transition-all cursor-pointer bg-red-500 text-white rounded-full w-4 h-4 flex items-center justify-center shadow-lg border border-white z-10"
+                 <div class="absolute -top-1.5 -right-1.5 opacity-0 group-hover:opacity-100 transition-all cursor-pointer text-white rounded-full w-4 h-4 flex items-center justify-center shadow-lg border border-white z-10"
+                     :class="isAttachmentDeleted(acForm, a.id) ? 'bg-orange-600 hover:bg-orange-700' : 'bg-red-500 hover:bg-red-600'"
                      @click.stop="toggleDeleteAttachment(acForm, a.id)">
-                   <CloseOutlined class="text-[8px] font-bold" />
+                   <ReloadOutlined v-if="isAttachmentDeleted(acForm, a.id)" class="text-[8px] font-bold" />
+                   <CloseOutlined v-else class="text-[8px] font-bold" />
                  </div>
                </div>
              </div>
              <div class="relative group mt-2">
-               <input type="file" multiple @change="e => modalFiles = [...(e.target.files || [])]" class="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10" />
+               <input type="file" multiple @change="onModalFilesChange" class="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10" />
                <div class="border-2 border-dashed border-orange-100 group-hover:border-orange-300 rounded-2xl p-6 transition-all flex flex-col items-center justify-center text-center bg-white/50">
                  <UploadOutlined class="text-orange-500 text-lg mb-2" />
                  <div class="text-xs font-bold text-gray-600">Kéo thả hoặc Click để tải minh chứng</div>
+               </div>
+             </div>
+             <!-- New Selected Files -->
+             <div v-if="modalFiles.length > 0" class="mt-3 space-y-2">
+               <div class="text-[10px] font-bold text-orange-700 uppercase mb-1">Tệp mới chuẩn bị tải lên ({{ modalFiles.length }}):</div>
+               <div v-for="(file, idx) in modalFiles" :key="idx" class="flex items-center justify-between p-2.5 bg-orange-50/50 border border-orange-100 rounded-xl hover:border-orange-200 transition-all">
+                 <div class="flex-1 min-w-0 pr-4 flex items-center gap-2.5 pl-1 py-0.5 cursor-pointer group/item" @click="previewLocalFile(file)" title="Nhấn để xem trước">
+                   <img v-if="file._previewUrl" :src="file._previewUrl" class="w-9 h-9 object-cover rounded-lg border border-orange-200 shrink-0 shadow-sm" />
+                   <div v-else class="w-9 h-9 rounded-lg bg-white border border-orange-100 flex items-center justify-center shrink-0">
+                     <PaperClipOutlined class="text-orange-500 text-sm" />
+                   </div>
+                   <div class="min-w-0">
+                     <div class="truncate text-[11px] font-medium text-gray-700 group-hover/item:text-orange-600 group-hover/item:underline">{{ file.name }}</div>
+                     <div class="text-[9px] text-gray-400">{{ (file.size / 1024).toFixed(1) }} KB • Nhấn để xem trước</div>
+                   </div>
+                 </div>
+                 <div class="flex items-center gap-1 mr-1">
+                   <a-button type="text" size="small" @click="previewLocalFile(file)" class="text-orange-500 hover:bg-orange-100/60 rounded-lg flex items-center justify-center" title="Xem trước">
+                     <EyeOutlined class="text-xs" />
+                   </a-button>
+                   <a-button type="text" danger size="small" @click="modalFiles.splice(idx, 1)" class="hover:bg-red-50 rounded-lg flex items-center justify-center" title="Bỏ chọn">
+                     <CloseOutlined class="text-[10px]" />
+                   </a-button>
+                 </div>
                </div>
              </div>
           </div>
@@ -10443,7 +10471,10 @@ const onModalFilesChange = (e) => {
   const files = Array.from(e.target.files || [])
   files.forEach(file => {
     const isDuplicate = modalFiles.value.some(f => f.name === file.name && f.size === file.size)
-    if (!isDuplicate) modalFiles.value.push(file)
+    if (!isDuplicate) {
+      if (file.type?.startsWith('image/') && !file._previewUrl) file._previewUrl = URL.createObjectURL(file)
+      modalFiles.value.push(file)
+    }
   })
   e.target.value = ''
 }

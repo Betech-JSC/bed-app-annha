@@ -2628,12 +2628,8 @@ class CrmProjectsController extends Controller
             }
 
             // Handle file attachments
-            app(\App\Services\AttachmentService::class)->handleDeletedRequest(
-                $request,
-                "project_additional_cost_{$cost->id}",
-                "additional-costs/{$project->id}/{$cost->id}"
-            );
-            $this->attachFilesToEntity($request, $cost, "additional-costs/{$project->id}/{$cost->id}", true);
+            $this->attachmentService->handleDeletedRequest($request, $cost);
+            $this->attachFilesToEntity($request, $cost, "additional-costs/{$project->id}/{$cost->id}", false);
 
             DB::commit();
             return back()->with('success', 'Đã cập nhật chi phí phát sinh.');
