@@ -2676,14 +2676,8 @@ class CrmProjectsController extends Controller
             $cost->status = 'approved';
             // Don't set approved_by — FK constraint to users table, Admin ID would violate it
             $cost->approved_at = now();
+            // Giữ cố định contract_value gốc, không cộng CP phát sinh vào hợp đồng để tránh nhân đôi doanh thu
             $cost->save();
-
-            // Add to contract value
-            $contract = $project->contract;
-            if ($contract) {
-                $contract->contract_value += $cost->amount;
-                $contract->save();
-            }
             DB::commit();
         } catch (\Exception $e) {
             DB::rollBack();
@@ -2723,15 +2717,6 @@ class CrmProjectsController extends Controller
 
         DB::beginTransaction();
         try {
-            // Subtract from contract value if it was approved
-            if ($cost->status === 'approved' || $cost->status === 'confirmed') {
-                $contract = $project->contract;
-                if ($contract) {
-                    $contract->contract_value -= $cost->amount;
-                    $contract->save();
-                }
-            }
-
             $cost->delete();
             DB::commit();
             return back()->with('success', 'Đã xóa chi phí phát sinh.');
@@ -2748,21 +2733,12 @@ class CrmProjectsController extends Controller
         $this->crmRequire($user, Permissions::ADDITIONAL_COST_REVERT, $project);
 
         $cost = AdditionalCost::where('project_id', $project->id)->findOrFail($id);
-        if (!in_array($cost->status, ['rejected', 'pending_approval', 'pending'])) {
+        if (!in_array($cost->status, ['approved', 'rejected', 'pending_approval', 'pending'])) {
             return back()->with('error', 'Trạng thái hiện tại không thể hoàn duyệt.');
         }
 
         DB::beginTransaction();
         try {
-            // Subtract from contract value before reverting status
-            if ($cost->status === 'approved' || $cost->status === 'confirmed') {
-                $contract = $project->contract;
-                if ($contract) {
-                    $contract->contract_value -= $cost->amount;
-                    $contract->save();
-                }
-            }
-
             $cost->status = 'draft';
             $cost->approved_at = null;
             $cost->rejected_reason = null;

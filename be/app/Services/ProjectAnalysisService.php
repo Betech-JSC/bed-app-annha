@@ -104,12 +104,8 @@ class ProjectAnalysisService
                 throw new Exception('Không thể duyệt chi phí phát sinh.');
             }
 
-            // Update contract value if exists
+            // Giữ cố định contract_value gốc, chỉ lấy thông tin dự án để gửi thông báo
             $project = $cost->project;
-            if ($project && $project->contract) {
-                $project->contract->contract_value += $cost->amount;
-                $project->contract->save();
-            }
 
             // Notify Proposer
             $this->notificationService->sendToUser(

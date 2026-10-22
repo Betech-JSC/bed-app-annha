@@ -295,7 +295,7 @@ class AdditionalCostController extends Controller
 
             return response()->json([
                 'success' => true,
-                'message' => 'Chi phí phát sinh đã được duyệt và cộng vào giá trị hợp đồng.',
+                'message' => 'Chi phí phát sinh đã được duyệt.',
                 'data' => $cost->fresh()
             ]);
         } catch (\Exception $e) {
@@ -497,15 +497,6 @@ class AdditionalCostController extends Controller
 
         DB::beginTransaction();
         try {
-            // Nếu đã duyệt, cần khấu trừ lại vào giá trị Hợp đồng
-            if ($cost->status === 'approved') {
-                $contract = $project->contract;
-                if ($contract) {
-                    $contract->contract_value -= $cost->amount;
-                    $contract->save();
-                }
-            }
-
             $cost->status = 'pending_approval';
             $cost->approved_at = null;
             $cost->rejected_at = null;
