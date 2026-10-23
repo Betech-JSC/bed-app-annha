@@ -229,7 +229,7 @@ class MaterialBill extends Model
      */
     public function syncToCost(): void
     {
-        if ($this->status === 'cancelled' || is_null($this->project_id)) {
+        if (is_null($this->project_id)) {
             Cost::where('material_bill_id', $this->id)->delete();
             return;
         }

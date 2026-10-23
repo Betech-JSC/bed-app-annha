@@ -191,6 +191,9 @@ class MaterialBillService
         }
 
         $isSuperAdmin = $user && method_exists($user, 'isSuperAdmin') && $user->isSuperAdmin();
+        if ($bill->status === 'cancelled') {
+            throw new \Exception('Phiếu vật tư đã hủy không thể xóa.');
+        }
 
         DB::transaction(function () use ($bill, $status, $user, $isSuperAdmin) {
             if ($status === 'pending_management') {
@@ -250,6 +253,9 @@ class MaterialBillService
     {
         $user = auth('admin')->user();
         $isSuperAdmin = $user && method_exists($user, 'isSuperAdmin') && $user->isSuperAdmin();
+        if ($bill->status === 'cancelled') {
+            throw new \Exception('Phiếu vật tư đã hủy không thể xóa.');
+        }
         if (!$isSuperAdmin && !in_array($bill->status, ['draft'])) {
             throw new \Exception('Chỉ có thể xóa phiếu ở trạng thái Nháp.');
         }
@@ -282,7 +288,7 @@ class MaterialBillService
      */
     public function ensureLinkedCost(MaterialBill $bill, $user = null): void
     {
-        if (is_null($bill->project_id) || $bill->status === 'cancelled') {
+        if (is_null($bill->project_id)) {
             Cost::where('material_bill_id', $bill->id)->delete();
             return;
         }
@@ -343,6 +349,7 @@ class MaterialBillService
             'pending_management' => 'pending_management_approval',
             'pending_accountant' => 'pending_accountant_approval',
             'rejected'           => 'rejected',
+            'cancelled'          => 'cancelled',
             default              => 'draft',
         };
     }

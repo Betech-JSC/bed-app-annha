@@ -250,7 +250,7 @@ class SubcontractorPayment extends Model
      */
     public function syncToCostTable(): void
     {
-        if ($this->status === 'cancelled') {
+        if (is_null($this->project_id)) {
             Cost::where('subcontractor_payment_id', $this->id)->delete();
             return;
         }
@@ -275,6 +275,7 @@ class SubcontractorPayment extends Model
             'pending_accountant_confirmation' => 'pending_accountant_approval',
             'paid'                            => 'approved',
             'rejected'                        => 'rejected',
+            'cancelled'                       => 'cancelled',
             default                           => 'draft'
         };
 

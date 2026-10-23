@@ -43,6 +43,9 @@ class FinancialService
                 $data['category'] = $autoDetect->detectCategory($data);
             }
 
+            if (!$isNew && $cost->status === 'cancelled') {
+                throw new \Exception('Phiếu chi đã hủy không thể chỉnh sửa.');
+            }
             $cost->fill($data);
             $cost->save();
 
@@ -293,6 +296,9 @@ class FinancialService
                 $payment->payment_number = 'PT-' . date('Ymd') . '-' . strtoupper(Str::random(6));
             }
 
+            if (!$isNew && $payment->status === 'cancelled') {
+                throw new \Exception('Phiếu thanh toán đã hủy không thể chỉnh sửa.');
+            }
             $payment->fill($data);
             $payment->save();
 

@@ -755,6 +755,7 @@ class Cost extends Model
             'pending_management_approval' => 'pending_management',
             'pending_accountant_approval' => 'pending_accountant',
             'rejected' => 'rejected',
+            'cancelled' => 'cancelled',
             default => 'draft',
         };
 
@@ -795,6 +796,7 @@ class Cost extends Model
             'pending_management_approval' => 'pending_management_approval',
             'pending_accountant_approval' => 'pending_accountant_confirmation',
             'rejected' => 'rejected',
+            'cancelled' => 'cancelled',
             default => 'draft',
         };
 
@@ -834,6 +836,7 @@ class Cost extends Model
             'pending_management_approval' => 'pending',
             'pending_accountant_approval' => 'approved',
             'rejected' => 'rejected',
+            'cancelled' => 'cancelled',
             default => 'draft',
         };
 

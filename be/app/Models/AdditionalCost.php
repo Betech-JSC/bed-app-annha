@@ -260,6 +260,7 @@ class AdditionalCost extends Model
             'pending', 'pending_approval' => 'pending_management_approval',
             'approved', 'confirmed', 'customer_paid' => 'approved',
             'rejected'                    => 'rejected',
+            'cancelled'                   => 'cancelled',
             default                       => 'draft'
         };
 

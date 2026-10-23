@@ -593,10 +593,10 @@
           <div class="flex items-center justify-between gap-3 mb-4 flex-wrap">
             <div class="flex items-center gap-2.5 overflow-x-auto pb-1 no-scrollbar flex-wrap">
               <div class="flex gap-1.5">
-                <button v-for="s in ['all','draft','pending','approved','rejected']" :key="s" @click="costStatusFilter = s" 
+                <button v-for="s in ['all','draft','pending','approved','rejected','cancelled']" :key="s" @click="costStatusFilter = s" 
                         :class="[costStatusFilter === s ? 'bg-blue-600 text-white shadow-md' : 'bg-white text-gray-600 hover:bg-gray-50 border border-gray-100']"
                         class="px-3.5 py-1.5 rounded-full text-xs font-medium transition-all whitespace-nowrap">
-                  {{ s === 'all' ? 'Tất cả' : s === 'draft' ? 'Nháp' : s === 'pending' ? 'Chờ duyệt' : s === 'approved' ? 'Đã duyệt' : 'Từ chối' }}
+                  {{ s === 'all' ? 'Tất cả' : s === 'draft' ? 'Nháp' : s === 'pending' ? 'Chờ duyệt' : s === 'approved' ? 'Đã duyệt' : s === 'rejected' ? 'Từ chối' : 'Đã hủy' }}
                 </button>
               </div>
               <a-range-picker
@@ -4256,7 +4256,7 @@
         <div>
           <div class="flex justify-between items-center mb-4">
              <div class="text-xs font-bold text-gray-500 uppercase tracking-wider flex items-center gap-2 text-blue-500"><FileProtectOutlined /> Chứng từ đính kèm ({{ costDetailAttachments.filter(a => a.description !== 'after').length }})</div>
-             <a-button v-if="can('cost.update') || (costDetailRecord.status === 'pending_accountant_approval' && can('cost.approve.accountant'))" type="link" size="small" @click="openAttachModal('cost', costDetailRecord)" class="p-0">Thêm tệp</a-button>
+             <a-button v-if="costDetailRecord.status !== 'cancelled' && (can('cost.update') || (costDetailRecord.status === 'pending_accountant_approval' && can('cost.approve.accountant')))" type="link" size="small" @click="openAttachModal('cost', costDetailRecord)" class="p-0">Thêm tệp</a-button>
           </div>
           <div v-if="costDetailAttachments.filter(a => a.description !== 'after').length" class="flex flex-wrap gap-2">
              <div v-for="att in costDetailAttachments.filter(a => a.description !== 'after')" :key="att.id" 
@@ -4582,7 +4582,7 @@
         <div>
           <div class="flex justify-between items-center mb-4">
             <div class="text-xs font-bold text-gray-500 uppercase tracking-wider flex items-center gap-2 text-blue-500"><CameraOutlined /> Chứng từ nhập hàng ({{ (materialDetail.attachments || []).filter(a => a.description !== 'after').length }})</div>
-            <a-button type="link" size="small" @click="openAttachModal('material_bill', materialDetail)" class="p-0">Thêm tệp</a-button>
+            <a-button v-if="materialDetail.status !== 'cancelled'" type="link" size="small" @click="openAttachModal('material_bill', materialDetail)" class="p-0">Thêm tệp</a-button>
           </div>
           <div v-if="(materialDetail.attachments || []).filter(a => a.description !== 'after').length" class="flex flex-wrap gap-2">
             <div v-for="att in materialDetail.attachments.filter(a => a.description !== 'after')" :key="att.id" 
@@ -11301,7 +11301,8 @@ const isApproved = (record) => {
     'confirmed', 
     'customer_approved', 
     'verified',
-    'supervisor_approved'
+    'supervisor_approved',
+    'cancelled'
   ]
   return approvedStatuses.includes(record.status)
 }
@@ -13068,10 +13069,10 @@ const billCols = [
 ]
 
 const billStatusLabel = (s) => ({
-  draft: 'Nháp', pending_management: 'Chờ BĐH', pending_accountant: 'Chờ KT', approved: 'Đã duyệt', rejected: 'Từ chối'
+  draft: 'Nháp', pending_management: 'Chờ BĐH', pending_accountant: 'Chờ KT', approved: 'Đã duyệt', rejected: 'Từ chối', cancelled: 'Đã hủy'
 }[s] || s)
 const billStatusColor = (s) => ({
-  draft: 'default', pending_management: 'processing', pending_accountant: 'warning', approved: 'success', rejected: 'error'
+  draft: 'default', pending_management: 'processing', pending_accountant: 'warning', approved: 'success', rejected: 'error', cancelled: 'default'
 }[s] || 'default')
 
 const getMaterialGroups = (bill) => {

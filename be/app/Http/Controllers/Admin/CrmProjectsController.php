@@ -486,6 +486,9 @@ class CrmProjectsController extends Controller
         if ($user->hasPermission(Permissions::COST_APPROVE_ACCOUNTANT)) $allowedStatuses[] = 'pending_accountant_approval';
 
         // Draft-only guard (allow Admin override or specific approvers)
+        if ($cost->status === 'cancelled') {
+            return back()->with('error', 'Phiếu chi đã hủy không thể chỉnh sửa.');
+        }
         if (!($user && method_exists($user, 'isSuperAdmin') && $user->isSuperAdmin()) && !in_array($cost->status, $allowedStatuses)) {
             return back()->with('error', 'Chỉ có thể cập nhật phiếu chi ở trạng thái nháp hoặc khi đang chờ bạn duyệt.');
         }
@@ -531,6 +534,9 @@ class CrmProjectsController extends Controller
         $cost = Cost::where('project_id', $project->id)->findOrFail($costId);
 
         // Draft-only guard (matching APP — allow SuperAdmin override)
+        if ($cost->status === 'cancelled') {
+            return back()->with('error', 'Phiếu chi đã hủy không thể xóa.');
+        }
         if (!($user && method_exists($user, 'isSuperAdmin') && $user->isSuperAdmin()) && $cost->status !== 'draft') {
             return back()->with('error', 'Chỉ có thể xóa phiếu chi ở trạng thái nháp.');
         }
@@ -2420,6 +2426,9 @@ class CrmProjectsController extends Controller
         $payment = SubcontractorPayment::where('project_id', $project->id)->findOrFail($paymentId);
         
         $isSuperAdmin = $user && method_exists($user, 'isSuperAdmin') && $user->isSuperAdmin();
+        if ($payment->status === 'cancelled') {
+            return back()->with('error', 'Phiếu thanh toán đã hủy không thể xóa.');
+        }
         if (!$isSuperAdmin && $payment->status === 'paid') {
             return back()->with('error', 'Không thể xóa phiếu đã thanh toán.');
         }
@@ -4369,6 +4378,9 @@ class CrmProjectsController extends Controller
         if ($user->hasPermission(Permissions::MATERIAL_APPROVE_MANAGEMENT)) $allowedStatuses[] = 'pending_management_approval';
         if ($user->hasPermission(Permissions::MATERIAL_APPROVE_ACCOUNTANT)) $allowedStatuses[] = 'pending_accountant_approval';
 
+        if ($bill->status === 'cancelled') {
+            return back()->with('error', 'Phiếu vật tư đã hủy không thể chỉnh sửa.');
+        }
         if (!($user && method_exists($user, 'isSuperAdmin') && $user->isSuperAdmin()) && !in_array($bill->status, $allowedStatuses)) {
             return back()->with('error', 'Chỉ có thể cập nhật phiếu ở trạng thái nháp hoặc khi đang chờ bạn duyệt.');
         }
