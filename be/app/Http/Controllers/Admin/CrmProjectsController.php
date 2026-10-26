@@ -2131,29 +2131,54 @@ class CrmProjectsController extends Controller
         $this->crmRequire($admin, Permissions::SUBCONTRACTOR_UPDATE, $project);
 
         $sub = Subcontractor::where('project_id', $project->id)->findOrFail($id);
-        $validated = $request->validate([
+        $isSettle = $request->input('progress_status') === 'completed';
+        $validated = $request->validate(array_merge([
             'progress_status' => 'required|in:not_started,in_progress,completed,delayed',
-        ]);
+        ], $isSettle ? [
+            'total_quote' => 'required|numeric|min:' . (float) $sub->total_paid,
+            'files' => 'required|array|min:1',
+            'files.*' => 'required|file|max:102400',
+        ] : []));
 
         try {
             $status = $validated['progress_status'];
-            $sub->progress_status = $status;
+            DB::transaction(function () use ($request, $project, $sub, $admin, &$status, $validated) {
+                if ($status === 'in_progress') {
+                    $sub->progress_status = 'in_progress';
+                    $sub->progress_end_date = null;
+                    $sub->progress_start_date = $sub->progress_start_date ?: now()->toDateString();
+                    if (!$sub->approved_at) {
+                        $sub->approved_at = now();
+                        $sub->approved_by = $admin->id ?? null;
+                    }
+                } elseif ($status === 'completed') {
+                    $sub->total_quote = (float) $validated['total_quote'];
+                    $sub->progress_end_date = $sub->progress_end_date ?: now()->toDateString();
+                    $request->merge(['description' => 'settlement']);
+                    $this->attachmentService->handleCrmUpload($request, $sub, "subcontractors/{$project->id}/{$sub->id}", false);
+                    $pending = (float) $sub->payments()->whereNotIn('status', ['rejected', 'cancelled', 'paid'])->sum('amount');
+                    $remaining = round((float) $sub->total_quote - (float) $sub->total_paid - $pending, 2);
+                    if ($remaining > 0) {
+                        $payment = $this->financialService->upsertSubPayment([
+                            'project_id' => $project->id, 'subcontractor_id' => $sub->id, 'payment_stage' => 'Quyết toán',
+                            'amount' => $remaining, 'payment_date' => now()->toDateString(),
+                            'payment_method' => 'bank_transfer', 'description' => 'Phiếu thanh toán quyết toán cuối công trình',
+                        ], null, $admin);
+                        $request->merge(['description' => null]);
+                        $this->attachmentService->handleCrmUpload($request, $payment, "sub-payments/{$project->id}/{$payment->id}", false);
+                        $this->financialService->submitSubPayment($payment, $admin);
+                    }
+                    $status = ((float) $sub->total_paid >= (float) $sub->total_quote) ? 'completed' : 'in_progress';
+                    $sub->progress_status = $status;
+                } else {
+                    $sub->progress_status = $status;
+                }
+                $sub->save();
+            });
 
-            if ($status === 'in_progress') {
-                if (!$sub->progress_start_date) {
-                    $sub->progress_start_date = now()->toDateString();
-                }
-                if (!$sub->approved_at) {
-                    $sub->approved_at = now();
-                    $sub->approved_by = $admin->id ?? null;
-                }
-            } elseif ($status === 'completed') {
-                if (!$sub->progress_end_date) {
-                    $sub->progress_end_date = now()->toDateString();
-                }
+            if ($isSettle && $status !== 'completed') {
+                return back()->with('success', 'Đã chốt quyết toán và gửi phiếu thanh toán chờ Kế toán xác nhận.');
             }
-
-            $sub->save();
 
             $statusLabels = [
                 'not_started' => 'Chưa bắt đầu',
@@ -4892,7 +4917,9 @@ class CrmProjectsController extends Controller
             ? 'completed'
             : ($totalPaid > 0 ? 'partial' : 'pending');
 
-        if (in_array($sub->progress_status, ['not_started', null])) {
+        if ($sub->payment_status === 'completed' && $sub->progress_end_date) {
+            $sub->progress_status = 'completed';
+        } elseif (in_array($sub->progress_status, ['not_started', null])) {
             $sub->progress_status = 'in_progress';
         }
 

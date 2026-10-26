@@ -145,6 +145,9 @@ class Subcontractor extends Model
         
         if ($this->total_paid >= $this->total_quote && $this->total_quote > 0) {
             $this->payment_status = 'completed';
+            if ($this->progress_end_date) {
+                $this->progress_status = 'completed';
+            }
         } elseif ($this->total_paid > 0) {
             $this->payment_status = 'partial';
         } else {
@@ -169,6 +172,9 @@ class Subcontractor extends Model
 
         if ($this->total_paid >= $this->total_quote && $this->total_quote > 0) {
             $this->payment_status = 'completed';
+            if ($this->progress_end_date) {
+                $this->progress_status = 'completed';
+            }
         } elseif ($this->total_paid > 0) {
             $this->payment_status = 'partial';
         } else {

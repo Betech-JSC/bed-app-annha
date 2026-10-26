@@ -825,6 +825,7 @@ const statusLabel = (s) => ({
   pending_accountant_approval: 'Chờ KT',
   approved: 'Đã thanh toán',
   rejected: 'Từ chối',
+  cancelled: 'Đã hủy',
 })[s] || s
 
 const statusClass = (s) => ({
@@ -833,6 +834,7 @@ const statusClass = (s) => ({
   pending_accountant_approval: 'crm-tag--active',
   approved: 'crm-tag--completed',
   rejected: 'crm-tag--overdue',
+  cancelled: 'crm-tag--overdue',
 })[s] || ''
 
 // ============================================================

@@ -3868,6 +3868,7 @@
           <div class="flex items-center gap-2 mt-1">
              <a-tag class="rounded-full text-[10px]">{{ subDetail.category || 'N/A' }}</a-tag>
              <a-tag :color="subProgressColors[subDetail.progress_status]" class="rounded-full text-[10px]">{{ subProgressLabels[subDetail.progress_status] || subDetail.progress_status }}</a-tag>
+             <a-tag v-if="subDetail.progress_end_date && subDetail.progress_status !== 'completed'" color="purple" class="rounded-full text-[10px]">Đã quyết toán - Chờ KT TT</a-tag>
           </div>
         </div>
       </div>
@@ -3875,7 +3876,7 @@
       <!-- Financial Status -->
       <div class="grid grid-cols-3 gap-3">
         <div class="bg-blue-50 p-3 rounded-2xl border border-blue-100 text-center">
-          <div class="text-[10px] text-blue-400 font-bold uppercase tracking-wider mb-1">Báo giá</div>
+          <div class="text-[10px] text-blue-400 font-bold uppercase tracking-wider mb-1">{{ subDetail.progress_end_date ? 'Quyết toán' : 'Báo giá' }}</div>
           <div class="text-sm font-bold text-blue-600">{{ fmt(subDetail.total_quote) }}</div>
         </div>
         <div class="bg-green-50 p-3 rounded-2xl border border-green-100 text-center">
@@ -4103,6 +4104,34 @@
 
     </div>
   </a-drawer>
+
+  <!-- SUBCONTRACTOR SETTLEMENT MODAL -->
+  <a-modal v-model:open="showSubSettlementModal" title="Quyết toán & Hoàn thành Nhà thầu phụ" :width="500" @ok="submitSubSettlement" ok-text="Xác nhận Quyết toán" cancel-text="Hủy" :confirm-loading="actionLoading['settle-sub'] || false" centered destroy-on-close class="crm-modal">
+    <div v-if="subSettlementTarget" class="mt-3 space-y-4">
+      <div class="grid grid-cols-2 gap-3 bg-gray-50 p-3 rounded-xl border border-gray-100 text-xs">
+        <div><span class="text-gray-400 block">Báo giá hiện tại:</span><b class="text-blue-600 text-sm">{{ fmt(subSettlementTarget.total_quote) }}</b></div>
+        <div><span class="text-gray-400 block">Đã thanh toán:</span><b class="text-green-600 text-sm">{{ fmt(subSettlementTarget.total_paid || 0) }}</b></div>
+      </div>
+      <a-form layout="vertical">
+        <a-form-item label="Giá trị quyết toán cuối công trình (VNĐ)" required>
+          <a-input-number v-model:value="subSettlementQuote" :min="Number(subSettlementTarget.total_paid || 0)" size="large" class="w-full" :formatter="v => `${v}`.replace(/\B(?=(\d{3})+(?!\d))/g, ',')" :parser="v => v.replace(/,/g, '')" />
+          <div class="text-xs text-gray-500 mt-1.5 flex justify-between">
+            <span>Chênh lệch: <b :class="(subSettlementQuote - subSettlementTarget.total_quote) >= 0 ? 'text-amber-600' : 'text-emerald-600'">{{ fmt((subSettlementQuote || 0) - (subSettlementTarget.total_quote || 0)) }}</b></span>
+            <span>Còn phải trả: <b class="text-red-600">{{ fmt(Math.max(0, (subSettlementQuote || 0) - (subSettlementTarget.total_paid || 0))) }}</b></span>
+          </div>
+        </a-form-item>
+        <a-form-item label="File quyết toán đính kèm (bắt buộc)" required class="mb-0">
+          <input type="file" multiple @change="e => subSettlementFiles = Array.from(e.target.files || [])" class="block w-full text-xs text-gray-600 file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-blue-50 file:text-blue-600 hover:file:bg-blue-100 cursor-pointer border border-dashed border-gray-300 rounded-xl p-2" />
+          <div v-if="subSettlementFiles.length" class="mt-2 space-y-1">
+            <div v-for="(f, i) in subSettlementFiles" :key="i" class="text-xs text-blue-600 flex items-center justify-between bg-blue-50/60 px-2.5 py-1 rounded">
+              <span class="truncate">{{ f.name }}</span>
+              <CloseOutlined class="cursor-pointer text-red-500 ml-2" @click="subSettlementFiles.splice(i, 1)" />
+            </div>
+          </div>
+        </a-form-item>
+      </a-form>
+    </div>
+  </a-modal>
 
   <!-- COST DETAIL DRAWER -->
   <a-drawer v-model:open="showCostDetail" title="Chi tiết Phiếu chi" :width="560" @close="costDetailRecord = null" destroy-on-close class="crm-drawer">
@@ -8998,7 +9027,8 @@ const copyToClipboard = (text, label = 'số tài khoản') => {
 }
 
 const getSubcontractorCostStatus = (record) => {
-  if (!record.subcontractor_id || record.subcontractor_payment_id) {
+  // Trả về null khi phiếu đã hủy/từ chối để hiển thị đúng tag màu đỏ từ costStatusColors
+  if (!record.subcontractor_id || record.subcontractor_payment_id || ['cancelled', 'rejected'].includes(record.status)) {
     return null
   }
   const sub = subcontractors.value.find(s => s.id === record.subcontractor_id)
@@ -10201,26 +10231,26 @@ const loadFinanceData = async () => {
 
 // Status maps
 const statusLabels = { planning: 'Lập kế hoạch', in_progress: 'Đang thi công', completed: 'Hoàn thành', cancelled: 'Đã hủy' }
-const statusColors = { planning: 'blue', in_progress: 'processing', completed: 'green', cancelled: 'default' }
+const statusColors = { planning: 'blue', in_progress: 'processing', completed: 'green', cancelled: 'red' }
 const costStatusLabels = { draft: 'Nháp', pending: 'Chờ duyệt', pending_management_approval: 'Chờ BĐH duyệt', pending_accountant_approval: 'Chờ KT xác nhận', approved: 'Đã thanh toán', rejected: 'Từ chối', cancelled: 'Đã hủy' }
-const costStatusColors = { draft: 'default', pending: 'orange', pending_management_approval: 'orange', pending_accountant_approval: 'blue', approved: 'green', rejected: 'red', cancelled: 'default' }
+const costStatusColors = { draft: 'default', pending: 'orange', pending_management_approval: 'orange', pending_accountant_approval: 'blue', approved: 'green', rejected: 'red', cancelled: 'red' }
 const severityColors = { low: 'green', medium: 'orange', major: 'red', critical: 'volcano', high: 'red' }
 const severityLabels = { low: 'Thấp', medium: 'Trung bình', major: 'Nghiêm trọng', critical: 'Rất nghiêm trọng', high: 'Cao' }
 const subProgressLabels = { not_started: 'Chưa bắt đầu', in_progress: 'Đang thi công', completed: 'Hoàn thành', delayed: 'Chậm tiến độ' }
 const subProgressColors = { not_started: 'default', in_progress: 'processing', completed: 'green', delayed: 'red' }
 const subPayStatusLabels = { draft: 'Nháp', pending_management_approval: 'Chờ BĐH duyệt', pending_accountant_confirmation: 'Chờ KT xác nhận', paid: 'Đã thanh toán', rejected: 'Từ chối', cancelled: 'Đã hủy' }
-const subPayStatusColors = { draft: 'default', pending_management_approval: 'orange', pending_accountant_confirmation: 'blue', paid: 'green', rejected: 'red', cancelled: 'default' }
+const subPayStatusColors = { draft: 'default', pending_management_approval: 'orange', pending_accountant_confirmation: 'blue', paid: 'green', rejected: 'red', cancelled: 'red' }
 const subPayMethodLabels = { bank_transfer: 'Chuyển khoản', cash: 'Tiền mặt', check: 'Séc', other: 'Khác' }
 const acStatusLabels = { draft: 'Nháp', pending: 'Chờ duyệt', pending_approval: 'Chờ duyệt', customer_paid: 'Đã thanh toán', approved: 'Đã duyệt', confirmed: 'Đã duyệt', rejected: 'Từ chối', cancelled: 'Đã hủy' }
-const acStatusColors = { draft: 'default', pending: 'orange', pending_approval: 'orange', customer_paid: 'green', approved: 'green', confirmed: 'green', rejected: 'red', cancelled: 'default' }
+const acStatusColors = { draft: 'default', pending: 'orange', pending_approval: 'orange', customer_paid: 'green', approved: 'green', confirmed: 'green', rejected: 'red', cancelled: 'red' }
 const contractStatusLabels = { draft: 'Nháp', pending_customer_approval: 'Chờ KH duyệt', pending_management_approval: 'Chờ BĐH duyệt', pending_accountant_approval: 'Chờ KT xác nhận', active: 'Đang hiệu lực', approved: 'Đã duyệt', confirmed: 'Đã xác nhận', signed: 'Đã ký', rejected: 'Từ chối', expired: 'Hết hạn', terminated: 'Đã thanh lý', cancelled: 'Đã hủy', completed: 'Hoàn thành' }
-const contractStatusColors = { draft: 'default', pending_customer_approval: 'orange', pending_management_approval: 'orange', pending_accountant_approval: 'blue', active: 'green', approved: 'green', confirmed: 'cyan', signed: 'geekblue', rejected: 'red', expired: 'orange', terminated: 'red', cancelled: 'default', completed: 'green' }
+const contractStatusColors = { draft: 'default', pending_customer_approval: 'orange', pending_management_approval: 'orange', pending_accountant_approval: 'blue', active: 'green', approved: 'green', confirmed: 'cyan', signed: 'geekblue', rejected: 'red', expired: 'orange', terminated: 'red', cancelled: 'red', completed: 'green' }
 const paymentStatusLabelsMap = { draft: 'Nháp', pending: 'Chờ gửi y/c', customer_paid: 'Chờ KT xác nhận', customer_pending_approval: 'Chờ KH duyệt', customer_approved: 'Đã duyệt (Chờ TT)', confirmed: 'Đã thanh toán', paid: 'Đã thanh toán', partial: 'TT 1 phần', completed: 'Hoàn tất', overdue: 'Quá hạn', rejected: 'Bị từ chối', customer_rejected: 'Bị KH từ chối' }
 const paymentTagColors = { draft: 'default', pending: 'default', customer_paid: 'orange', customer_pending_approval: 'gold', customer_approved: 'processing', confirmed: 'success', paid: 'success', partial: 'blue', completed: 'success', overdue: 'error', rejected: 'error', customer_rejected: 'error' }
 const defectStatusLabels = { open: 'Mới', in_progress: 'Đang sửa lỗi', rejected: 'Chưa đạt', fixed: 'Đã sửa', verified: 'Đã xác nhận', closed: 'Đã đóng' }
 const defectStatusColors = { open: 'red', in_progress: 'processing', rejected: 'red', fixed: 'green', verified: 'cyan', closed: 'default' }
 const crStatusLabels = { draft: 'Nháp', pending: 'Chờ duyệt', approved: 'Đã duyệt', rejected: 'Từ chối', implemented: 'Đã triển khai', cancelled: 'Đã hủy' }
-const crStatusColors = { draft: 'default', pending: 'orange', approved: 'green', rejected: 'red', implemented: 'cyan', cancelled: 'default' }
+const crStatusColors = { draft: 'default', pending: 'orange', approved: 'green', rejected: 'red', implemented: 'cyan', cancelled: 'red' }
 const crTypeLabels = { scope: 'Phạm vi', schedule: 'Tiến độ', cost: 'Chi phí', quality: 'Chất lượng', resource: 'Nguồn lực', other: 'Khác' }
 const priorityLabels = { low: 'Thấp', medium: 'Trung bình', high: 'Cao', urgent: 'Khẩn cấp' }
 const priorityColors = { low: 'default', medium: 'blue', high: 'orange', urgent: 'red' }
@@ -11844,7 +11874,7 @@ const deleteRisk = (r) => router.delete(`/projects/${props.project.id}/risks/${r
 
 // ============ TASK / PROGRESS ============
 const taskStatusLabels = { pending: 'Chờ xử lý', not_started: 'Chưa bắt đầu', in_progress: 'Đang thực hiện', delayed: 'Trễ tiến độ', completed: 'Hoàn thành', pending_acceptance: 'Đang nghiệm thu', on_hold: 'Tạm dừng', cancelled: 'Đã hủy' }
-const taskStatusColors = { pending: 'default', not_started: 'default', in_progress: 'processing', delayed: 'error', completed: 'success', pending_acceptance: 'warning', on_hold: 'warning', cancelled: 'default' }
+const taskStatusColors = { pending: 'default', not_started: 'default', in_progress: 'processing', delayed: 'error', completed: 'success', pending_acceptance: 'warning', on_hold: 'warning', cancelled: 'error' }
 
 // Build tree: root = tasks with no parent_id
 const rootTasks = computed(() => {
@@ -12042,6 +12072,35 @@ const saveSub = () => {
   }
 }
 const deleteSub = (s) => router.delete(`/projects/${props.project.id}/subcontractors/${s.id}`, loadingOptions(`delete-sub-${s.id}`, { preserveScroll: true }))
+const showSubSettlementModal = ref(false)
+const subSettlementTarget = ref(null)
+const subSettlementQuote = ref(0)
+const subSettlementFiles = ref([])
+const openSubSettlementModal = (s) => {
+  subSettlementTarget.value = s
+  subSettlementQuote.value = Number(s.total_quote || 0)
+  subSettlementFiles.value = []
+  showSubSettlementModal.value = true
+}
+const submitSubSettlement = () => {
+  const s = subSettlementTarget.value
+  if (!s) return
+  if (subSettlementQuote.value === null || subSettlementQuote.value < Number(s.total_paid || 0)) {
+    return message.error('Giá trị quyết toán không được nhỏ hơn số tiền đã thanh toán!')
+  }
+  if (!subSettlementFiles.value.length) {
+    return message.error('Vui lòng đính kèm ít nhất 1 file quyết toán!')
+  }
+  const fd = new FormData()
+  fd.append('progress_status', 'completed')
+  fd.append('total_quote', subSettlementQuote.value)
+  subSettlementFiles.value.forEach((f, i) => fd.append(`files[${i}]`, f))
+  router.post(`/projects/${props.project.id}/subcontractors/${s.id}/progress-status`, fd, loadingOptions('settle-sub', {
+    preserveScroll: true,
+    forceFormData: true,
+    onSuccess: () => { showSubSettlementModal.value = false },
+  }))
+}
 const changeSubProgressStatus = (s, targetStatus) => {
   const executeChange = () => {
     router.post(`/projects/${props.project.id}/subcontractors/${s.id}/progress-status`, {
@@ -12051,10 +12110,9 @@ const changeSubProgressStatus = (s, targetStatus) => {
       onSuccess: () => {
         if (subDetail.value && subDetail.value.id === s.id) {
           subDetail.value.progress_status = targetStatus
-          if (targetStatus === 'in_progress' && !subDetail.value.progress_start_date) {
-            subDetail.value.progress_start_date = dayjs().format('YYYY-MM-DD')
-          } else if (targetStatus === 'completed' && !subDetail.value.progress_end_date) {
-            subDetail.value.progress_end_date = dayjs().format('YYYY-MM-DD')
+          if (targetStatus === 'in_progress') {
+            subDetail.value.progress_end_date = null
+            if (!subDetail.value.progress_start_date) subDetail.value.progress_start_date = dayjs().format('YYYY-MM-DD')
           }
         }
       },
@@ -12062,13 +12120,7 @@ const changeSubProgressStatus = (s, targetStatus) => {
   }
 
   if (targetStatus === 'completed') {
-    Modal.confirm({
-      title: 'Xác nhận hoàn thành thi công?',
-      content: `Đánh dấu nhà thầu phụ "${s.name}" đã hoàn thành thi công trên dự án này?`,
-      okText: 'Xác nhận hoàn thành',
-      cancelText: 'Hủy',
-      onOk: executeChange,
-    })
+    openSubSettlementModal(s)
   } else if (targetStatus === 'in_progress' && s.progress_status === 'completed') {
     Modal.confirm({
       title: 'Mở lại thi công cho NTP?',
@@ -13072,7 +13124,7 @@ const billStatusLabel = (s) => ({
   draft: 'Nháp', pending_management: 'Chờ BĐH', pending_accountant: 'Chờ KT', approved: 'Đã duyệt', rejected: 'Từ chối', cancelled: 'Đã hủy'
 }[s] || s)
 const billStatusColor = (s) => ({
-  draft: 'default', pending_management: 'processing', pending_accountant: 'warning', approved: 'success', rejected: 'error', cancelled: 'default'
+  draft: 'default', pending_management: 'processing', pending_accountant: 'warning', approved: 'success', rejected: 'error', cancelled: 'error'
 }[s] || 'default')
 
 const getMaterialGroups = (bill) => {

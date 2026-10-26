@@ -125,8 +125,8 @@ const navigateToContract = (record) => {
   }
 }
 
-const statusColors = { draft: 'default', submitted: 'processing', pending_management_approval: 'orange', pending_accountant_approval: 'cyan', approved_management: 'blue', approved_accountant: 'green', approved: 'green', rejected: 'red', paid: 'green', confirmed: 'cyan', completed: 'green' }
-const contractStatusColors = { draft: 'default', pending_customer_approval: 'orange', pending_management_approval: 'orange', pending_accountant_approval: 'blue', active: 'green', approved: 'green', confirmed: 'cyan', signed: 'geekblue', expired: 'default', terminated: 'red', cancelled: 'default', completed: 'green' }
+const statusColors = { draft: 'default', submitted: 'processing', pending_management_approval: 'orange', pending_accountant_approval: 'cyan', approved_management: 'blue', approved_accountant: 'green', approved: 'green', rejected: 'red', cancelled: 'red', paid: 'green', confirmed: 'cyan', completed: 'green' }
+const contractStatusColors = { draft: 'default', pending_customer_approval: 'orange', pending_management_approval: 'orange', pending_accountant_approval: 'blue', active: 'green', approved: 'green', confirmed: 'cyan', signed: 'geekblue', expired: 'default', terminated: 'red', cancelled: 'red', completed: 'green' }
 const statusLabels = {
   draft: 'Nháp',
   submitted: 'Đã gửi',
