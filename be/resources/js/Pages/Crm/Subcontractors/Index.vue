@@ -23,10 +23,10 @@
     <ChartCard title="Tiến độ thi công" :subtitle="`${stats.totalSubs} nhà thầu`" :height="260">
       <Doughnut :data="progressChartData" :options="donutOpts" />
     </ChartCard>
-    <ChartCard title="Trạng thái thanh toán" subtitle="Phân bổ theo NTP" :height="260">
-      <Doughnut :data="paymentChartData" :options="donutOpts" />
+    <ChartCard title="Giá trị theo dự án" subtitle="Tổng giá trị NTP / Đã thanh toán" :height="260">
+      <Bar :data="byProjectData" :options="stackedBarOpts" />
     </ChartCard>
-    <ChartCard title="Top nhà thầu" subtitle="Giá trị hợp đồng (VNĐ)" :height="260">
+    <ChartCard title="Top nhà thầu" subtitle="Tổng giá trị NTP / Đã thanh toán" :height="260">
       <Bar :data="topByValueData" :options="stackedBarOpts" />
     </ChartCard>
   </div>
@@ -83,7 +83,7 @@
 
         <!-- Project -->
         <template v-if="column.dataIndex === 'project'">
-          <a-tag v-if="record.project" color="blue" class="rounded-lg text-xs">{{ record.project.code }}</a-tag>
+          <a-tag v-if="record.project" color="blue" class="rounded-lg text-xs whitespace-normal">{{ record.project.name || record.project.code }}</a-tag>
           <span v-else class="text-gray-400 text-xs">—</span>
         </template>
 
@@ -580,13 +580,12 @@ const progressChartData = computed(() => ({
   }]
 }))
 
-const paymentChartData = computed(() => ({
-  labels: props.charts?.byPayment?.labels || [],
-  datasets: [{
-    data: props.charts?.byPayment?.data || [],
-    backgroundColor: props.charts?.byPayment?.colors || [],
-    hoverOffset: 6,
-  }]
+const byProjectData = computed(() => ({
+  labels: props.charts?.byProject?.labels || [],
+  datasets: [
+    { label: 'Đã thanh toán', data: props.charts?.byProject?.paid || [], backgroundColor: 'rgba(16, 185, 129, 0.65)', borderRadius: 4, barThickness: 16 },
+    { label: 'Còn lại', data: (props.charts?.byProject?.quotes || []).map((q, i) => Math.max(0, q - (props.charts?.byProject?.paid?.[i] || 0))), backgroundColor: 'rgba(59, 130, 246, 0.35)', borderRadius: 4, barThickness: 16 },
+  ]
 }))
 
 const stackedBarOpts = computed(() => ({
@@ -595,7 +594,18 @@ const stackedBarOpts = computed(() => ({
   plugins: {
     ...defaultOptions.plugins,
     legend: { display: true, position: 'top', labels: { boxWidth: 12, padding: 8, font: { size: 11 } } },
-    tooltip: { callbacks: { label: (ctx) => `${ctx.dataset.label}: ${formatMoney(ctx.raw)}` } }
+    tooltip: {
+      callbacks: {
+        label: (ctx) => `${ctx.dataset.label}: ${formatMoney(ctx.raw)}`,
+        footer: (items) => {
+          const idx = items[0]?.dataIndex ?? 0
+          const ds = items[0]?.chart?.data?.datasets || []
+          const paid = Number(ds[0]?.data?.[idx] || 0)
+          const total = paid + Number(ds[1]?.data?.[idx] || 0)
+          return `Đã TT / Tổng GT: ${formatMoney(paid)} / ${formatMoney(total)}`
+        }
+      }
+    }
   },
   scales: {
     x: { stacked: true, grid: { color: 'rgba(0,0,0,0.04)' }, ticks: { callback: (v) => formatMoney(v), font: { size: 10 } } },
@@ -616,7 +626,7 @@ const topByValueData = computed(() => ({
 // ============================================================
 const columns = [
   { title: 'Nhà thầu phụ', dataIndex: 'name', key: 'name', width: 220 },
-  { title: 'Dự án', dataIndex: 'project', key: 'project', width: 100 },
+  { title: 'Dự án', dataIndex: 'project', key: 'project', width: 180 },
   { title: 'Giá trị HĐ', dataIndex: 'total_quote', key: 'total_quote', width: 140, align: 'right' },
   { title: 'Thanh toán', dataIndex: 'payment', key: 'payment', width: 200 },
   { title: 'TT thanh toán', dataIndex: 'payment_status', key: 'payment_status', width: 120 },

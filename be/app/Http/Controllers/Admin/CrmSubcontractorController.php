@@ -49,8 +49,8 @@ class CrmSubcontractorController extends Controller
 
         $subcontractors = $query->paginate(20)->withQueryString();
 
-        // Stats
-        $totalSubs = Subcontractor::count();
+        // Stats (unique subcontractor count across projects)
+        $totalSubs = (int) Subcontractor::selectRaw('COUNT(DISTINCT LOWER(TRIM(name))) as cnt')->value('cnt');
         $totalQuote = Subcontractor::sum('total_quote') ?: 0;
         $totalPaid = Subcontractor::sum('total_paid') ?: 0;
         $inProgress = Subcontractor::where('progress_status', 'in_progress')->count();
@@ -91,10 +91,20 @@ class CrmSubcontractorController extends Controller
             'completed' => '#10B981',
         ];
 
-        // Chart: Top 6 by Quote Value
-        $topByValue = Subcontractor::orderByDesc('total_quote')
-            ->limit(6)
-            ->get(['id', 'name', 'total_quote', 'total_paid']);
+        // Chart: By Project (Total subcontractor value vs total paid per project)
+        $byProject = Subcontractor::with('project:id,name,code')
+            ->selectRaw('project_id, SUM(total_quote) as total_quote, SUM(total_paid) as total_paid')
+            ->groupBy('project_id')
+            ->orderByDesc('total_quote')
+            ->limit(8)
+            ->get();
+
+        // Chart: Top Subcontractors by Total Quote Value (grouped by subcontractor)
+        $topByValue = Subcontractor::selectRaw('MAX(name) as name, SUM(total_quote) as total_quote, SUM(total_paid) as total_paid')
+            ->groupByRaw('LOWER(TRIM(name))')
+            ->orderByDesc('total_quote')
+            ->limit(8)
+            ->get();
 
         // Projects for filter
         $projects = Project::orderByDesc('created_at')->get(['id', 'name', 'code']);
@@ -125,10 +135,15 @@ class CrmSubcontractorController extends Controller
                     'data' => $byPayment->pluck('cnt')->toArray(),
                     'colors' => $byPayment->map(fn($s) => $paymentColors[$s->payment_status] ?? '#9CA3AF')->toArray(),
                 ],
+                'byProject' => [
+                    'labels' => $byProject->map(fn($s) => $s->project ? ($s->project->name ?: $s->project->code) : 'Khác')->toArray(),
+                    'quotes' => $byProject->pluck('total_quote')->map(fn($v) => (float) $v)->toArray(),
+                    'paid' => $byProject->pluck('total_paid')->map(fn($v) => (float) $v)->toArray(),
+                ],
                 'topByValue' => [
                     'labels' => $topByValue->pluck('name')->toArray(),
-                    'quotes' => $topByValue->pluck('total_quote')->toArray(),
-                    'paid' => $topByValue->pluck('total_paid')->toArray(),
+                    'quotes' => $topByValue->pluck('total_quote')->map(fn($v) => (float) $v)->toArray(),
+                    'paid' => $topByValue->pluck('total_paid')->map(fn($v) => (float) $v)->toArray(),
                 ],
             ],
             'projects' => $projects,
