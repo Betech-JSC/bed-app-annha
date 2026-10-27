@@ -12098,7 +12098,12 @@ const submitSubSettlement = () => {
   router.post(`/projects/${props.project.id}/subcontractors/${s.id}/progress-status`, fd, loadingOptions('settle-sub', {
     preserveScroll: true,
     forceFormData: true,
-    onSuccess: () => { showSubSettlementModal.value = false },
+    only: ['teamData', 'financeData'],
+    onSuccess: () => {
+      showSubSettlementModal.value = false
+      const updated = (subcontractors.value || []).find(x => x.id === s.id)
+      if (updated && subDetail.value?.id === s.id) subDetail.value = updated
+    },
   }))
 }
 const changeSubProgressStatus = (s, targetStatus) => {

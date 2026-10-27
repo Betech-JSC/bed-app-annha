@@ -2154,6 +2154,9 @@ class CrmProjectsController extends Controller
                 } elseif ($status === 'completed') {
                     $sub->total_quote = (float) $validated['total_quote'];
                     $sub->progress_end_date = $sub->progress_end_date ?: now()->toDateString();
+                    $status = ((float) $sub->total_paid >= (float) $sub->total_quote) ? 'completed' : 'in_progress';
+                    $sub->progress_status = $status;
+                    $sub->save();
                     $request->merge(['description' => 'settlement']);
                     $this->attachmentService->handleCrmUpload($request, $sub, "subcontractors/{$project->id}/{$sub->id}", false);
                     $pending = (float) $sub->payments()->whereNotIn('status', ['rejected', 'cancelled', 'paid'])->sum('amount');
@@ -2168,8 +2171,7 @@ class CrmProjectsController extends Controller
                         $this->attachmentService->handleCrmUpload($request, $payment, "sub-payments/{$project->id}/{$payment->id}", false);
                         $this->financialService->submitSubPayment($payment, $admin);
                     }
-                    $status = ((float) $sub->total_paid >= (float) $sub->total_quote) ? 'completed' : 'in_progress';
-                    $sub->progress_status = $status;
+                    return;
                 } else {
                     $sub->progress_status = $status;
                 }
