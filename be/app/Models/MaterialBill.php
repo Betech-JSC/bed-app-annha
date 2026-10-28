@@ -174,9 +174,9 @@ class MaterialBill extends Model
     {
         if ($this->status !== 'approved') return;
 
-        // 1. Cập nhật công nợ nhà cung cấp
+        // 1. Cập nhật công nợ nhà cung cấp (tính toán lại chính xác, tránh cộng dồn trùng với hook saved)
         if ($this->supplier) {
-            $this->supplier->recordDebt($this->total_amount);
+            $this->supplier->recalculateFinancials();
         }
 
         // 2. Tạo MaterialTransactions (Nhập kho dự án hoặc kho công ty)

@@ -1690,7 +1690,10 @@ const handleApproveByType = (record) => {
     onOk() {
       router.post(urlFn(record), {}, {
         preserveScroll: true,
-        onSuccess: () => message.success(`Đã duyệt "${record.title}"`),
+        onSuccess: (page) => {
+          if (page?.props?.flash?.error) return
+          message.success(`Đã duyệt "${record.title}"`)
+        },
         onError: (errors) => message.error(Object.values(errors).flat()[0] || 'Không thể duyệt yêu cầu này'),
       })
     },
@@ -1834,7 +1837,8 @@ const confirmApproveAccountant = () => {
   router.post(urlFn(confirmApprovalTarget.value), fd, {
     forceFormData: true,
     preserveScroll: true,
-    onSuccess: () => {
+    onSuccess: (page) => {
+      if (page?.props?.flash?.error) return
       showConfirmApprovalModal.value = false
       confirmApprovalFiles.value = []
       confirmApprovalNotes.value = ''

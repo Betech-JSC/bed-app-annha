@@ -654,22 +654,21 @@ class CrmProjectsController extends Controller
         $cost = Cost::where('project_id', $project->id)->findOrFail($costId);
 
         try {
-            // Mandatorily attach uploaded files to the Cost
+            DB::transaction(function () use ($request, $project, $cost, $admin) {
+                $request->merge(['description' => 'after']);
+                $this->attachFilesToEntity($request, $cost, "costs/{$project->id}/{$cost->id}", true);
 
-            $request->merge(['description' => 'after']);
-            $this->attachFilesToEntity($request, $cost, "costs/{$project->id}/{$cost->id}", true);
+                if ($request->filled('budget_item_id')) {
+                    $cost->update(['budget_item_id' => $request->budget_item_id]);
+                }
 
-            // Update budget item if provided
-            if ($request->filled('budget_item_id')) {
-                $cost->update(['budget_item_id' => $request->budget_item_id]);
-            }
+                if ($request->filled('notes')) {
+                    $cost->description = ($cost->description ? $cost->description . "\n" : '') . "Kế toán: " . $request->notes;
+                    $cost->save();
+                }
 
-            if ($request->filled('notes')) {
-                $cost->description = ($cost->description ? $cost->description . "\n" : '') . "Kế toán: " . $request->notes;
-                $cost->save();
-            }
-
-            $this->financialService->approveCostByAccountant($cost, [], $admin);
+                $this->financialService->approveCostByAccountant($cost, [], $admin);
+            });
             return back()->with('success', 'Đã xác nhận phiếu chi (Kế toán).');
         } catch (\Exception $e) {
             return back()->with('error', 'Lỗi: ' . $e->getMessage());

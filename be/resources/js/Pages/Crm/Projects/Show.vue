@@ -13443,7 +13443,8 @@ const confirmApprovePayment = () => {
 
   const options = {
     forceFormData: true,
-    onSuccess: () => {
+    onSuccess: (page) => {
+      if (page?.props?.flash?.error) return
       showConfirmPaymentModal.value = false
       confirmPaymentFiles.value = []
       if (confirmPaymentType.value === 'material') {
