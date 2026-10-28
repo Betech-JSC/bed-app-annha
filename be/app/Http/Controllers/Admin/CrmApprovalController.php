@@ -95,19 +95,31 @@ class CrmApprovalController extends Controller
         }
 
         // 3. Populate role groups dynamically
+        $canViewManagement = $userPermissions['can_management'] || $userPermissions['can_accountant'];
+        $mapMgmt = function ($collection, $mgmtPerm, $accPerm, $formatFn, $type) use ($user, $userPermissions) {
+            return ($collection ?? collect([]))->map(function ($i) use ($user, $userPermissions, $mgmtPerm, $accPerm, $formatFn, $type) {
+                $mPerm = is_callable($mgmtPerm) ? $mgmtPerm($i) : $mgmtPerm;
+                $aPerm = is_callable($accPerm) ? $accPerm($i) : $accPerm;
+                $canApprove = $mPerm ? $this->crmCan($user, $mPerm, $i->project ?? null) : false;
+                $canView = $canApprove || ($userPermissions['can_accountant'] && ($aPerm ? $this->crmCan($user, $aPerm, $i->project ?? null) : true));
+                if (!$canView) return null;
+                return array_merge($this->$formatFn($i), ['_approveType' => $type, 'can_approve' => $canApprove]);
+            })->filter()->values();
+        };
+
         $roleGroups = [
-            'management' => $userPermissions['can_management'] ? collect([])
-                ->concat($data['costs_management']->filter(fn($i) => $this->crmCan($user, $i->project_id ? Permissions::COST_APPROVE_MANAGEMENT : Permissions::COMPANY_COST_APPROVE_MANAGEMENT, $i->project))->map(fn($i) => array_merge($this->formatItem($i), ['_approveType' => 'management'])))
-                ->concat($data['additional_costs']->filter(fn($i) => $this->crmCan($user, Permissions::ADDITIONAL_COST_APPROVE, $i->project))->map(fn($i) => array_merge($this->formatAdditionalCostItem($i), ['_approveType' => 'additional_cost'])))
-                ->concat($data['sub_payments_management']->filter(fn($i) => $this->crmCan($user, Permissions::SUBCONTRACTOR_PAYMENT_APPROVE, $i->project))->map(fn($i) => array_merge($this->formatSubPaymentItem($i), ['_approveType' => 'sub_payment'])))
-                ->concat($data['material_bills_management']->filter(fn($i) => $this->crmCan($user, Permissions::MATERIAL_APPROVE_MANAGEMENT, $i->project))->map(fn($i) => array_merge($this->formatMaterialBillItem($i), ['_approveType' => 'material_bill'])))
-                ->concat($data['budgets']->filter(fn($i) => $this->crmCan($user, Permissions::BUDGET_APPROVE, $i->project))->map(fn($i) => array_merge($this->formatBudget($i), ['_approveType' => 'budget'])))
-                ->concat($data['equipment_rentals_management']->filter(fn($i) => $this->crmCan($user, Permissions::COST_APPROVE_MANAGEMENT, $i->project))->map(fn($i) => array_merge($this->formatEquipmentRentalItem($i), ['_approveType' => 'equipment_rental_management'])))
-                ->concat($data['asset_usages_management']->filter(fn($i) => $this->crmCan($user, Permissions::COST_APPROVE_MANAGEMENT, $i->project))->map(fn($i) => array_merge($this->formatAssetUsageItem($i), ['_approveType' => 'asset_usage_management'])))
-                ->concat(($data['equipment_purchases_management'] ?? collect([]))->filter(fn($i) => $this->crmCan($user, Permissions::COST_APPROVE_MANAGEMENT, $i->project))->map(fn($i) => array_merge($this->formatEquipmentPurchaseItem($i), ['_approveType' => 'equipment_purchase_management'])))
-                ->concat(($data['equipment_inventory_management'] ?? collect([]))->filter(fn($i) => $this->crmCan($user, Permissions::COST_APPROVE_MANAGEMENT, $i->project))->map(fn($i) => array_merge($this->formatEquipmentInventoryItem($i), ['_approveType' => 'equipment_inventory_management'])))
-                ->concat(($data['payrolls_management'] ?? collect([]))->filter(fn($i) => $this->crmCan($user, Permissions::COST_APPROVE_MANAGEMENT) || $this->crmCan($user, Permissions::HR_SALARY_MANAGE))->map(fn($i) => array_merge($this->formatPayrollItem($i), ['_approveType' => 'payroll'])))
-                ->concat(($data['warehouse_exports'] ?? collect([]))->filter(fn($i) => $userPermissions['can_management'])->map(fn($i) => array_merge($this->formatWarehouseExportItem($i), ['_approveType' => 'warehouse_export'])))
+            'management' => $canViewManagement ? collect([])
+                ->concat($mapMgmt($data['costs_management'], fn($i) => $i->project_id ? Permissions::COST_APPROVE_MANAGEMENT : Permissions::COMPANY_COST_APPROVE_MANAGEMENT, fn($i) => $i->project_id ? Permissions::COST_APPROVE_ACCOUNTANT : Permissions::COMPANY_COST_APPROVE_ACCOUNTANT, 'formatItem', 'management'))
+                ->concat($mapMgmt($data['additional_costs'], Permissions::ADDITIONAL_COST_APPROVE, Permissions::COST_APPROVE_ACCOUNTANT, 'formatAdditionalCostItem', 'additional_cost'))
+                ->concat($mapMgmt($data['sub_payments_management'], Permissions::SUBCONTRACTOR_PAYMENT_APPROVE, Permissions::SUBCONTRACTOR_PAYMENT_MARK_PAID, 'formatSubPaymentItem', 'sub_payment'))
+                ->concat($mapMgmt($data['material_bills_management'], Permissions::MATERIAL_APPROVE_MANAGEMENT, Permissions::MATERIAL_APPROVE_ACCOUNTANT, 'formatMaterialBillItem', 'material_bill'))
+                ->concat($mapMgmt($data['budgets'], Permissions::BUDGET_APPROVE, null, 'formatBudget', 'budget'))
+                ->concat($mapMgmt($data['equipment_rentals_management'], Permissions::COST_APPROVE_MANAGEMENT, Permissions::COST_APPROVE_ACCOUNTANT, 'formatEquipmentRentalItem', 'equipment_rental_management'))
+                ->concat($mapMgmt($data['asset_usages_management'], Permissions::COST_APPROVE_MANAGEMENT, Permissions::COST_APPROVE_ACCOUNTANT, 'formatAssetUsageItem', 'asset_usage_management'))
+                ->concat($mapMgmt($data['equipment_purchases_management'] ?? collect([]), Permissions::COST_APPROVE_MANAGEMENT, Permissions::COST_APPROVE_ACCOUNTANT, 'formatEquipmentPurchaseItem', 'equipment_purchase_management'))
+                ->concat($mapMgmt($data['equipment_inventory_management'] ?? collect([]), Permissions::COST_APPROVE_MANAGEMENT, Permissions::COST_APPROVE_ACCOUNTANT, 'formatEquipmentInventoryItem', 'equipment_inventory_management'))
+                ->concat($mapMgmt($data['payrolls_management'] ?? collect([]), fn($i) => ($this->crmCan($user, Permissions::COST_APPROVE_MANAGEMENT) || $this->crmCan($user, Permissions::HR_SALARY_MANAGE)) ? Permissions::COST_APPROVE_MANAGEMENT : null, Permissions::COST_APPROVE_ACCOUNTANT, 'formatPayrollItem', 'payroll'))
+                ->concat(($data['warehouse_exports'] ?? collect([]))->filter(fn($i) => $userPermissions['can_management'])->map(fn($i) => array_merge($this->formatWarehouseExportItem($i), ['_approveType' => 'warehouse_export', 'can_approve' => true])))
                 ->unique(fn($item) => ($item['type'] ?? '') . '_' . $item['id'])->values() : collect([]),
  
             'accountant' => $userPermissions['can_accountant'] ? collect([])

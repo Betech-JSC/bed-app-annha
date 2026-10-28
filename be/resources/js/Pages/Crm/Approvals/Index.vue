@@ -185,7 +185,7 @@
               ))
             );
             if (!isInteractive) {
-              if (getDetailUrl(record)) {
+              if (record.can_approve !== false && getDetailUrl(record)) {
                 navigateToDetail(record);
               } else {
                 openDetailDrawer(record);
@@ -201,6 +201,9 @@
           <div class="flex flex-col gap-1">
             <a-tag :color="historyStatusColor(record.status)" class="rounded-md text-[10px] uppercase font-bold w-fit">
               {{ statusViMap[record.status] || record.status }}
+            </a-tag>
+            <a-tag v-if="record.can_approve === false" color="warning" class="rounded-md text-[9px] uppercase font-bold w-fit m-0 border-0">
+              Chỉ xem (Chờ BĐH)
             </a-tag>
             <div v-if="record.next_action" class="flex items-center gap-1.5 mt-0.5">
               <span class="w-1 h-1 rounded-full bg-blue-400"></span>
@@ -228,7 +231,7 @@
         </template>
         <!-- Nội dung -->
         <template v-if="column.key === 'title'">
-          <div class="ac-item-title" @click="navigateToDetail(record)">
+          <div class="ac-item-title" @click="record.can_approve === false ? openDetailDrawer(record) : navigateToDetail(record)">
             <div class="ac-item-title__main">
               {{ record.title }}
               <!-- Defect Warning Badge -->
@@ -748,6 +751,13 @@
              </a-button>
            </template>
 
+           <template v-else-if="detailItem && detailItem.can_approve === false">
+             <div class="flex-1 bg-amber-50 text-amber-800 text-xs px-3 py-2.5 rounded-xl border border-amber-200 flex items-center gap-1.5 font-medium">
+               <InfoCircleOutlined class="text-amber-500 shrink-0 text-sm" />
+               <span>Chỉ xem &mdash; Đang chờ Ban điều hành duyệt</span>
+             </div>
+           </template>
+
            <a-button v-if="getDetailUrl(detailItem)" 
                      type="default"
                      class="rounded-xl h-11 px-4 font-bold border-gray-200 text-blue-600 hover:text-blue-700 shrink-0 flex items-center gap-1.5" 
@@ -1083,18 +1093,16 @@ const allPendingItems = computed(() => {
     props.roleGroups.supervisor || [],
     props.roleGroups.hr || [],
   ]
-  const all = []
-  const seen = new Set()
+  const map = new Map()
   for (const list of groups) {
     for (const item of list) {
       const key = (item.type || '') + '_' + item.id
-      if (!seen.has(key)) {
-        seen.add(key)
-        all.push(item)
+      if (!map.has(key) || (map.get(key).can_approve === false && item.can_approve !== false)) {
+        map.set(key, item)
       }
     }
   }
-  return all
+  return Array.from(map.values())
 })
 
 // ─── Role-based items mapping (Simplified from Backend) ───
@@ -1409,6 +1417,9 @@ const roleTabs = computed(() => {
     { key: 'customer', label: 'Khách Hàng', icon: TeamOutlined, count: roleItemsMap.value.customer.length },
     { key: 'hr', label: 'Nhân Sự', icon: UserOutlined, count: roleItemsMap.value.hr.length },
   ].filter(tab => {
+    if (tab.key === 'management') {
+      return props.userPermissions.can_management || props.userPermissions.can_accountant
+    }
     const permissionKey = rolePermissionMap[tab.key]
     return props.userPermissions[permissionKey]
   })
@@ -1755,6 +1766,7 @@ const handleReject = () => {
 
 const canApproveDirectly = (item) => {
   if (!item) return false
+  if (item.can_approve === false) return false
   const isPending = ['pending', 'pending_management_approval', 'pending_accountant_approval', 'pending_management', 'pending_accountant', 'pending_accountant_confirmation', 'customer_paid', 'submitted', 'under_review'].includes(item.status)
   return isPending
 }
