@@ -48,11 +48,12 @@
           v-model:value="localFilters.search" placeholder="Tìm chi phí..." style="width: 220px;"
           size="large" allow-clear @search="applyFilters" @pressEnter="applyFilters"
         />
-        <a-select v-model:value="localFilters.status" style="width: 140px;" size="large" @change="applyFilters" placeholder="Trạng thái">
+        <a-select v-model:value="localFilters.status" style="width: 180px;" size="large" @change="applyFilters" placeholder="Trạng thái">
           <a-select-option value="">Tất cả</a-select-option>
           <a-select-option value="draft">Nháp</a-select-option>
           <a-select-option value="pending_management_approval">Chờ BĐH</a-select-option>
           <a-select-option value="pending_accountant_approval">Chờ KT</a-select-option>
+          <a-select-option value="pending_management_revert">Chờ BĐH hiệu chỉnh</a-select-option>
           <a-select-option value="approved">Đã thanh toán</a-select-option>
           <a-select-option value="rejected">Từ chối</a-select-option>
         </a-select>
@@ -143,10 +144,10 @@
 
             <!-- Quick Approve Management -->
             <a-button 
-              v-if="record.status === 'pending_management_approval' && can('company_cost.approve.management')"
+              v-if="['pending_management_approval', 'pending_management_revert'].includes(record.status) && can('company_cost.approve.management')"
               type="link" size="small" @click="approveCost(record.id)" class="px-1 text-green-600"
             >
-              Duyệt
+              {{ record.status === 'pending_management_revert' ? 'Duyệt hiệu chỉnh' : 'Duyệt' }}
             </a-button>
 
             <!-- Quick Approve Accountant -->
@@ -159,12 +160,20 @@
 
             <!-- Hoàn duyệt (Revert) -->
             <a-popconfirm 
-              v-if="['pending_management_approval', 'pending_accountant_approval', 'rejected'].includes(record.status) && can('company_cost.revert')"
+              v-if="['pending_management_approval', 'pending_accountant_approval', 'rejected'].includes(record.status) && (record.created_by === user?.id || can('company_cost.revert'))"
               title="Hoàn duyệt về trạng thái Nháp?" ok-text="Đồng ý" cancel-text="Hủy"
               @confirm="revertCost(record.id)"
             >
               <a-button type="link" size="small" class="px-1 text-gray-500">Hoàn duyệt</a-button>
             </a-popconfirm>
+
+            <!-- Xin hiệu chỉnh (Request Revert for Approved) -->
+            <a-button
+              v-if="record.status === 'approved' && (record.created_by === user?.id || can('company_cost.approve.accountant') || can('company_cost.revert'))"
+              type="link" size="small" class="px-1 text-orange-600" @click="requestRevertCost(record)"
+            >
+              Xin hiệu chỉnh
+            </a-button>
           </div>
         </template>
       </template>
@@ -365,9 +374,12 @@
           <a-popconfirm v-if="['draft', 'rejected', 'approved'].includes(selectedCost.status) && can('company_cost.delete')" title="Xóa chi phí này vĩnh viễn?" ok-text="Xóa" cancel-text="Hủy" @confirm="deleteCost(selectedCost.id); drawerVisible = false">
             <a-button danger size="small"><DeleteOutlined /> Xóa</a-button>
           </a-popconfirm>
-          <a-popconfirm v-if="['pending_management_approval', 'pending_accountant_approval', 'rejected'].includes(selectedCost.status) && can('company_cost.revert')" title="Hoàn duyệt về trạng thái Nháp?" @confirm="revertCost(selectedCost.id)">
+          <a-popconfirm v-if="['pending_management_approval', 'pending_accountant_approval', 'rejected'].includes(selectedCost.status) && (selectedCost.created_by === user?.id || can('company_cost.revert'))" title="Hoàn duyệt về trạng thái Nháp?" @confirm="revertCost(selectedCost.id)">
             <a-button danger ghost size="small"><UndoOutlined /> Hoàn duyệt</a-button>
           </a-popconfirm>
+          <a-button v-if="selectedCost.status === 'approved' && (selectedCost.created_by === user?.id || can('company_cost.approve.accountant') || can('company_cost.revert'))" danger ghost size="small" @click="requestRevertCost(selectedCost)">
+            <UndoOutlined /> Xin hiệu chỉnh
+          </a-button>
         </div>
 
         <!-- Right side: Primary actions -->
@@ -381,8 +393,8 @@
           </a-popconfirm>
 
           <!-- Approve: Management -->
-          <template v-if="selectedCost.status === 'pending_management_approval' && can('company_cost.approve.management')">
-            <a-button type="primary" size="small" @click="approveCost(selectedCost.id)"><CheckCircleOutlined /> Duyệt</a-button>
+          <template v-if="['pending_management_approval', 'pending_management_revert'].includes(selectedCost.status) && can('company_cost.approve.management')">
+            <a-button type="primary" size="small" @click="approveCost(selectedCost.id)"><CheckCircleOutlined /> {{ selectedCost.status === 'pending_management_revert' ? 'BĐH Duyệt hiệu chỉnh' : 'Duyệt' }}</a-button>
             <a-button danger size="small" @click="rejectCost(selectedCost.id)"><CloseCircleOutlined /> Từ chối</a-button>
           </template>
  
@@ -823,6 +835,7 @@ const statusLabel = (s) => ({
   draft: 'Nháp',
   pending_management_approval: 'Chờ BĐH',
   pending_accountant_approval: 'Chờ KT',
+  pending_management_revert: 'Chờ BĐH hiệu chỉnh',
   approved: 'Đã thanh toán',
   rejected: 'Từ chối',
   cancelled: 'Đã hủy',
@@ -832,6 +845,7 @@ const statusClass = (s) => ({
   draft: 'crm-tag--cancelled',
   pending_management_approval: 'crm-tag--pending',
   pending_accountant_approval: 'crm-tag--active',
+  pending_management_revert: 'crm-tag--pending',
   approved: 'crm-tag--completed',
   rejected: 'crm-tag--overdue',
   cancelled: 'crm-tag--overdue',
@@ -1206,6 +1220,15 @@ const revertCost = (id) => {
   router.post(`/finance/company-costs/${id}/revert`, {}, { 
     preserveScroll: true,
     onSuccess: () => refreshSelectedCost(id)
+  })
+}
+
+const requestRevertCost = (record) => {
+  const reason = prompt('Nhập lý do xin hiệu chỉnh phiếu chi phí (để gửi Ban điều hành duyệt về Nháp):', '')
+  if (reason === null) return
+  router.post(`/finance/company-costs/${record.id}/revert`, { reason }, {
+    preserveScroll: true,
+    onSuccess: () => refreshSelectedCost(record.id)
   })
 }
 </script>

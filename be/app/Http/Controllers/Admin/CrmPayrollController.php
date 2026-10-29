@@ -175,19 +175,22 @@ class CrmPayrollController extends Controller
     /**
      * Revert a payroll sheet to draft
      */
-    public function revert($id)
+    public function revert(Request $request, $id)
     {
         $admin = Auth::guard('admin')->user();
         // Allow BHD, Accountant, or super_admin to revert
-        if (!$admin->isSuperAdmin() && !$admin->hasPermission(Permissions::HR_SALARY_MANAGE) && !$admin->hasPermission(Permissions::COST_APPROVE_ACCOUNTANT)) {
+        if (!$admin->isSuperAdmin() && !$admin->hasPermission(Permissions::HR_SALARY_MANAGE) && !$admin->hasPermission(Permissions::COST_APPROVE_ACCOUNTANT) && !$admin->hasPermission(Permissions::COST_APPROVE_MANAGEMENT)) {
             abort(403, 'Unauthorized');
         }
 
         $payroll = Payroll::findOrFail($id);
 
         try {
-            $this->payrollService->revertToDraft($payroll, $admin);
-            return back()->with('success', 'Hoàn duyệt phiếu lương thành công.');
+            $wasApproved = $payroll->status === 'approved';
+            $this->payrollService->revertToDraft($payroll, $admin, $request->input('reason'));
+            return back()->with('success', $wasApproved
+                ? 'Đã gửi yêu cầu xin hiệu chỉnh phiếu lương đến Ban điều hành.'
+                : 'Hoàn duyệt phiếu lương về trạng thái nháp thành công.');
         } catch (\Exception $e) {
             return back()->with('error', 'Lỗi: ' . $e->getMessage());
         }

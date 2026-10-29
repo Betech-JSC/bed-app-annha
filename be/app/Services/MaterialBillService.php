@@ -147,6 +147,10 @@ class MaterialBillService
      */
     public function approve(MaterialBill $bill, $user, array $extraData = []): void
     {
+        if ($bill->status === 'pending_management_revert') {
+            $this->revertToDraft($bill, $user);
+            return;
+        }
         if ($bill->status === 'pending_management') {
             $bill->approveByManagement($user);
             $this->ensureLinkedCost($bill, $user);
@@ -170,6 +174,14 @@ class MaterialBillService
      */
     public function reject(MaterialBill $bill, $user, string $reason): void
     {
+        if ($bill->status === 'pending_management_revert') {
+            $bill->status = 'approved';
+            $bill->notes = trim(($bill->notes ?? '') . "\n[Từ chối hiệu chỉnh]: " . $reason);
+            $bill->save();
+            $this->ensureLinkedCost($bill, $user);
+            ActivityLogService::log('rejected', $bill, ['status' => 'pending_management_revert'], ['status' => 'approved', 'reason' => $reason]);
+            return;
+        }
         if (!in_array($bill->status, ['pending_management', 'pending_accountant'])) {
             throw new \Exception('Phiếu vật tư không ở trạng thái chờ duyệt.');
         }
@@ -182,10 +194,10 @@ class MaterialBillService
     /**
      * Revert to Draft.
      */
-    public function revertToDraft(MaterialBill $bill, $user): void
+    public function revertToDraft(MaterialBill $bill, $user, ?string $reason = null): void
     {
         $status = $bill->status;
-        $revertibleStatuses = ['pending_management', 'pending_accountant', 'approved', 'rejected'];
+        $revertibleStatuses = ['pending_management', 'pending_accountant', 'pending_management_revert', 'approved', 'rejected'];
         if (!in_array($status, $revertibleStatuses)) {
             throw new \Exception('Trạng thái hiện tại không thể hoàn duyệt.');
         }
@@ -195,7 +207,7 @@ class MaterialBillService
             throw new \Exception('Phiếu vật tư đã hủy không thể xóa.');
         }
 
-        DB::transaction(function () use ($bill, $status, $user, $isSuperAdmin) {
+        DB::transaction(function () use ($bill, $status, $user, $isSuperAdmin, $reason) {
             if ($status === 'pending_management') {
                 if (!$isSuperAdmin && (!$user || $bill->created_by !== $user->id)) {
                     throw new \Exception('Chỉ người tạo hoặc quản trị viên mới có thể hoàn duyệt phiếu vật tư ở trạng thái này.');
@@ -215,10 +227,19 @@ class MaterialBillService
                 $bill->accountant_approved_by = null;
                 $bill->accountant_approved_at = null;
             } elseif ($status === 'approved') {
-                if (!$isSuperAdmin && (!$user || !$user->can(\App\Constants\Permissions::MATERIAL_APPROVE_ACCOUNTANT))) {
-                    throw new \Exception('Chỉ Kế toán hoặc quản trị viên mới có thể hoàn duyệt phiếu vật tư ở trạng thái này.');
+                $bill->status = 'pending_management_revert';
+                if ($reason) {
+                    $bill->notes = trim(($bill->notes ?? '') . "\n[Xin hiệu chỉnh]: " . $reason);
                 }
-                $bill->status = 'pending_accountant';
+                ActivityLogService::log('request_revert', $bill, ['status' => 'approved'], ['status' => 'pending_management_revert', 'reason' => $reason]);
+            } elseif ($status === 'pending_management_revert') {
+                $canApproveMgmt = $user && ($user->can(\App\Constants\Permissions::MATERIAL_APPROVE_MANAGEMENT) || $user->can(\App\Constants\Permissions::COST_APPROVE_MANAGEMENT));
+                if (!$isSuperAdmin && !$canApproveMgmt) {
+                    throw new \Exception('Chỉ Ban điều hành hoặc quản trị viên mới có thể duyệt hiệu chỉnh phiếu vật tư về nháp.');
+                }
+                $bill->status = 'draft';
+                $bill->management_approved_by = null;
+                $bill->management_approved_at = null;
                 $bill->accountant_approved_by = null;
                 $bill->accountant_approved_at = null;
 
@@ -226,6 +247,7 @@ class MaterialBillService
                 if ($bill->supplier) {
                     $bill->supplier->reverseDebt($bill->total_amount);
                 }
+                ActivityLogService::log('reverted_to_draft', $bill, ['status' => 'pending_management_revert'], ['status' => 'draft']);
             } elseif ($status === 'rejected') {
                 if (!$isSuperAdmin && (!$user || (!$user->can(\App\Constants\Permissions::MATERIAL_REVERT) && $bill->created_by !== $user->id))) {
                     throw new \Exception('Bạn không có quyền hoàn duyệt phiếu vật tư ở trạng thái này.');
@@ -348,6 +370,7 @@ class MaterialBillService
             'approved'           => 'approved',
             'pending_management' => 'pending_management_approval',
             'pending_accountant' => 'pending_accountant_approval',
+            'pending_management_revert' => 'pending_management_revert',
             'rejected'           => 'rejected',
             'cancelled'          => 'cancelled',
             default              => 'draft',

@@ -117,6 +117,10 @@ class PayrollService
      */
     public function approve(Payroll $payroll, $user, array $extraData = []): void
     {
+        if ($payroll->status === 'pending_management_revert') {
+            $this->revertToDraft($payroll, $user);
+            return;
+        }
         if ($payroll->status === 'pending_management') {
             $payroll->approveByManagement($user);
             $payroll->notifyEvent('approved_management', $user);
@@ -136,6 +140,15 @@ class PayrollService
      */
     public function reject(Payroll $payroll, $user, string $reason): void
     {
+        if ($payroll->status === 'pending_management_revert') {
+            $payroll->update([
+                'status' => 'approved',
+                'notes' => trim(($payroll->notes ?? '') . "\n[Từ chối hiệu chỉnh]: " . $reason),
+            ]);
+            $this->ensureLinkedCost($payroll, $user);
+            ActivityLogService::log('rejected', $payroll, ['status' => 'pending_management_revert'], ['status' => 'approved', 'reason' => $reason]);
+            return;
+        }
         if (!in_array($payroll->status, ['pending_management', 'pending_accountant'])) {
             throw new \Exception('Phiếu lương không ở trạng thái chờ duyệt.');
         }
@@ -150,43 +163,41 @@ class PayrollService
     /**
      * Revert to draft.
      */
-    public function revertToDraft(Payroll $payroll, $user): void
+    public function revertToDraft(Payroll $payroll, $user, ?string $reason = null): void
     {
         $status = $payroll->status;
-        $revertibleStatuses = ['pending_management', 'pending_accountant', 'approved', 'rejected'];
+        $revertibleStatuses = ['pending_management', 'pending_accountant', 'pending_management_revert', 'approved', 'rejected'];
         if (!in_array($status, $revertibleStatuses)) {
             throw new \Exception('Trạng thái hiện tại không thể hoàn duyệt.');
         }
 
-        $isSuperAdmin = $user && method_exists($user, 'isSuperAdmin') && $user->isSuperAdmin();
+        if ($status === 'approved') {
+            DB::transaction(function () use ($payroll, $user, $reason) {
+                $payroll->status = 'pending_management_revert';
+                if ($reason) {
+                    $payroll->notes = trim(($payroll->notes ?? '') . "\n[Xin hiệu chỉnh]: " . $reason);
+                }
+                $payroll->save();
+                $this->ensureLinkedCost($payroll, $user);
+                ActivityLogService::log('request_revert', $payroll, ['status' => 'approved'], ['status' => 'pending_management_revert', 'reason' => $reason]);
+            });
+            return;
+        }
 
-        DB::transaction(function () use ($payroll, $status, $user, $isSuperAdmin) {
-            if ($status === 'pending_management') {
-                $payroll->status = 'draft';
-                $payroll->management_approved_by = null;
-                $payroll->management_approved_at = null;
-            } elseif ($status === 'pending_accountant') {
-                $payroll->status = 'draft';
-                $payroll->management_approved_by = null;
-                $payroll->management_approved_at = null;
-                $payroll->accountant_approved_by = null;
-                $payroll->accountant_approved_at = null;
-            } elseif ($status === 'approved') {
-                $payroll->status = 'pending_accountant';
-                $payroll->accountant_approved_by = null;
-                $payroll->accountant_approved_at = null;
-            } elseif ($status === 'rejected') {
-                $payroll->status = 'draft';
-                $payroll->management_approved_by = null;
-                $payroll->management_approved_at = null;
-                $payroll->accountant_approved_by = null;
-                $payroll->accountant_approved_at = null;
-            }
-
+        DB::transaction(function () use ($payroll, $status, $user) {
+            $payroll->status = 'draft';
+            $payroll->management_approved_by = null;
+            $payroll->management_approved_at = null;
+            $payroll->accountant_approved_by = null;
+            $payroll->accountant_approved_at = null;
+            $payroll->approved_by = null;
+            $payroll->approved_at = null;
+            $payroll->paid_at = null;
             $payroll->save();
 
             // Sync with linked Cost record
             $this->ensureLinkedCost($payroll, $user);
+            ActivityLogService::log('reverted_to_draft', $payroll, ['status' => $status], ['status' => 'draft']);
         });
     }
 
@@ -252,11 +263,12 @@ class PayrollService
     protected function mapStatusToCost(string $status): string
     {
         return match ($status) {
-            'approved'           => 'approved',
-            'pending_management' => 'pending_management_approval',
-            'pending_accountant' => 'pending_accountant_approval',
-            'rejected'           => 'rejected',
-            default              => 'draft',
+            'approved'                  => 'approved',
+            'pending_management'        => 'pending_management_approval',
+            'pending_accountant'        => 'pending_accountant_approval',
+            'pending_management_revert' => 'pending_management_revert',
+            'rejected'                  => 'rejected',
+            default                     => 'draft',
         };
     }
 }

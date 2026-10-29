@@ -144,6 +144,7 @@ class CrmFinanceController extends Controller
         $statusLabels = [
             'draft' => 'Nháp',
             'pending_management_approval' => 'Chờ BĐH',
+            'pending_management_revert' => 'Chờ BĐH duyệt hiệu chỉnh',
             'pending_accountant_approval' => 'Chờ KT',
             'approved' => 'Đã duyệt',
             'rejected' => 'Từ chối',
@@ -152,6 +153,7 @@ class CrmFinanceController extends Controller
         $statusColors = [
             'draft' => '#9CA3AF',
             'pending_management_approval' => '#F59E0B',
+            'pending_management_revert' => '#D97706',
             'pending_accountant_approval' => '#3B82F6',
             'approved' => '#10B981',
             'rejected' => '#EF4444',
@@ -381,15 +383,28 @@ class CrmFinanceController extends Controller
     /**
      * Revert company cost to draft (Hoàn duyệt)
      */
-    public function revertCompanyCostToDraft($id)
+    public function revertCompanyCostToDraft(Request $request, $id)
     {
         $user = Auth::guard('admin')->user();
-        $this->crmRequire($user, Permissions::COMPANY_COST_REVERT);
         $cost = Cost::companyCosts()->findOrFail($id);
+        $isSuperAdmin = method_exists($user, 'isSuperAdmin') && $user->isSuperAdmin();
+
+        $canRevert = $isSuperAdmin
+            || $user->can(Permissions::COMPANY_COST_REVERT)
+            || ($cost->created_by === $user->id && in_array($cost->status, ['pending_management_approval', 'rejected', 'approved']))
+            || ($cost->status === 'approved' && $user->can(Permissions::COMPANY_COST_APPROVE_ACCOUNTANT))
+            || (in_array($cost->status, ['pending_accountant_approval', 'pending_management_revert']) && $user->can(Permissions::COMPANY_COST_APPROVE_MANAGEMENT));
+
+        if (!$canRevert) {
+            return redirect()->back()->with('error', 'Bạn không có quyền hoàn duyệt chi phí này.');
+        }
 
         try {
-            $this->financialService->revertCostToDraft($cost, $user);
-            return redirect()->back()->with('success', 'Đã hoàn duyệt chi phí công ty.');
+            $this->financialService->revertCostToDraft($cost, $user, $request->input('reason'));
+            $msg = $cost->status === 'pending_management_revert'
+                ? 'Đã gửi yêu cầu hiệu chỉnh chờ BĐH duyệt.'
+                : 'Đã hoàn duyệt chi phí công ty.';
+            return redirect()->back()->with('success', $msg);
         } catch (\Exception $e) {
             return redirect()->back()->with('error', 'Lỗi: ' . $e->getMessage());
         }
@@ -404,7 +419,7 @@ class CrmFinanceController extends Controller
         $cost = Cost::companyCosts()->findOrFail($id);
 
         try {
-            if ($cost->status === 'pending_management_approval') {
+            if (in_array($cost->status, ['pending_management_approval', 'pending_management_revert'])) {
                 $this->crmRequire($user, Permissions::COMPANY_COST_APPROVE_MANAGEMENT);
                 $this->financialService->approveCostByManagement($cost, $user);
             } elseif ($cost->status === 'pending_accountant_approval') {
@@ -433,7 +448,7 @@ class CrmFinanceController extends Controller
         $reason = $request->get('reason', 'Không có lý do');
 
         try {
-            if ($cost->status === 'pending_management_approval') {
+            if (in_array($cost->status, ['pending_management_approval', 'pending_management_revert'])) {
                 $this->crmRequire($user, Permissions::COMPANY_COST_APPROVE_MANAGEMENT);
             } elseif ($cost->status === 'pending_accountant_approval') {
                 $this->crmRequire($user, Permissions::COMPANY_COST_APPROVE_ACCOUNTANT);

@@ -583,7 +583,7 @@ class CrmProjectsController extends Controller
         }
     }
 
-    public function revertCostToDraft(string $projectId, string $costId)
+    public function revertCostToDraft(Request $request, string $projectId, string $costId)
     {
         $project = Project::findOrFail($projectId);
         $user = auth('admin')->user();
@@ -594,18 +594,21 @@ class CrmProjectsController extends Controller
         
         $canRevert = $isSuperAdmin 
             || $user->can(Permissions::COST_REVERT)
-            || (in_array($cost->status, ['pending_management_approval', 'rejected']) && $cost->created_by === $user->id)
-            || ($cost->status === 'pending_accountant_approval' && $user->can(Permissions::COST_APPROVE_MANAGEMENT));
+            || (in_array($cost->status, ['pending_management_approval', 'rejected', 'approved']) && $cost->created_by === $user->id)
+            || ($cost->status === 'approved' && $user->can(Permissions::COST_APPROVE_ACCOUNTANT))
+            || (in_array($cost->status, ['pending_accountant_approval', 'pending_management_revert']) && $user->can(Permissions::COST_APPROVE_MANAGEMENT));
 
         if (!$canRevert) {
             return back()->with('error', 'Bạn không có quyền hoàn duyệt phiếu chi ở trạng thái này.');
         }
 
         try {
-            $this->financialService->revertCostToDraft($cost, $user);
-            $msg = $cost->status === 'pending_accountant_approval' 
-                ? 'Đã đưa phiếu chi về trạng thái chờ Kế toán xác nhận.' 
-                : 'Đã đưa phiếu chi về trạng thái nháp.';
+            $this->financialService->revertCostToDraft($cost, $user, $request->input('reason'));
+            $msg = match ($cost->status) {
+                'pending_management_revert' => 'Đã gửi yêu cầu hiệu chỉnh chờ BĐH duyệt.',
+                'pending_accountant_approval' => 'Đã đưa phiếu chi về trạng thái chờ Kế toán xác nhận.',
+                default => 'Đã đưa phiếu chi về trạng thái nháp.',
+            };
             return back()->with('success', $msg);
         } catch (\Exception $e) {
             return back()->with('error', 'Lỗi: ' . $e->getMessage());
@@ -959,17 +962,23 @@ class CrmProjectsController extends Controller
     /**
      * CRM: Hoàn duyệt thanh toán (customer_approved/customer_paid/paid → draft)
      */
-    public function revertPaymentToPending(string $projectId, string $paymentId)
+    public function revertPaymentToPending(Request $request, string $projectId, string $paymentId)
     {
         $project = Project::findOrFail($projectId);
         $user = auth('admin')->user();
-        $this->crmRequire($user, Permissions::PAYMENT_REVERT, $project);
+        $isSuperAdmin = method_exists($user, 'isSuperAdmin') && $user->isSuperAdmin();
+        if (!$isSuperAdmin && !$user->can(Permissions::PAYMENT_REVERT) && !$user->can(Permissions::PAYMENT_CONFIRM) && !$user->can(Permissions::COST_APPROVE_ACCOUNTANT) && !$user->can(Permissions::COST_APPROVE_MANAGEMENT)) {
+            $this->crmRequire($user, Permissions::PAYMENT_REVERT, $project);
+        }
 
         $payment = ProjectPayment::where('project_id', $project->id)->findOrFail($paymentId);
 
         try {
-            $this->financialService->revertProjectPaymentToDraft($payment, $user);
-            return back()->with('success', 'Đã hoàn duyệt thanh toán.');
+            $wasPaid = in_array($payment->status, ['paid', 'confirmed']);
+            $this->financialService->revertProjectPaymentToDraft($payment, $user, $request->input('reason'));
+            return back()->with('success', $wasPaid
+                ? 'Đã gửi yêu cầu xin hiệu chỉnh đợt thanh toán đến Ban điều hành.'
+                : 'Đã hoàn duyệt đợt thanh toán về trạng thái nháp.');
         } catch (\Exception $e) {
             return back()->with('error', 'Lỗi: ' . $e->getMessage());
         }
@@ -2371,26 +2380,31 @@ class CrmProjectsController extends Controller
         }
     }
 
-    public function revertSubPaymentToDraft(string $projectId, string $subId, string $paymentId)
+    public function revertSubPaymentToDraft(Request $request, string $projectId, string $subId, string $paymentId)
     {
         $project = Project::findOrFail($projectId);
         $user = auth('admin')->user();
         
         $payment = SubcontractorPayment::where('project_id', $project->id)->findOrFail($paymentId);
 
-        // Permission: Requires dedicated revert permission or being the creator for pending/rejected
+        // Permission: Requires dedicated revert permission or being the creator/accountant/BĐH
         $isSuperAdmin = method_exists($user, 'isSuperAdmin') && $user->isSuperAdmin();
         $canRevert = $isSuperAdmin 
             || $user->can(Permissions::SUBCONTRACTOR_PAYMENT_REVERT)
-            || (in_array($payment->status, ['pending_management_approval', 'rejected']) && $payment->created_by === $user->id);
+            || (in_array($payment->status, ['pending_management_approval', 'rejected', 'paid']) && $payment->created_by === $user->id)
+            || ($payment->status === 'paid' && $user->can(Permissions::COST_APPROVE_ACCOUNTANT))
+            || ($payment->status === 'pending_management_revert' && $user->can(Permissions::COST_APPROVE_MANAGEMENT));
 
         if (!$canRevert) {
             return back()->with('error', 'Bạn không có quyền hoàn duyệt phiếu thanh toán này.');
         }
 
         try {
-            $this->financialService->revertSubPaymentToDraft($payment, $user);
-            return back()->with('success', 'Đã đưa phiếu thanh toán về trạng thái nháp.');
+            $this->financialService->revertSubPaymentToDraft($payment, $user, $request->input('reason'));
+            $msg = $payment->status === 'pending_management_revert'
+                ? 'Đã gửi yêu cầu hiệu chỉnh chờ BĐH duyệt.'
+                : 'Đã đưa phiếu thanh toán về trạng thái nháp.';
+            return back()->with('success', $msg);
         } catch (\Exception $e) {
             return back()->with('error', 'Lỗi: ' . $e->getMessage());
         }
@@ -3536,12 +3550,15 @@ class CrmProjectsController extends Controller
 
         $rental = \App\Models\EquipmentRental::where('project_id', $project->id)->findOrFail($rentalId);
 
-        if ($rental->status !== 'pending_management') {
+        if (!in_array($rental->status, ['pending_management', 'pending_management_revert'])) {
             return back()->with('error', 'Phiếu thuê thiết bị không ở trạng thái chờ Ban điều hành duyệt. Trạng thái hiện tại: ' . ($rental->status ?? 'Nháp'));
         }
 
+        $wasRevert = $rental->status === 'pending_management_revert';
         if ($this->equipmentService->approveRentalByManagement($rental, $user)) {
-            return back()->with('success', 'BĐH đã duyệt. Chuyển sang Kế toán.');
+            return back()->with('success', $wasRevert
+                ? 'Ban điều hành đã duyệt hiệu chỉnh phiếu thuê thiết bị về Nháp.'
+                : 'BĐH đã duyệt. Chuyển sang Kế toán.');
         }
         return back()->with('error', 'Thao tác không thành công.');
     }
@@ -3583,7 +3600,7 @@ class CrmProjectsController extends Controller
         }
     }
 
-    public function revertRentalToDraft(string $projectId, string $rentalId)
+    public function revertRentalToDraft(Request $request, string $projectId, string $rentalId)
     {
         $project = Project::findOrFail($projectId);
         $user = auth('admin')->user();
@@ -3591,13 +3608,16 @@ class CrmProjectsController extends Controller
 
         $rental = \App\Models\EquipmentRental::where('project_id', $project->id)->findOrFail($rentalId);
 
-        if (!$isSuperAdmin && !$user->can(Permissions::EQUIPMENT_REVERT)) {
+        if (!$isSuperAdmin && $rental->created_by !== $user->id && !$user->can(Permissions::EQUIPMENT_REVERT) && !$user->can(Permissions::COST_APPROVE_ACCOUNTANT) && !$user->can(Permissions::COST_APPROVE_MANAGEMENT)) {
             return back()->with('error', 'Bạn không có quyền hoàn duyệt phiếu thuê này.');
         }
 
         try {
-            $this->equipmentService->revertRentalToDraft($rental, $user);
-            return back()->with('success', 'Đã hoàn duyệt phiếu thuê thiết bị.');
+            $wasActive = in_array($rental->status, ['in_use', 'returned', 'completed']);
+            $this->equipmentService->revertRentalToDraft($rental, $user, $request->input('reason'));
+            return back()->with('success', $wasActive
+                ? 'Đã gửi yêu cầu xin hiệu chỉnh phiếu thuê thiết bị đến Ban điều hành.'
+                : 'Đã hoàn duyệt phiếu thuê thiết bị về Nháp.');
         } catch (\Exception $e) {
             return back()->with('error', $e->getMessage());
         }
@@ -3931,12 +3951,15 @@ class CrmProjectsController extends Controller
 
         $usage = \App\Models\AssetUsage::where('project_id', $project->id)->findOrFail($usageId);
 
-        if ($usage->status !== 'pending_management') {
+        if (!in_array($usage->status, ['pending_management', 'pending_management_revert'])) {
             return back()->with('error', 'Yêu cầu sử dụng tài sản không ở trạng thái chờ Ban điều hành duyệt. Trạng thái hiện tại: ' . ($usage->status ?? 'Nháp'));
         }
 
+        $wasRevert = $usage->status === 'pending_management_revert';
         if ($this->equipmentService->approveUsageByManagement($usage, $user)) {
-            return back()->with('success', 'BĐH đã duyệt. Chuyển sang Kế toán xác nhận.');
+            return back()->with('success', $wasRevert
+                ? 'Ban điều hành đã duyệt hiệu chỉnh phiếu mượn thiết bị về Nháp.'
+                : 'BĐH đã duyệt. Chuyển sang Kế toán xác nhận.');
         }
         return back()->with('error', 'Thao tác không thành công.');
     }
@@ -3973,7 +3996,7 @@ class CrmProjectsController extends Controller
         }
     }
 
-    public function revertAssetUsageToDraft(string $projectId, string $usageId)
+    public function revertAssetUsageToDraft(Request $request, string $projectId, string $usageId)
     {
         $project = Project::findOrFail($projectId);
         $user = auth('admin')->user();
@@ -3981,13 +4004,16 @@ class CrmProjectsController extends Controller
 
         $usage = \App\Models\AssetUsage::where('project_id', $project->id)->findOrFail($usageId);
 
-        if (!$isSuperAdmin && !$user->can(Permissions::EQUIPMENT_REVERT)) {
+        if (!$isSuperAdmin && $usage->created_by !== $user->id && !$user->can(Permissions::EQUIPMENT_REVERT) && !$user->can(Permissions::COST_APPROVE_ACCOUNTANT) && !$user->can(Permissions::COST_APPROVE_MANAGEMENT)) {
             return back()->with('error', 'Bạn không có quyền hoàn duyệt phiếu mượn này.');
         }
 
         try {
-            $this->equipmentService->revertUsageToDraft($usage, $user);
-            return back()->with('success', 'Đã hoàn duyệt phiếu mượn thiết bị.');
+            $wasActive = in_array($usage->status, ['in_use', 'returned', 'approved']);
+            $this->equipmentService->revertUsageToDraft($usage, $user, $request->input('reason'));
+            return back()->with('success', $wasActive
+                ? 'Đã gửi yêu cầu xin hiệu chỉnh phiếu mượn thiết bị đến Ban điều hành.'
+                : 'Đã hoàn duyệt phiếu mượn thiết bị về Nháp.');
         } catch (\Exception $e) {
             return back()->with('error', $e->getMessage());
         }
@@ -4473,7 +4499,7 @@ class CrmProjectsController extends Controller
 
         $bill = MaterialBill::where('project_id', $project->id)->findOrFail($billId);
 
-        if ($bill->status !== 'pending_management') {
+        if (!in_array($bill->status, ['pending_management', 'pending_management_revert'])) {
             return back()->with('error', 'Phiếu vật tư không ở trạng thái chờ Ban điều hành duyệt. Trạng thái hiện tại: ' . ($bill->status ?? 'Nháp'));
         }
 
@@ -4515,7 +4541,7 @@ class CrmProjectsController extends Controller
         }
     }
 
-    public function revertMaterialBillToDraft(string $projectId, string $billId)
+    public function revertMaterialBillToDraft(Request $request, string $projectId, string $billId)
     {
         $project = Project::findOrFail($projectId);
         $user = auth('admin')->user();
@@ -4525,19 +4551,22 @@ class CrmProjectsController extends Controller
 
         $canRevert = $isSuperAdmin 
             || $user->can(Permissions::MATERIAL_REVERT) || $user->can(Permissions::COST_REVERT)
-            || (in_array($bill->status, ['pending_management', 'rejected']) && $bill->created_by === $user->id)
-            || ($bill->status === 'pending_accountant' && ($user->can(Permissions::MATERIAL_APPROVE_MANAGEMENT) || $user->can(Permissions::COST_APPROVE_MANAGEMENT)));
+            || (in_array($bill->status, ['pending_management', 'rejected', 'approved']) && $bill->created_by === $user->id)
+            || ($bill->status === 'approved' && ($user->can(Permissions::MATERIAL_APPROVE_ACCOUNTANT) || $user->can(Permissions::COST_APPROVE_ACCOUNTANT)))
+            || (in_array($bill->status, ['pending_accountant', 'pending_management_revert']) && ($user->can(Permissions::MATERIAL_APPROVE_MANAGEMENT) || $user->can(Permissions::COST_APPROVE_MANAGEMENT)));
 
         if (!$canRevert) {
             return back()->with('error', 'Bạn không có quyền hoàn duyệt phiếu vật tư ở trạng thái này.');
         }
 
         try {
-            $this->materialBillService->revertToDraft($bill, $user);
+            $this->materialBillService->revertToDraft($bill, $user, $request->input('reason'));
             
-            $msg = $bill->status === 'pending_accountant' 
-                ? 'Đã đưa phiếu vật tư về trạng thái chờ Kế toán xác nhận.' 
-                : 'Đã đưa phiếu vật tư về trạng thái nháp.';
+            $msg = match ($bill->status) {
+                'pending_management_revert' => 'Đã gửi yêu cầu hiệu chỉnh chờ BĐH duyệt.',
+                'pending_accountant' => 'Đã đưa phiếu vật tư về trạng thái chờ Kế toán xác nhận.',
+                default => 'Đã đưa phiếu vật tư về trạng thái nháp.',
+            };
                 
             return back()->with('success', $msg);
         } catch (\Exception $e) {
@@ -5248,7 +5277,7 @@ class CrmProjectsController extends Controller
         return back()->with('success', 'Đã duyệt phiếu bảo hành.');
     }
 
-    public function revertProjectWarrantyToDraft(string $projectId, string $uuid)
+    public function revertProjectWarrantyToDraft(Request $request, string $projectId, string $uuid)
     {
         $project = Project::findOrFail($projectId);
         $user = auth('admin')->user();
@@ -5256,13 +5285,16 @@ class CrmProjectsController extends Controller
 
         $warranty = \App\Models\ProjectWarranty::where('project_id', $project->id)->where('uuid', $uuid)->firstOrFail();
 
-        if (!$isSuperAdmin && $warranty->created_by !== $user->id && !$user->can(Permissions::WARRANTY_REVERT)) {
+        if (!$isSuperAdmin && $warranty->created_by !== $user->id && !$user->can(Permissions::WARRANTY_REVERT) && !$user->can(Permissions::WARRANTY_APPROVE)) {
             return back()->with('error', 'Bạn không có quyền hoàn duyệt phiếu này.');
         }
 
         try {
-            $this->warrantyService->revertToDraft($warranty, $user);
-            return back()->with('success', 'Đã hoàn duyệt phiếu bảo hành.');
+            $wasApproved = $warranty->status === 'approved';
+            $this->warrantyService->revertToDraft($warranty, $user, $request->input('reason'));
+            return back()->with('success', $wasApproved
+                ? 'Đã gửi yêu cầu xin hiệu chỉnh phiếu bảo hành đến Ban điều hành.'
+                : 'Đã hoàn duyệt phiếu bảo hành về trạng thái nháp.');
         } catch (\Exception $e) {
             return back()->with('error', $e->getMessage());
         }
@@ -5279,7 +5311,7 @@ class CrmProjectsController extends Controller
 
         $warranty = \App\Models\ProjectWarranty::where('project_id', $project->id)->where('uuid', $uuid)->firstOrFail();
 
-        $warranty->update(['status' => \App\Models\ProjectWarranty::STATUS_REJECTED]);
+        $this->warrantyService->reject($warranty, $user, $request->input('reason'));
 
         return back()->with('success', 'Đã từ chối phiếu bảo hành.');
     }
@@ -5395,7 +5427,7 @@ class CrmProjectsController extends Controller
         return back()->with('success', 'Đã duyệt phiếu bảo trì.');
     }
 
-    public function revertProjectMaintenanceToDraft(string $projectId, string $uuid)
+    public function revertProjectMaintenanceToDraft(Request $request, string $projectId, string $uuid)
     {
         $project = Project::findOrFail($projectId);
         $user = auth('admin')->user();
@@ -5408,8 +5440,14 @@ class CrmProjectsController extends Controller
         }
 
         try {
-            $this->warrantyService->revertToDraft($maintenance, $user);
-            return back()->with('success', 'Đã hoàn duyệt phiếu bảo trì.');
+            $wasPendingRevert = $maintenance->status === 'pending_management_revert';
+            $this->warrantyService->revertToDraft($maintenance, $user, $request->input('reason'));
+            $msg = $wasPendingRevert
+                ? 'Ban điều hành đã duyệt hoàn phiếu bảo trì về nháp.'
+                : ($maintenance->fresh()->status === 'pending_management_revert'
+                    ? 'Đã gửi yêu cầu xin hiệu chỉnh phiếu bảo trì lên Ban điều hành.'
+                    : 'Đã hoàn duyệt phiếu bảo trì về nháp.');
+            return back()->with('success', $msg);
         } catch (\Exception $e) {
             return back()->with('error', $e->getMessage());
         }
@@ -5426,15 +5464,12 @@ class CrmProjectsController extends Controller
 
         $maintenance = \App\Models\ProjectMaintenance::where('project_id', $project->id)->where('uuid', $uuid)->firstOrFail();
 
-        if ($maintenance->status !== \App\Models\ProjectMaintenance::STATUS_PENDING_CUSTOMER) {
-            return back()->with('error', 'Phiếu không ở trạng thái chờ duyệt.');
+        try {
+            $this->warrantyService->reject($maintenance, $request->input('reason'), $user);
+            return back()->with('success', 'Đã từ chối phiếu bảo trì.');
+        } catch (\Exception $e) {
+            return back()->with('error', $e->getMessage());
         }
-
-        $maintenance->update([
-            'status' => \App\Models\ProjectMaintenance::STATUS_REJECTED,
-        ]);
-
-        return back()->with('success', 'Đã từ chối phiếu bảo trì.');
     }
 
     /**

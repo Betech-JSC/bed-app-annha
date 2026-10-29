@@ -304,6 +304,9 @@ class EquipmentService
 
     public function approvePurchaseByManagement(EquipmentPurchase $purchase, User $user): bool
     {
+        if ($purchase->status === 'pending_management_revert') {
+            return $this->revertPurchaseToDraft($purchase, $user);
+        }
         if ($purchase->status !== 'pending_management') return false;
         
         return $purchase->update([
@@ -371,6 +374,14 @@ class EquipmentService
 
     public function rejectPurchase(EquipmentPurchase $purchase, string $reason, User $user): bool
     {
+        if ($purchase->status === 'pending_management_revert') {
+            $updated = $purchase->update([
+                'status' => 'completed',
+                'notes'  => trim(($purchase->notes ?? '') . "\n[Từ chối hiệu chỉnh]: " . $reason),
+            ]);
+            ActivityLogService::log('rejected', $purchase, ['status' => 'pending_management_revert'], ['status' => 'completed', 'reason' => $reason]);
+            return $updated;
+        }
         if (!in_array($purchase->status, ['pending_management', 'pending_accountant'])) return false;
 
         return $purchase->update([
@@ -541,58 +552,100 @@ class EquipmentService
     /**
      * Revert Equipment Rental to Draft.
      */
-    public function revertRentalToDraft(\App\Models\EquipmentRental $rental, $user = null): bool
+    public function revertRentalToDraft(\App\Models\EquipmentRental $rental, $user = null, ?string $reason = null): bool
     {
-        $revertibleStatuses = ['pending_management', 'pending_accountant', 'rejected'];
+        $revertibleStatuses = ['pending_management', 'pending_accountant', 'pending_management_revert', 'in_use', 'returned', 'completed', 'rejected'];
         if (!in_array($rental->status, $revertibleStatuses)) {
             throw new \Exception('Trạng thái hiện tại không thể hoàn duyệt phiếu thuê.');
         }
 
-        return $rental->update([
+        if (in_array($rental->status, ['in_use', 'returned', 'completed'])) {
+            $oldStatus = $rental->status;
+            $updated = $rental->update([
+                'status' => 'pending_management_revert',
+                'notes'  => $reason ? trim(($rental->notes ?? '') . "\n[Xin hiệu chỉnh]: " . $reason) : $rental->notes,
+            ]);
+            ActivityLogService::log('request_revert', $rental, ['status' => $oldStatus], ['status' => 'pending_management_revert', 'reason' => $reason]);
+            return $updated;
+        }
+
+        $oldStatus = $rental->status;
+        $updated = $rental->update([
             'status' => 'draft',
             'approved_by' => null,
             'approved_at' => null,
             'confirmed_by' => null,
             'confirmed_at' => null,
         ]);
+        ActivityLogService::log('reverted_to_draft', $rental, ['status' => $oldStatus], ['status' => 'draft']);
+        return $updated;
     }
 
     /**
      * Revert Equipment Purchase to Draft.
      */
-    public function revertPurchaseToDraft(\App\Models\EquipmentPurchase $purchase, $user = null): bool
+    public function revertPurchaseToDraft(\App\Models\EquipmentPurchase $purchase, $user = null, ?string $reason = null): bool
     {
-        $revertibleStatuses = ['pending_management', 'pending_accountant', 'rejected'];
+        $revertibleStatuses = ['pending_management', 'pending_accountant', 'pending_management_revert', 'completed', 'rejected'];
         if (!in_array($purchase->status, $revertibleStatuses)) {
             throw new \Exception('Trạng thái hiện tại không thể hoàn duyệt phiếu mua.');
         }
 
-        return $purchase->update([
-            'status' => 'draft',
-            'approved_by' => null,
-            'approved_at' => null,
-            'confirmed_by' => null,
-            'confirmed_at' => null,
-        ]);
+        if ($purchase->status === 'completed') {
+            $updated = $purchase->update([
+                'status' => 'pending_management_revert',
+                'notes'  => $reason ? trim(($purchase->notes ?? '') . "\n[Xin hiệu chỉnh]: " . $reason) : $purchase->notes,
+            ]);
+            ActivityLogService::log('request_revert', $purchase, ['status' => 'completed'], ['status' => 'pending_management_revert', 'reason' => $reason]);
+            return $updated;
+        }
+
+        return DB::transaction(function () use ($purchase) {
+            $oldStatus = $purchase->status;
+            \App\Models\Equipment::where('notes', 'like', "Nhập từ phiếu mua #{$purchase->id}%")->forceDelete();
+            $updated = $purchase->update([
+                'status' => 'draft',
+                'rejection_reason' => null,
+                'approved_by' => null,
+                'approved_at' => null,
+                'confirmed_by' => null,
+                'confirmed_at' => null,
+            ]);
+            ActivityLogService::log('reverted_to_draft', $purchase, ['status' => $oldStatus], ['status' => 'draft']);
+            return $updated;
+        });
     }
 
     /**
      * Revert Asset Usage to Draft.
      */
-    public function revertUsageToDraft(\App\Models\AssetUsage $usage, $user = null): bool
+    public function revertUsageToDraft(\App\Models\AssetUsage $usage, $user = null, ?string $reason = null): bool
     {
-        $revertibleStatuses = ['pending_management', 'pending_accountant', 'rejected'];
+        $revertibleStatuses = ['pending_management', 'pending_accountant', 'pending_management_revert', 'in_use', 'returned', 'approved', 'rejected'];
         if (!in_array($usage->status, $revertibleStatuses)) {
             throw new \Exception('Trạng thái hiện tại không thể hoàn duyệt phiếu mượn.');
         }
 
-        return $usage->update([
+        if (in_array($usage->status, ['in_use', 'returned', 'approved'])) {
+            $oldStatus = $usage->status;
+            $updated = $usage->update([
+                'status' => 'pending_management_revert',
+                'notes'  => $reason ? trim(($usage->notes ?? '') . "\n[Xin hiệu chỉnh]: " . $reason) : $usage->notes,
+            ]);
+            ActivityLogService::log('request_revert', $usage, ['status' => $oldStatus], ['status' => 'pending_management_revert', 'reason' => $reason]);
+            return $updated;
+        }
+
+        $oldStatus = $usage->status;
+        $updated = $usage->update([
             'status' => 'draft',
             'approved_by' => null,
             'approved_at' => null,
             'confirmed_by' => null,
             'confirmed_at' => null,
         ]);
+        ActivityLogService::log('reverted_to_draft', $usage, ['status' => $oldStatus], ['status' => 'draft']);
+        return $updated;
     }
 
     // =========================================================================

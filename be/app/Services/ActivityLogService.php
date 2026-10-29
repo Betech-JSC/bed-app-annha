@@ -40,6 +40,8 @@ class ActivityLogService
         'approved' => 'Phê duyệt',
         'rejected' => 'Từ chối',
         'force_deleted' => 'Xóa vĩnh viễn',
+        'request_revert' => 'Xin duyệt hiệu chỉnh',
+        'reverted_to_draft' => 'Duyệt hoàn về nháp',
     ];
 
     /**
@@ -55,7 +57,7 @@ class ActivityLogService
         ?int $projectId = null
     ): ?ActivityLog {
         try {
-            $user = Auth::user();
+            $user = Auth::guard('admin')->user() ?? Auth::user();
 
             $subjectType = is_object($subject) ? get_class($subject) : (string) $subject;
             $subjectId = is_object($subject) ? ($subject->id ?? null) : null;

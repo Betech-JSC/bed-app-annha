@@ -77,7 +77,7 @@ class SubcontractorPayment extends Model
 
     public function isPendingApproval(): bool
     {
-        return in_array($this->status, ['pending_management_approval', 'pending_accountant_confirmation']);
+        return in_array($this->status, ['pending_management_approval', 'pending_accountant_confirmation', 'pending_management_revert']);
     }
 
     public function subcontractor(): BelongsTo
@@ -130,6 +130,7 @@ class SubcontractorPayment extends Model
             'draft' => 'Nháp',
             'pending_management_approval' => 'Chờ ban điều hành duyệt',
             'pending_accountant_confirmation' => 'Chờ kế toán xác nhận',
+            'pending_management_revert' => 'Chờ BĐH duyệt hiệu chỉnh',
             'approved' => 'Đã duyệt',
             'paid' => 'Đã thanh toán',
             'rejected' => 'Đã từ chối',
@@ -273,6 +274,7 @@ class SubcontractorPayment extends Model
             'draft'                           => 'draft',
             'pending_management_approval'     => 'pending_management_approval',
             'pending_accountant_confirmation' => 'pending_accountant_approval',
+            'pending_management_revert'       => 'pending_management_revert',
             'paid'                            => 'approved',
             'rejected'                        => 'rejected',
             'cancelled'                       => 'cancelled',

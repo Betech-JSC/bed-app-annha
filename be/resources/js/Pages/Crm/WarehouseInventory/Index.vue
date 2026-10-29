@@ -78,11 +78,12 @@
       <a-tab-pane key="bills" tab="Phiếu mua nhập kho (PVT)">
         <div class="py-3 flex items-center gap-3 flex-wrap border-b border-gray-100">
           <a-input-search v-model:value="billSearchQuery" placeholder="Tìm số phiếu, NCC..." style="width: 220px;" allow-clear />
-          <a-select v-model:value="billStatusFilter" placeholder="Trạng thái" style="width: 150px;" allow-clear>
+          <a-select v-model:value="billStatusFilter" placeholder="Trạng thái" style="width: 180px;" allow-clear>
             <a-select-option value="">Tất cả trạng thái</a-select-option>
             <a-select-option value="draft">Nháp</a-select-option>
             <a-select-option value="pending_management">Chờ BĐH</a-select-option>
             <a-select-option value="pending_accountant">Chờ KT</a-select-option>
+            <a-select-option value="pending_management_revert">Chờ BĐH hiệu chỉnh</a-select-option>
             <a-select-option value="approved">Đã duyệt</a-select-option>
             <a-select-option value="rejected">Từ chối</a-select-option>
           </a-select>
@@ -161,8 +162,8 @@
                 </template>
 
                 <!-- BĐH duyệt -->
-                <template v-if="record.status === 'pending_management' && canApproveManagement">
-                  <a-popconfirm title="Duyệt phiếu mua vật tư này?" @confirm="approveBillManagement(record)">
+                <template v-if="['pending_management', 'pending_management_revert'].includes(record.status) && canApproveManagement">
+                  <a-popconfirm :title="record.status === 'pending_management_revert' ? 'Duyệt hiệu chỉnh đưa về Nháp?' : 'Duyệt phiếu mua vật tư này?'" @confirm="approveBillManagement(record)">
                     <a-button type="text" size="small" class="text-emerald-600"><template #icon><CheckOutlined /></template></a-button>
                   </a-popconfirm>
                   <a-button type="text" size="small" danger @click="openRejectBillModal(record)">
@@ -180,10 +181,17 @@
                   </a-button>
                 </template>
 
-                <!-- Hoàn duyệt (Revert) -->
+                <!-- Hoàn duyệt / Xin hiệu chỉnh (Revert) -->
+                <a-button
+                  v-if="record.status === 'approved' && canRevert(record)"
+                  type="text" size="small" class="text-amber-500" title="Xin hiệu chỉnh"
+                  @click="revertBill(record)"
+                >
+                  <template #icon><RollbackOutlined /></template>
+                </a-button>
                 <a-popconfirm 
-                  v-if="canRevert(record)" 
-                  title="Hoàn duyệt phiếu này về nháp/chờ duyệt?" 
+                  v-else-if="canRevert(record)" 
+                  title="Hoàn duyệt phiếu này về nháp?" 
                   @confirm="revertBill(record)"
                 >
                   <a-button type="text" size="small" class="text-amber-500"><template #icon><RollbackOutlined /></template></a-button>
@@ -599,8 +607,8 @@
       </div>
 
       <!-- Thao tác duyệt trực tiếp của BĐH -->
-      <div v-if="selectedBill.status === 'pending_management' && canApproveManagement" class="bg-emerald-50 border border-emerald-100 rounded-xl p-4 mt-2">
-        <div class="text-xs font-bold text-emerald-700 uppercase tracking-wider mb-2">Ban điều hành phê duyệt</div>
+      <div v-if="['pending_management', 'pending_management_revert'].includes(selectedBill.status) && canApproveManagement" class="bg-emerald-50 border border-emerald-100 rounded-xl p-4 mt-2">
+        <div class="text-xs font-bold text-emerald-700 uppercase tracking-wider mb-2">{{ selectedBill.status === 'pending_management_revert' ? 'Ban điều hành duyệt hiệu chỉnh' : 'Ban điều hành phê duyệt' }}</div>
         <div class="flex items-center gap-2">
           <a-button 
             type="primary" 
@@ -608,7 +616,7 @@
             style="color: #fff !important; background-color: #059669 !important; border-color: #059669 !important;"
             @click="approveBillManagementDirect(selectedBill)"
           >
-            Phê duyệt phiếu
+            {{ selectedBill.status === 'pending_management_revert' ? 'Duyệt hiệu chỉnh về Nháp' : 'Phê duyệt phiếu' }}
           </a-button>
           <a-button 
             type="primary" 
@@ -620,6 +628,14 @@
             Từ chối phiếu
           </a-button>
         </div>
+      </div>
+
+      <!-- Nút Xin hiệu chỉnh / Hoàn duyệt trong Modal chi tiết -->
+      <div v-if="canRevert(selectedBill)" class="flex justify-end border-t border-gray-100 pt-3 mt-1">
+        <a-button danger ghost @click="revertBill(selectedBill)">
+          <template #icon><RollbackOutlined /></template>
+          {{ selectedBill.status === 'approved' ? 'Xin hiệu chỉnh' : 'Hoàn duyệt' }}
+        </a-button>
       </div>
 
       <!-- Thao tác duyệt & Upload file của Kế toán -->
@@ -1040,6 +1056,7 @@ const getStatusLabel = (status) => {
     draft: 'Nháp',
     pending_management: 'Chờ BĐH duyệt',
     pending_accountant: 'Chờ Kế toán xác nhận',
+    pending_management_revert: 'Chờ BĐH duyệt hiệu chỉnh',
     approved: 'Đã nhập kho',
     rejected: 'Bị từ chối',
     cancelled: 'Đã hủy'
@@ -1052,6 +1069,7 @@ const getStatusColor = (status) => {
     draft: 'default',
     pending_management: 'warning',
     pending_accountant: 'processing',
+    pending_management_revert: 'warning',
     approved: 'success',
     rejected: 'error',
     cancelled: 'error'
@@ -1262,7 +1280,16 @@ const deleteBill = (bill) => {
 }
 
 const revertBill = (bill) => {
-  router.post(`/warehouse-inventory/bills/${bill.id}/revert`)
+  let reason = null
+  if (bill.status === 'approved') {
+    reason = prompt('Nhập lý do xin hiệu chỉnh phiếu nhập kho (để gửi Ban điều hành duyệt về Nháp):', '')
+    if (reason === null) return
+  }
+  router.post(`/warehouse-inventory/bills/${bill.id}/revert`, { reason }, {
+    onSuccess: () => {
+      showDetailModal.value = false
+    }
+  })
 }
 
 const canRevert = (bill) => {

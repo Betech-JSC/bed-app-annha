@@ -503,6 +503,7 @@ class ApprovalQueryService
             $status = $a->approvable->status ?? '';
             $type = $a->approvable_type;
             return (
+                $status === 'pending_management_revert' ||
                 ($type === Cost::class && in_array($status, ['pending', 'pending_management_approval'])) ||
                 ($type === MaterialBill::class && in_array($status, ['pending', 'pending_management'])) ||
                 ($type === Payroll::class && $status === 'pending_management') ||
@@ -572,6 +573,7 @@ class ApprovalQueryService
             'draft' => 'Nháp',
             'pending', 'pending_approval', 'pending_customer' => 'Chờ duyệt',
             'pending_management_approval', 'pending_management' => 'Chờ BĐH duyệt',
+            'pending_management_revert' => 'Chờ BĐH duyệt hiệu chỉnh',
             'pending_accountant_approval', 'pending_accountant' => 'Chờ KT xác nhận',
             'pending_accountant_confirmation' => 'Chờ KT xác nhận',
             'pending_customer_approval', 'customer_pending_approval' => 'Chờ duyệt',

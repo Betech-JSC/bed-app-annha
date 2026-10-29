@@ -168,7 +168,6 @@
         row-key="id"
         size="middle"
         class="ac-table"
-        :scroll="{ x: 1000 }"
         :loading="isRefreshing"
         :custom-row="(record) => ({
           onClick: (event) => {
@@ -199,13 +198,19 @@
         <!-- Status Tag (New in Table) -->
         <template v-if="column.key === 'status'">
           <div class="flex flex-col gap-1">
-            <a-tag :color="historyStatusColor(record.status)" class="rounded-md text-[10px] uppercase font-bold w-fit">
+            <a-tag :color="record.status === 'pending_management_revert' ? 'purple' : historyStatusColor(record.status)" class="rounded-md text-[10px] uppercase font-bold w-fit m-0">
               {{ statusViMap[record.status] || record.status }}
             </a-tag>
             <a-tag v-if="record.can_approve === false" color="warning" class="rounded-md text-[9px] uppercase font-bold w-fit m-0 border-0">
               Chỉ xem (Chờ BĐH)
             </a-tag>
-            <div v-if="record.next_action" class="flex items-center gap-1.5 mt-0.5">
+            <div v-if="record.status === 'pending_management_revert'" class="flex items-center gap-1 mt-0.5">
+              <span class="w-1.5 h-1.5 rounded-full bg-purple-500"></span>
+              <span class="text-[10px] text-purple-600 font-medium whitespace-nowrap">
+                Yêu cầu hoàn về nháp
+              </span>
+            </div>
+            <div v-else-if="record.next_action" class="flex items-center gap-1.5 mt-0.5">
               <span class="w-1 h-1 rounded-full bg-blue-400"></span>
               <span class="text-[10px] text-blue-500 font-medium whitespace-nowrap italic">
                 Tiếp theo: {{ record.next_action.role }}
@@ -232,7 +237,7 @@
         <!-- Nội dung -->
         <template v-if="column.key === 'title'">
           <div class="ac-item-title" @click="record.can_approve === false ? openDetailDrawer(record) : navigateToDetail(record)">
-            <div class="ac-item-title__main">
+            <div class="ac-item-title__main truncate" :title="record.title">
               {{ record.title }}
               <!-- Defect Warning Badge -->
               <a-tooltip v-if="record.type === 'acceptance' && record.metadata?.open_defects_count > 0" title="Giai đoạn này đang tồn tại lỗi thi công chưa được xác nhận hoàn thành. Cần xử lý hết lỗi trước khi duyệt.">
@@ -279,12 +284,36 @@
           <span v-else class="text-xs text-gray-500">{{ record.created_at }}</span>
         </template>
         <template v-else-if="column.key === 'actions'">
-          <a-space :size="6">
+          <div class="flex items-center justify-end gap-1.5 whitespace-nowrap">
+            <template v-if="canApproveDirectly(record)">
+              <a-tooltip :title="record.status === 'pending_management_revert' ? 'BĐH duyệt hiệu chỉnh đưa phiếu về Nháp' : 'Phê duyệt yêu cầu này'">
+                <a-button
+                  size="small"
+                  type="primary"
+                  class="ac-btn-approve !px-2.5"
+                  @click.stop="handleApproveDirectly(record)"
+                >
+                  <template #icon><CheckOutlined /></template>
+                  Duyệt
+                </a-button>
+              </a-tooltip>
+              <a-tooltip title="Từ chối yêu cầu">
+                <a-button
+                  size="small"
+                  danger
+                  ghost
+                  class="ac-btn-reject !w-7 !px-0 inline-flex items-center justify-center"
+                  @click.stop="handleRejectDirectly(record)"
+                >
+                  <template #icon><CloseOutlined /></template>
+                </a-button>
+              </a-tooltip>
+            </template>
             <a-tooltip title="Xem nhanh thông tin">
               <a-button
                 size="small"
-                class="ac-btn-peek"
-                @click="openDetailDrawer(record)"
+                class="ac-btn-peek !w-7 !px-0 inline-flex items-center justify-center rounded-lg"
+                @click.stop="openDetailDrawer(record)"
               >
                 <template #icon><EyeOutlined /></template>
               </a-button>
@@ -294,14 +323,14 @@
                 size="small"
                 type="primary"
                 ghost
-                class="ac-btn-detail"
-                @click="navigateToDetail(record)"
+                class="ac-btn-detail !px-2 inline-flex items-center justify-center"
+                @click.stop="navigateToDetail(record)"
               >
                 <template #icon><ArrowRightOutlined /></template>
-                Vào module
+                <span v-if="!canApproveDirectly(record)">Vào module</span>
               </a-button>
             </a-tooltip>
-          </a-space>
+          </div>
         </template>
       </template>
     </a-table>
@@ -1067,7 +1096,7 @@ const ACCOUNTANT_APPROVE_TYPES = [
 const isAccountantApproveType = (record) => {
   if (!record) return false
   const type = record._approveType || record.approval_level || ''
-  if (type === 'material_bill' && record.status === 'pending_management') {
+  if (type === 'material_bill' && ['pending_management', 'pending_management_revert'].includes(record.status)) {
     return false
   }
   return ACCOUNTANT_APPROVE_TYPES.includes(type) || activeRole.value === 'accountant'
@@ -1185,6 +1214,7 @@ const statusViMap = {
   submitted: 'Chờ duyệt',
   under_review: 'Đang xem xét',
   pending_management_approval: 'Chờ BĐH duyệt', 
+  pending_management_revert: 'Chờ BĐH duyệt hiệu chỉnh',
   pending_accountant_approval: 'Chờ KT xác nhận',
   pending_accountant_confirmation: 'Chờ KT xác nhận', 
   pending_customer_approval: 'Chờ KH duyệt',
@@ -1375,8 +1405,8 @@ const activeItems = computed(() => {
 
   // Filter by status (pending / draft / all)
   if (activeStatus.value === 'pending') {
-    // Bổ sung 'pending_accountant_confirmation' để không làm mất phiếu thanh toán NTP của kế toán
-    items = items.filter(i => ['pending', 'pending_management_approval', 'pending_accountant_approval', 'pending_accountant_confirmation', 'pending_management', 'pending_accountant', 'pending_return', 'submitted', 'under_review', 'project_manager_approved', 'supervisor_approved', 'fixed', 'customer_paid', 'customer_pending_approval', 'overdue', 'pending_customer'].includes(i.status))
+    // Bổ sung 'pending_accountant_confirmation' và 'pending_management_revert'
+    items = items.filter(i => ['pending', 'pending_management_approval', 'pending_management_revert', 'pending_accountant_approval', 'pending_accountant_confirmation', 'pending_management', 'pending_accountant', 'pending_return', 'submitted', 'under_review', 'project_manager_approved', 'supervisor_approved', 'fixed', 'customer_paid', 'customer_pending_approval', 'overdue', 'pending_customer'].includes(i.status))
   } else if (activeStatus.value === 'draft') {
     items = items.filter(i => i.status === 'draft')
   }
@@ -1437,13 +1467,13 @@ const tableColumns = computed(() => {
     : (activeStatus.value === 'rejected' ? 'Ngày từ chối' : 'Ngày tạo')
 
   return [
-    { title: 'Trạng thái', key: 'status', width: 110 },
-    { title: 'Loại', key: 'type', width: 140 },
+    { title: 'Trạng thái', key: 'status', width: 160 },
+    { title: 'Loại', key: 'type', width: 125 },
     { title: 'Nội dung', key: 'title', ellipsis: true },
-    { title: 'Số tiền', key: 'amount', width: 120, align: 'right' },
-    { title: 'Người tạo', key: 'created_by', width: 160 },
-    { title: dateTitle, key: 'created_at', width: 135 },
-    { title: 'Thao tác', key: 'actions', width: 200, align: 'center', fixed: 'right' },
+    { title: 'Số tiền', key: 'amount', width: 105, align: 'right' },
+    { title: 'Người tạo', key: 'created_by', width: 130 },
+    { title: dateTitle, key: 'created_at', width: 130 },
+    { title: 'Thao tác', key: 'actions', width: 185, align: 'right' },
   ]
 })
 
@@ -1669,7 +1699,7 @@ const handleApproveByType = (record) => {
     'material_bill', 'equipment_rental_accountant', 'asset_usage_accountant',
     'equipment_purchase_accountant', 'equipment_inventory_accountant',
   ]
-  const isAccountantStep = (accountantApproveTypes.includes(type) || activeRole.value === 'accountant') && !(type === 'material_bill' && record.status === 'pending_management')
+  const isAccountantStep = (accountantApproveTypes.includes(type) || activeRole.value === 'accountant') && !(type === 'material_bill' && ['pending_management', 'pending_management_revert'].includes(record.status))
   const isExempt = type === 'attendance' || record.category === 'labor'
   
   if (isAccountantStep && !isExempt) {
@@ -1681,10 +1711,13 @@ const handleApproveByType = (record) => {
     return
   }
 
+  const isRevertRequest = record.status === 'pending_management_revert'
   Modal.confirm({
-    title: label,
-    content: `Duyệt "${record.title}"?${record.amount ? `\n\nSố tiền: ${formatCurrency(record.amount)}` : ''}`,
-    okText: 'Duyệt',
+    title: isRevertRequest ? 'BĐH duyệt hiệu chỉnh (Đưa phiếu về Nháp)' : label,
+    content: isRevertRequest
+      ? `Xác nhận duyệt yêu cầu hiệu chỉnh cho "${record.title}"?\nPhiếu sẽ được đưa về trạng thái Nháp để chỉnh sửa thông tin & chứng từ, sau đó gửi duyệt lại từ đầu.${record.amount ? `\n\nSố tiền: ${formatCurrency(record.amount)}` : ''}`
+      : `Duyệt "${record.title}"?${record.amount ? `\n\nSố tiền: ${formatCurrency(record.amount)}` : ''}`,
+    okText: isRevertRequest ? 'Duyệt về Nháp' : 'Duyệt',
     cancelText: 'Hủy',
     okButtonProps: { style: { background: '#10B981', borderColor: '#10B981' } },
     onOk() {
@@ -1692,7 +1725,8 @@ const handleApproveByType = (record) => {
         preserveScroll: true,
         onSuccess: (page) => {
           if (page?.props?.flash?.error) return
-          message.success(`Đã duyệt "${record.title}"`)
+          detailItem.value = null
+          message.success(isRevertRequest ? `Đã duyệt đưa "${record.title}" về trạng thái Nháp` : `Đã duyệt "${record.title}"`)
         },
         onError: (errors) => message.error(Object.values(errors).flat()[0] || 'Không thể duyệt yêu cầu này'),
       })
@@ -1770,7 +1804,7 @@ const handleReject = () => {
 const canApproveDirectly = (item) => {
   if (!item) return false
   if (item.can_approve === false) return false
-  const isPending = ['pending', 'pending_management_approval', 'pending_accountant_approval', 'pending_management', 'pending_accountant', 'pending_accountant_confirmation', 'customer_paid', 'submitted', 'under_review'].includes(item.status)
+  const isPending = ['pending', 'pending_management_approval', 'pending_management_revert', 'pending_accountant_approval', 'pending_management', 'pending_accountant', 'pending_accountant_confirmation', 'customer_paid', 'submitted', 'under_review'].includes(item.status)
   return isPending
 }
 

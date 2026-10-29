@@ -105,6 +105,9 @@ class FinancialService
      */
     public function approveCostByManagement(Cost $cost, $user = null): bool
     {
+        if ($cost->status === 'pending_management_revert') {
+            return $this->revertCostToDraft($cost, $user);
+        }
         if ($cost->status !== 'pending_management_approval') {
             throw new \Exception('Chi phí không ở trạng thái chờ Ban điều hành duyệt.');
         }
@@ -172,6 +175,12 @@ class FinancialService
      */
     public function rejectCost(Cost $cost, string $reason, $user = null): bool
     {
+        if ($cost->status === 'pending_management_revert') {
+            $cost->status = 'approved';
+            $cost->description = trim(($cost->description ?? '') . "\n[Từ chối hiệu chỉnh]: " . $reason);
+            ActivityLogService::log('rejected', $cost, ['status' => 'pending_management_revert'], ['status' => 'approved', 'reason' => $reason]);
+            return $cost->save();
+        }
         if (!in_array($cost->status, ['pending_management_approval', 'pending_accountant_approval'])) {
             throw new \Exception('Chỉ có thể từ chối chi phí đang chờ duyệt.');
         }
@@ -205,10 +214,10 @@ class FinancialService
      * Revert Cost to Draft (Hoàn duyệt)
      * Allowed for costs in pending approval stages
      */
-    public function revertCostToDraft(Cost $cost, $user = null): bool
+    public function revertCostToDraft(Cost $cost, $user = null, ?string $reason = null): bool
     {
         $status = $cost->status;
-        $revertibleStatuses = ['pending_management_approval', 'pending_accountant_approval', 'approved', 'rejected'];
+        $revertibleStatuses = ['pending_management_approval', 'pending_accountant_approval', 'pending_management_revert', 'approved', 'rejected'];
         if (!in_array($status, $revertibleStatuses)) {
             throw new \Exception('Chỉ có thể hoàn duyệt chi phí đang chờ duyệt, đã duyệt hoặc đã bị từ chối.');
         }
@@ -236,13 +245,22 @@ class FinancialService
             $cost->accountant_approved_by = null;
             $cost->accountant_approved_at = null;
         } elseif ($status === 'approved') {
-            // Only Accountant (KT) can revert it. Reverts to pending accountant approval.
-            if (!$isSuperAdmin && (!$user || !$user->can(\App\Constants\Permissions::COST_APPROVE_ACCOUNTANT))) {
-                throw new \Exception('Chỉ Kế toán hoặc quản trị viên mới có thể hoàn duyệt chi phí ở trạng thái này.');
+            $cost->status = 'pending_management_revert';
+            if ($reason) {
+                $cost->description = trim(($cost->description ?? '') . "\n[Xin hiệu chỉnh]: " . $reason);
             }
-            $cost->status = 'pending_accountant_approval';
+            ActivityLogService::log('request_revert', $cost, ['status' => 'approved'], ['status' => 'pending_management_revert', 'reason' => $reason]);
+        } elseif ($status === 'pending_management_revert') {
+            $canApproveMgmt = $user && ($user->can(\App\Constants\Permissions::COST_APPROVE_MANAGEMENT) || $user->can(\App\Constants\Permissions::COMPANY_COST_APPROVE_MANAGEMENT));
+            if (!$isSuperAdmin && !$canApproveMgmt) {
+                throw new \Exception('Chỉ Ban điều hành hoặc quản trị viên mới có thể duyệt hiệu chỉnh về nháp.');
+            }
+            $cost->status = 'draft';
+            $cost->management_approved_by = null;
+            $cost->management_approved_at = null;
             $cost->accountant_approved_by = null;
             $cost->accountant_approved_at = null;
+            ActivityLogService::log('reverted_to_draft', $cost, ['status' => 'pending_management_revert'], ['status' => 'draft']);
         } elseif ($status === 'rejected') {
             // Reverts to draft.
             if (!$isSuperAdmin && (!$user || (!$user->can(\App\Constants\Permissions::COST_REVERT) && $cost->created_by !== $user->id))) {
@@ -339,6 +357,9 @@ class FinancialService
      */
     public function approveSubPayment(SubcontractorPayment $payment, $user = null): bool
     {
+        if ($payment->status === 'pending_management_revert') {
+            return $this->revertSubPaymentToDraft($payment, $user);
+        }
         if ($payment->status !== 'pending_management_approval') {
             throw new \Exception('Phiếu thanh toán không ở trạng thái chờ duyệt.');
         }
@@ -406,6 +427,14 @@ class FinancialService
 
     public function rejectSubPayment(SubcontractorPayment $payment, string $reason, $user = null): bool
     {
+        if ($payment->status === 'pending_management_revert') {
+            $payment->status = 'paid';
+            $payment->description = trim(($payment->description ?? '') . "\n[Từ chối hiệu chỉnh]: " . $reason);
+            $saved = $payment->save();
+            $payment->subcontractor?->recalculateFinancials();
+            ActivityLogService::log('rejected', $payment, ['status' => 'pending_management_revert'], ['status' => 'paid', 'reason' => $reason]);
+            return $saved;
+        }
         if (!in_array($payment->status, ['pending_management_approval', 'pending_accountant_confirmation'])) {
             throw new \Exception('Chỉ có thể từ chối phiếu đang chờ duyệt.');
         }
@@ -430,18 +459,39 @@ class FinancialService
     /**
      * Revert Subcontractor Payment to Draft (Hoàn duyệt)
      */
-    public function revertSubPaymentToDraft(SubcontractorPayment $payment, $user = null): bool
+    public function revertSubPaymentToDraft(SubcontractorPayment $payment, $user = null, ?string $reason = null): bool
     {
-        $revertibleStatuses = ['pending_management_approval', 'pending_accountant_confirmation', 'paid', 'rejected'];
+        $revertibleStatuses = ['pending_management_approval', 'pending_accountant_confirmation', 'pending_management_revert', 'paid', 'rejected'];
         if (!in_array($payment->status, $revertibleStatuses)) {
             throw new \Exception('Chỉ có thể hoàn duyệt phiếu đang chờ duyệt, đã thanh toán hoặc bị từ chối.');
         }
 
+        if ($payment->status === 'paid') {
+            $payment->status = 'pending_management_revert';
+            if ($reason) {
+                $payment->description = trim(($payment->description ?? '') . "\n[Xin hiệu chỉnh]: " . $reason);
+            }
+            $saved = $payment->save();
+            $payment->subcontractor?->recalculateFinancials();
+            ActivityLogService::log('request_revert', $payment, ['status' => 'paid'], ['status' => 'pending_management_revert', 'reason' => $reason]);
+            return $saved;
+        }
+
+        $isSuperAdmin = $user && method_exists($user, 'isSuperAdmin') && $user->isSuperAdmin();
+        if ($payment->status === 'pending_management_revert' && !$isSuperAdmin && (!$user || (!$user->can(\App\Constants\Permissions::SUBCONTRACTOR_PAYMENT_APPROVE) && !$user->can(\App\Constants\Permissions::COST_APPROVE_MANAGEMENT)))) {
+            throw new \Exception('Chỉ Ban điều hành mới có thể duyệt hiệu chỉnh phiếu chi thầu phụ về nháp.');
+        }
+
+        $oldStatus = $payment->status;
         $payment->status = 'draft';
         $payment->approved_by = null;
         $payment->approved_at = null;
+        $payment->paid_by = null;
+        $payment->paid_at = null;
         
         $saved = $payment->save();
+        $payment->subcontractor?->recalculateFinancials();
+        ActivityLogService::log('reverted_to_draft', $payment, ['status' => $oldStatus], ['status' => 'draft']);
 
         if ($saved) {
             $payment->notifyEvent('reverted_to_draft', $user);
@@ -540,6 +590,9 @@ class FinancialService
      */
     public function approveProjectPaymentByCustomer(ProjectPayment $payment, ?User $user = null): bool
     {
+        if ($payment->status === 'pending_management_revert') {
+            return $this->revertProjectPaymentToDraft($payment, $user);
+        }
         return $payment->approveByCustomer($user);
     }
 
@@ -548,6 +601,9 @@ class FinancialService
      */
     public function confirmProjectPayment(ProjectPayment $payment, ?User $user = null): bool
     {
+        if ($payment->status === 'pending_management_revert') {
+            return $this->revertProjectPaymentToDraft($payment, $user);
+        }
         return $payment->markAsPaid($user);
     }
 
@@ -556,6 +612,13 @@ class FinancialService
      */
     public function rejectProjectPayment(ProjectPayment $payment, string $reason, ?User $user = null): bool
     {
+        if ($payment->status === 'pending_management_revert') {
+            $payment->status = 'paid';
+            $payment->notes = trim(($payment->notes ?? '') . "\n[Từ chối hiệu chỉnh]: " . $reason);
+            $saved = $payment->save();
+            ActivityLogService::log('rejected', $payment, ['status' => 'pending_management_revert'], ['status' => 'paid', 'reason' => $reason]);
+            return $saved;
+        }
         $payment->status = 'draft';
         $payment->notes = ($payment->notes ? $payment->notes . "\n\n" : '') . 
             ($user ? "Kế toán từ chối - Lý do: " : "KH từ chối — Lý do: ") . $reason;
@@ -566,10 +629,9 @@ class FinancialService
     /**
      * Revert project payment to draft (Hoàn duyệt)
      */
-    public function revertProjectPaymentToDraft(ProjectPayment $payment, ?User $user = null): bool
+    public function revertProjectPaymentToDraft(ProjectPayment $payment, ?User $user = null, ?string $reason = null): bool
     {
-        // Revertible from any status except draft
-        $revertibleStatuses = ['pending', 'customer_pending_approval', 'customer_approved', 'customer_paid', 'confirmed', 'paid', 'rejected', 'customer_rejected'];
+        $revertibleStatuses = ['pending', 'customer_pending_approval', 'customer_approved', 'customer_paid', 'pending_management_revert', 'confirmed', 'paid', 'rejected', 'customer_rejected'];
         if ($payment->status === 'draft') {
             throw new \Exception('Thanh toán đang ở trạng thái nháp.');
         }
@@ -577,12 +639,24 @@ class FinancialService
             throw new \Exception('Không thể hoàn duyệt thanh toán ở trạng thái hiện tại.');
         }
 
+        if (in_array($payment->status, ['paid', 'confirmed'])) {
+            $oldStatus = $payment->status;
+            $payment->status = 'pending_management_revert';
+            if ($reason) {
+                $payment->notes = trim(($payment->notes ?? '') . "\n[Xin hiệu chỉnh]: " . $reason);
+            }
+            $saved = $payment->save();
+            ActivityLogService::log('request_revert', $payment, ['status' => $oldStatus], ['status' => 'pending_management_revert', 'reason' => $reason]);
+            return $saved;
+        }
+
+        $oldStatus = $payment->status;
         $payment->status = 'draft';
-        // Clear approval/paid metadata
         $payment->paid_date = null;
         $payment->actual_amount = null;
-        
-        return $payment->save();
+        $saved = $payment->save();
+        ActivityLogService::log('reverted_to_draft', $payment, ['status' => $oldStatus], ['status' => 'draft']);
+        return $saved;
     }
 
     /**

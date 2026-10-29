@@ -35,11 +35,12 @@ class EquipmentPurchase extends Model
     public function attachments(): MorphMany { return $this->morphMany(Attachment::class, 'attachable'); }
 
     const STATUS_LABELS = [
-        'draft'              => 'Nháp',
-        'pending_management' => 'Chờ BĐH duyệt',
-        'pending_accountant' => 'Chờ Kế toán',
-        'completed'          => 'Hoàn tất',
-        'rejected'           => 'Từ chối',
+        'draft'                     => 'Nháp',
+        'pending_management'        => 'Chờ BĐH duyệt',
+        'pending_accountant'        => 'Chờ Kế toán',
+        'pending_management_revert' => 'Chờ BĐH duyệt hiệu chỉnh',
+        'completed'                 => 'Hoàn tất',
+        'rejected'                  => 'Từ chối',
     ];
 
     /**
@@ -54,7 +55,7 @@ class EquipmentPurchase extends Model
 
     public function isPendingApproval(): bool
     {
-        return in_array($this->status, ['pending_management', 'pending_accountant']);
+        return in_array($this->status, ['pending_management', 'pending_accountant', 'pending_management_revert']);
     }
 
     /**
@@ -67,12 +68,13 @@ class EquipmentPurchase extends Model
             ->value('id');
 
         $costStatus = match($this->status) {
-            'draft'              => 'draft',
-            'pending_management' => 'pending_management_approval',
-            'pending_accountant' => 'pending_accountant_approval',
-            'completed'          => 'approved',
-            'rejected'           => 'rejected',
-            default              => 'draft'
+            'draft'                     => 'draft',
+            'pending_management'        => 'pending_management_approval',
+            'pending_accountant'        => 'pending_accountant_approval',
+            'pending_management_revert' => 'pending_management_revert',
+            'completed'                 => 'approved',
+            'rejected'                  => 'rejected',
+            default                     => 'draft'
         };
 
         $itemNames = $this->items()->pluck('name')->implode(', ');

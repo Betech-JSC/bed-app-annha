@@ -81,6 +81,10 @@ class ProjectWarrantyService
     {
         $oldStatus = $entity->status;
 
+        if ($status === 'approved' && $oldStatus === 'pending_management_revert') {
+            return $this->revertToDraft($entity, $actor);
+        }
+
         // Basic state validation
         if ($status === 'pending_customer' && $oldStatus !== 'draft') {
             throw new \Exception('Chỉ có thể gửi duyệt phiếu ở trạng thái nháp.');
@@ -104,6 +108,15 @@ class ProjectWarrantyService
      */
     public function reject($entity, User $actor, ?string $reason = null): bool
     {
+        if ($entity->status === 'pending_management_revert') {
+            $updated = $entity->update([
+                'status' => 'approved',
+                'notes' => $reason ? trim(($entity->notes ?? '') . "\n[Từ chối hiệu chỉnh]: " . $reason) : $entity->notes,
+            ]);
+            ActivityLogService::log('rejected', $entity, ['status' => 'pending_management_revert'], ['status' => 'approved', 'reason' => $reason]);
+            return $updated;
+        }
+
         if ($entity->status !== 'pending_customer') {
             throw new \Exception('Chỉ có thể từ chối phiếu đang chờ duyệt.');
         }
@@ -117,17 +130,29 @@ class ProjectWarrantyService
     /**
      * Revert record to draft.
      */
-    public function revertToDraft($entity, $actor = null): bool
+    public function revertToDraft($entity, $actor = null, ?string $reason = null): bool
     {
-        $revertibleStatuses = ['pending_customer', 'approved', 'rejected'];
+        $revertibleStatuses = ['pending_customer', 'pending_management_revert', 'approved', 'rejected'];
         if (!in_array($entity->status, $revertibleStatuses)) {
             throw new \Exception('Trạng thái hiện tại không thể hoàn duyệt.');
         }
 
-        return $entity->update([
+        if ($entity->status === 'approved') {
+            $updated = $entity->update([
+                'status' => 'pending_management_revert',
+                'notes'  => $reason ? trim(($entity->notes ?? '') . "\n[Xin hiệu chỉnh]: " . $reason) : $entity->notes,
+            ]);
+            ActivityLogService::log('request_revert', $entity, ['status' => 'approved'], ['status' => 'pending_management_revert', 'reason' => $reason]);
+            return $updated;
+        }
+
+        $oldStatus = $entity->status;
+        $updated = $entity->update([
             'status' => 'draft',
             'approved_by' => null,
             'approved_at' => null,
         ]);
+        ActivityLogService::log('reverted_to_draft', $entity, ['status' => $oldStatus], ['status' => 'draft']);
+        return $updated;
     }
 }

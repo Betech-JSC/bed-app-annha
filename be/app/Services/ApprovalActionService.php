@@ -387,20 +387,20 @@ class ApprovalActionService
                 
                 case 'maintenance':
                     $m = ProjectMaintenance::findOrFail($id);
-                    $m->status = ProjectMaintenance::STATUS_APPROVED;
-                    $m->approved_by = $user->id;
-                    $result = $m->save();
-                    $message = "Đã duyệt phiếu bảo trì dự án";
-                    $m->notifyEvent('approved', $user);
+                    $wasRevert = $m->status === 'pending_management_revert';
+                    app(\App\Services\ProjectWarrantyService::class)->updateStatus($m, ProjectMaintenance::STATUS_APPROVED, $user);
+                    $result = true;
+                    $message = $wasRevert ? "BĐH đã duyệt hoàn phiếu bảo trì về nháp" : "Đã duyệt phiếu bảo trì dự án";
+                    if (!$wasRevert) $m->notifyEvent('approved', $user);
                     break;
 
                 case 'warranty':
                     $w = ProjectWarranty::findOrFail($id);
-                    $w->status = ProjectWarranty::STATUS_APPROVED;
-                    $w->approved_by = $user->id;
-                    $result = $w->save();
-                    $message = "Đã duyệt phiếu bàn giao & bảo hành";
-                    $w->notifyEvent('approved', $user);
+                    $wasRevert = $w->status === 'pending_management_revert';
+                    app(\App\Services\ProjectWarrantyService::class)->updateStatus($w, ProjectWarranty::STATUS_APPROVED, $user);
+                    $result = true;
+                    $message = $wasRevert ? "BĐH đã duyệt hoàn phiếu bảo hành về nháp" : "Đã duyệt phiếu bàn giao & bảo hành";
+                    if (!$wasRevert) $w->notifyEvent('approved', $user);
                     break;
 
                 default:
@@ -523,6 +523,8 @@ class ApprovalActionService
                 $result = true;
             } elseif ($model instanceof ProjectPayment) {
                 $result = $this->financialService->rejectProjectPayment($model, $reason, $user);
+            } elseif ($model instanceof ProjectMaintenance || $model instanceof ProjectWarranty) {
+                $result = app(\App\Services\ProjectWarrantyService::class)->reject($model, $reason, $user);
             } elseif ($model instanceof \App\Models\MaterialTransaction) {
                 $model->update([
                     'status' => 'rejected',

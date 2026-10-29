@@ -98,7 +98,7 @@ class AssetUsage extends Model
 
     public function isPendingApproval(): bool
     {
-        return in_array($this->status, ['pending_management', 'pending_accountant', 'pending_return']);
+        return in_array($this->status, ['pending_management', 'pending_accountant', 'pending_return', 'pending_management_revert']);
     }
 
     public function project(): BelongsTo { return $this->belongsTo(Project::class); }
@@ -111,21 +111,25 @@ class AssetUsage extends Model
 
     // ─── Status Labels ───
     const STATUS_LABELS = [
-        'draft'              => 'Nháp',
-        'pending_management' => 'Chờ BĐH duyệt',
-        'pending_accountant' => 'Chờ Kế toán',
-        'approved'           => 'Đã duyệt',
-        'in_use'             => 'Đang sử dụng',
-        'pending_return'     => 'Chờ xác nhận trả',
-        'returned'           => 'Đã trả',
-        'rejected'           => 'Từ chối',
+        'draft'                     => 'Nháp',
+        'pending_management'        => 'Chờ BĐH duyệt',
+        'pending_accountant'        => 'Chờ Kế toán',
+        'pending_management_revert' => 'Chờ BĐH duyệt hiệu chỉnh',
+        'approved'                  => 'Đã duyệt',
+        'in_use'                    => 'Đang sử dụng',
+        'pending_return'            => 'Chờ xác nhận trả',
+        'returned'                  => 'Đã trả',
+        'rejected'                  => 'Từ chối',
         // Legacy — backwards compatibility
-        'pending_receive'    => 'Chờ xác nhận nhận',
+        'pending_receive'           => 'Chờ xác nhận nhận',
     ];
 
     // ─── Methods ───
     public function approveByManagement(?User $user = null): bool
     {
+        if ($this->status === 'pending_management_revert') {
+            return app(\App\Services\EquipmentService::class)->revertUsageToDraft($this, $user);
+        }
         if ($this->status !== 'pending_management') return false;
         $this->status = 'pending_accountant';
         if ($user) {
@@ -159,6 +163,15 @@ class AssetUsage extends Model
 
     public function reject(?User $user = null, ?string $reason = null): bool
     {
+        if ($this->status === 'pending_management_revert') {
+            $this->status = 'in_use';
+            if ($reason) {
+                $this->notes = trim(($this->notes ?? '') . "\n[Từ chối hiệu chỉnh]: " . $reason);
+            }
+            $saved = $this->save();
+            \App\Services\ActivityLogService::log('rejected', $this, ['status' => 'pending_management_revert'], ['status' => 'in_use', 'reason' => $reason]);
+            return $saved;
+        }
         if (!in_array($this->status, ['pending_management', 'pending_accountant', 'pending_return'])) return false;
         $this->status = 'rejected';
         $this->rejection_reason = $reason;

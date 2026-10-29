@@ -44,6 +44,7 @@
           <a-select-option value="pending_management">Chờ BĐH</a-select-option>
           <a-select-option value="pending_accountant">Chờ KT</a-select-option>
           <a-select-option value="completed">Hoàn tất (Đã nhập kho)</a-select-option>
+          <a-select-option value="pending_management_revert">Chờ BĐH duyệt hiệu chỉnh</a-select-option>
           <a-select-option value="rejected">Từ chối</a-select-option>
         </template>
         <template v-else-if="filters.tab === 'usages'">
@@ -51,6 +52,7 @@
           <a-select-option value="in_use">Đang dùng</a-select-option>
           <a-select-option value="pending_return">Chờ trả</a-select-option>
           <a-select-option value="returned">Đã trả</a-select-option>
+          <a-select-option value="pending_management_revert">Chờ BĐH duyệt hiệu chỉnh</a-select-option>
           <a-select-option value="rejected">Từ chối</a-select-option>
         </template>
         <template v-else-if="filters.tab === 'activity_logs'">
@@ -60,6 +62,8 @@
           <a-select-option value="restored">Khôi phục</a-select-option>
           <a-select-option value="approved">Phê duyệt</a-select-option>
           <a-select-option value="rejected">Từ chối</a-select-option>
+          <a-select-option value="request_revert">Xin duyệt hiệu chỉnh</a-select-option>
+          <a-select-option value="reverted_to_draft">Duyệt hoàn về nháp</a-select-option>
         </template>
         <template v-else>
           <a-select-option value="available">Trong kho</a-select-option>
@@ -979,10 +983,11 @@
           <a-button v-if="(filters.tab === 'assets' || filters.tab === 'exports') && selectedItem.status === 'available' && !selectedItem.project_id" type="primary" class="!bg-emerald-600 !border-emerald-600 hover:!bg-emerald-700" @click="openExportModal(selectedItem)"><ExportOutlined /> Xuất tài sản</a-button>
           <a-button v-if="(selectedItem.status === 'draft' || filters.tab === 'assets') && filters.tab !== 'usages'" @click="openEditModal(selectedItem)"><EditOutlined /> Sửa</a-button>
           <a-button v-if="selectedItem.status === 'draft' && filters.tab !== 'usages'" type="primary" @click="submitItem(selectedItem)"><SendOutlined /> Gửi duyệt</a-button>
-          <a-button v-if="selectedItem.status === 'pending_management' && can('equipment.approve') && filters.tab !== 'usages'" type="primary" class="!bg-green-500 !border-green-500 hover:!bg-green-600" @click="approveItem(selectedItem)"><CheckCircleOutlined /> BĐH Duyệt</a-button>
+          <a-button v-if="['pending_management', 'pending_management_revert'].includes(selectedItem.status) && can('equipment.approve') && filters.tab !== 'usages'" type="primary" class="!bg-green-500 !border-green-500 hover:!bg-green-600" @click="approveItem(selectedItem)"><CheckCircleOutlined /> {{ selectedItem.status === 'pending_management_revert' ? 'BĐH Duyệt hiệu chỉnh' : 'BĐH Duyệt' }}</a-button>
           
           <!-- Usages tab actions -->
           <template v-if="filters.tab === 'usages'">
+            <a-button v-if="selectedItem.status === 'pending_management_revert' && (can('equipment.approve') || can('asset_usage.approve'))" type="primary" class="!bg-green-500 !border-green-500 hover:!bg-green-600" @click="approveItem(selectedItem)"><CheckCircleOutlined /> BĐH Duyệt hiệu chỉnh</a-button>
             <a-button v-if="selectedItem.status === 'pending_accountant' && can('cost.approve.accountant')" type="primary" @click="confirmItem(selectedItem)"><CheckSquareOutlined /> KT Xác nhận mượn</a-button>
             <a-popconfirm v-if="selectedItem.status === 'pending_return' && can('cost.approve.accountant')" title="Xác nhận nhận lại thiết bị này?" @confirm="handleConfirmReturn(selectedItem)">
               <a-button type="primary" class="!bg-emerald-600 !border-emerald-600 hover:!bg-emerald-700"><CheckOutlined /> Xác nhận trả</a-button>
@@ -990,24 +995,25 @@
             <a-popconfirm v-if="selectedItem.status === 'in_use'" title="Yêu cầu trả thiết bị này?" @confirm="handleRequestReturn(selectedItem)">
               <a-button type="primary" class="!bg-orange-500 !border-orange-500 hover:!bg-orange-600"><RollbackOutlined /> Yêu cầu trả</a-button>
             </a-popconfirm>
-            <a-popconfirm v-if="selectedItem.status === 'pending_accountant' && can('cost.approve.accountant')" title="Từ chối yêu cầu mượn này?" @confirm="rejectItem(selectedItem)">
+            <a-popconfirm v-if="(selectedItem.status === 'pending_accountant' && can('cost.approve.accountant')) || (selectedItem.status === 'pending_management_revert' && (can('equipment.approve') || can('asset_usage.approve')))" title="Từ chối yêu cầu này?" @confirm="rejectItem(selectedItem)">
               <template #description>
                 <a-input v-model:value="rejectReason" placeholder="Nhập lý do từ chối..." class="mt-2" />
               </template>
               <a-button danger>Từ chối</a-button>
             </a-popconfirm>
+            <a-button v-if="['in_use', 'returned'].includes(selectedItem.status) && (can('equipment.revert') || can('asset_usage.revert'))" danger ghost @click="revertItem(selectedItem)">Xin hiệu chỉnh</a-button>
           </template>
           
           <!-- Standard approvals & assets actions -->
           <template v-else>
             <a-button v-if="selectedItem.status === 'pending_accountant' && can('cost.approve.accountant')" type="primary" @click="confirmItem(selectedItem)"><CheckSquareOutlined /> KT Xác nhận & Nhập kho</a-button>
-            <a-popconfirm v-if="['pending_management','pending_accountant'].includes(selectedItem.status)" :title="filters.tab === 'approvals' ? 'Từ chối phiếu mua này?' : 'Từ chối tài sản này?'" @confirm="rejectItem(selectedItem)">
+            <a-popconfirm v-if="['pending_management','pending_accountant','pending_management_revert'].includes(selectedItem.status)" :title="filters.tab === 'approvals' ? 'Từ chối phiếu mua này?' : 'Từ chối tài sản này?'" @confirm="rejectItem(selectedItem)">
               <template #description>
                 <a-input v-model:value="rejectReason" placeholder="Nhập lý do từ chối..." class="mt-2" />
               </template>
               <a-button danger>Từ chối</a-button>
             </a-popconfirm>
-            <a-button v-if="['pending_management', 'pending_accountant', 'completed', 'rejected'].includes(selectedItem.status) && can('equipment.revert')" danger ghost @click="revertItem(selectedItem)">Hoàn duyệt</a-button>
+            <a-button v-if="['pending_management', 'pending_accountant', 'completed', 'rejected'].includes(selectedItem.status) && can('equipment.revert')" danger ghost @click="revertItem(selectedItem)">{{ selectedItem.status === 'completed' ? 'Xin hiệu chỉnh' : 'Hoàn duyệt' }}</a-button>
           </template>
         </div>
       </div>
@@ -1263,14 +1269,14 @@
 
 
 <script setup>
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, watch, h } from 'vue'
 import { Head, useForm, router, usePage } from '@inertiajs/vue3'
 import CrmLayout from '@/Layouts/CrmLayout.vue'
 import PageHeader from '@/Components/Crm/PageHeader.vue'
 import StatCard from '@/Components/Crm/StatCard.vue'
 import FilePreviewModal from '@/Components/Crm/FilePreviewModal.vue'
 import { PlusOutlined, EditOutlined, DeleteOutlined, EyeOutlined, UploadOutlined, SendOutlined, CheckCircleOutlined, CheckSquareOutlined, InfoCircleOutlined, SafetyCertificateOutlined, FileOutlined, DownloadOutlined, CloseOutlined, PaperClipOutlined, ExportOutlined, CheckOutlined, RollbackOutlined, CopyOutlined } from '@ant-design/icons-vue'
-import { message } from 'ant-design-vue'
+import { message, Modal } from 'ant-design-vue'
 
 defineOptions({ layout: CrmLayout })
 const props = defineProps({ equipment: Object, stats: Object, filters: Object, globalEquipments: Array, projects: Array, suppliers: Array, users: Array })
@@ -1465,11 +1471,13 @@ const columns = computed(() => {
 
 const logActionLabels = {
   created: 'Thêm mới', updated: 'Cập nhật', deleted: 'Đã xóa', restored: 'Khôi phục',
-  approved: 'Phê duyệt', rejected: 'Từ chối', force_deleted: 'Xóa vĩnh viễn', submit: 'Gửi duyệt'
+  approved: 'Phê duyệt', rejected: 'Từ chối', force_deleted: 'Xóa vĩnh viễn', submit: 'Gửi duyệt',
+  request_revert: 'Xin duyệt hiệu chỉnh', reverted_to_draft: 'Duyệt hoàn về nháp'
 }
 const logActionColors = {
   created: 'green', updated: 'blue', deleted: 'red', restored: 'cyan',
-  approved: 'emerald', rejected: 'volcano', force_deleted: 'magenta', submit: 'orange'
+  approved: 'emerald', rejected: 'volcano', force_deleted: 'magenta', submit: 'orange',
+  request_revert: 'purple', reverted_to_draft: 'gold'
 }
 const logModelLabels = {
   'App\\Models\\Equipment': 'Tài sản',
@@ -1500,19 +1508,21 @@ const statusLabels = {
   completed: 'Hoàn tất', available: 'Trong kho', in_use: 'Đang dùng',
   maintenance: 'Bảo trì', retired: 'Thanh lý', rejected: 'Từ chối',
   pending_return: 'Chờ xác nhận trả', returned: 'Đã trả',
+  pending_management_revert: 'Chờ BĐH duyệt hiệu chỉnh',
 }
 const statusColors = {
   draft: 'default', pending_management: 'orange', pending_accountant: 'blue',
   completed: 'green', available: 'green', in_use: 'geekblue',
   maintenance: 'volcano', retired: 'default', rejected: 'red',
   pending_return: 'orange', returned: 'green',
+  pending_management_revert: 'purple',
 }
 const categoryLabels = { computer: 'Máy tính / CNTT', machinery: 'Máy móc thi công', vehicle: 'Xe công ty', furniture: 'Nội thất VP', other: 'Khác' }
 const categoryIcons = { computer: '💻', machinery: '🏗️', vehicle: '🚗', furniture: '🪑', other: '📦' }
 const categoryGradients = { computer: 'linear-gradient(135deg, #2E86C1, #1B4F72)', machinery: 'linear-gradient(135deg, #E67E22, #D68910)', vehicle: 'linear-gradient(135deg, #1D8348, #27AE60)', furniture: 'linear-gradient(135deg, #8E44AD, #6C3483)', other: 'linear-gradient(135deg, #9CA3AF, #6B7280)' }
 
 const stepperCurrent = (item) => {
-  const map = { draft: 0, rejected: 0, pending_management: 1, pending_accountant: 2, completed: 3, available: 3, in_use: 3 }
+  const map = { draft: 0, rejected: 0, pending_management: 1, pending_management_revert: 1, pending_accountant: 2, completed: 3, available: 3, in_use: 3 }
   return map[item.status] ?? 0
 }
 
@@ -1822,14 +1832,19 @@ const submitItem = (e) => router.post(`/equipment/${e.id}/submit`, {}, {
     if (updated) selectedItem.value = updated
   }
 })
-const approveItem = (e) => router.post(`/equipment/${e.id}/approve-management`, {}, {
-  preserveScroll: true,
-  onSuccess: () => {
-    message.success('Ban điều hành đã duyệt phiếu mua thiết bị.')
-    const updated = props.equipment?.data?.find(x => x.id === e.id)
-    if (updated) selectedItem.value = updated
-  }
-})
+const approveItem = (e) => {
+  const url = filters.value.tab === 'usages'
+    ? `/projects/${e.project_id}/asset-usages/${e.id}/approve-management`
+    : `/equipment/${e.id}/approve-management`
+  router.post(url, {}, {
+    preserveScroll: true,
+    onSuccess: () => {
+      message.success(e.status === 'pending_management_revert' ? 'BĐH đã duyệt hiệu chỉnh đưa phiếu về nháp.' : 'Ban điều hành đã duyệt phiếu mua thiết bị.')
+      const updated = props.equipment?.data?.find(x => x.id === e.id)
+      if (updated) selectedItem.value = updated
+    }
+  })
+}
 const confirmItem = (e) => {
   confirmEquipmentTarget.value = e
   confirmEquipmentFiles.value = []
@@ -1908,7 +1923,37 @@ const rejectItem = (e) => {
     }
   })
 }
-const revertItem = (e) => router.post(`/equipment/${e.id}/revert`, {}, { preserveScroll: true, onSuccess: () => { showDetailDrawer.value = false } })
+const revertItem = (e) => {
+  const url = filters.value.tab === 'usages'
+    ? `/projects/${e.project_id}/asset-usages/${e.id}/revert`
+    : `/equipment/${e.id}/revert`
+  if (['completed', 'in_use', 'returned'].includes(e.status)) {
+    let reason = ''
+    Modal.confirm({
+      title: 'Xin duyệt hiệu chỉnh phiếu',
+      content: h('div', { class: 'mt-2' }, [
+        h('p', { class: 'text-xs text-gray-500 mb-2' }, 'Phiếu sẽ chuyển sang trạng thái "Chờ BĐH duyệt hiệu chỉnh". Sau khi Ban điều hành duyệt, phiếu sẽ quay về trạng thái Nháp.'),
+        h('textarea', {
+          class: 'w-full border border-gray-300 rounded-lg p-2 text-sm',
+          rows: 3,
+          placeholder: 'Nhập lý do xin hiệu chỉnh (không bắt buộc)...',
+          onInput: (ev) => { reason = ev.target.value }
+        })
+      ]),
+      okText: 'Gửi yêu cầu hiệu chỉnh',
+      cancelText: 'Hủy',
+      onOk: () => router.post(url, { reason }, {
+        preserveScroll: true,
+        onSuccess: () => {
+          showDetailDrawer.value = false
+          message.success('Đã gửi yêu cầu xin duyệt hiệu chỉnh tới Ban điều hành.')
+        }
+      })
+    })
+    return
+  }
+  router.post(url, {}, { preserveScroll: true, onSuccess: () => { showDetailDrawer.value = false } })
+}
 const deleteItem = (e) => router.delete(`/equipment/${e.id}?tab=${filters.value.tab}`)
 const deletePurchaseItem = (purchaseId, itemId) => {
   router.delete(`/equipment/${purchaseId}/items/${itemId}`, {

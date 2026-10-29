@@ -329,7 +329,8 @@ class Cost extends Model
     {
         return in_array($this->status, [
             'pending_management_approval',
-            'pending_accountant_approval'
+            'pending_accountant_approval',
+            'pending_management_revert'
         ]);
     }
 
@@ -589,7 +590,8 @@ class Cost extends Model
         }
 
         return $this->getModelStatusValue() === 'pending_management_approval' || 
-               $this->getModelStatusValue() === 'pending_accountant_approval';
+               $this->getModelStatusValue() === 'pending_accountant_approval' ||
+               $this->getModelStatusValue() === 'pending_management_revert';
     }
 
     // ==================================================================
@@ -635,7 +637,8 @@ class Cost extends Model
     {
         return $query->whereIn('status', [
             'pending_management_approval',
-            'pending_accountant_approval'
+            'pending_accountant_approval',
+            'pending_management_revert'
         ]);
     }
 
@@ -754,6 +757,7 @@ class Cost extends Model
             'approved' => 'approved',
             'pending_management_approval' => 'pending_management',
             'pending_accountant_approval' => 'pending_accountant',
+            'pending_management_revert' => 'pending_management_revert',
             'rejected' => 'rejected',
             'cancelled' => 'cancelled',
             default => 'draft',
@@ -795,6 +799,7 @@ class Cost extends Model
             'approved' => 'paid',
             'pending_management_approval' => 'pending_management_approval',
             'pending_accountant_approval' => 'pending_accountant_confirmation',
+            'pending_management_revert' => 'pending_management_revert',
             'rejected' => 'rejected',
             'cancelled' => 'cancelled',
             default => 'draft',

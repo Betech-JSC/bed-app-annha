@@ -501,7 +501,7 @@ class CrmApprovalController extends Controller
         $user = Auth::guard('admin')->user();
 
         // Enforce stage-specific permission checks
-        if ($bill->status === 'pending_management') {
+        if (in_array($bill->status, ['pending_management', 'pending_management_revert'])) {
             if (!$user->isSuperAdmin() && !$user->hasPermission(Permissions::COST_APPROVE_MANAGEMENT) && !$user->hasPermission(Permissions::MATERIAL_APPROVE_MANAGEMENT)) {
                 return back()->with('error', 'Bạn không có quyền duyệt phiếu vật tư ở trạng thái chờ Ban điều hành duyệt.');
             }
@@ -530,7 +530,7 @@ class CrmApprovalController extends Controller
         $user = Auth::guard('admin')->user();
 
         // Enforce stage-specific permission checks for rejection
-        if ($bill->status === 'pending_management') {
+        if (in_array($bill->status, ['pending_management', 'pending_management_revert'])) {
             if (!$user->isSuperAdmin() && !$user->hasPermission(Permissions::COST_APPROVE_MANAGEMENT) && !$user->hasPermission(Permissions::MATERIAL_APPROVE_MANAGEMENT)) {
                 return back()->with('error', 'Bạn không có quyền từ chối phiếu vật tư ở trạng thái chờ Ban điều hành duyệt.');
             }
@@ -555,7 +555,7 @@ class CrmApprovalController extends Controller
         $user = Auth::guard('admin')->user();
 
         // Enforce stage-specific permission checks
-        if ($payroll->status === 'pending_management') {
+        if (in_array($payroll->status, ['pending_management', 'pending_management_revert'])) {
             if (!$user->isSuperAdmin() && !$user->hasPermission(Permissions::COST_APPROVE_MANAGEMENT) && !$user->hasPermission(Permissions::HR_SALARY_MANAGE)) {
                 return back()->with('error', 'Bạn không có quyền duyệt phiếu lương ở trạng thái chờ Ban điều hành duyệt.');
             }
@@ -588,7 +588,7 @@ class CrmApprovalController extends Controller
         $user = Auth::guard('admin')->user();
 
         // Enforce stage-specific permission checks for rejection
-        if ($payroll->status === 'pending_management') {
+        if (in_array($payroll->status, ['pending_management', 'pending_management_revert'])) {
             if (!$user->isSuperAdmin() && !$user->hasPermission(Permissions::COST_APPROVE_MANAGEMENT) && !$user->hasPermission(Permissions::HR_SALARY_MANAGE)) {
                 return back()->with('error', 'Bạn không có quyền từ chối phiếu lương ở trạng thái chờ Ban điều hành duyệt.');
             }
@@ -802,7 +802,7 @@ class CrmApprovalController extends Controller
         $user = Auth::guard('admin')->user();
         $purchase = \App\Models\EquipmentPurchase::findOrFail($id);
 
-        if ($purchase->status !== 'pending_management') {
+        if (!in_array($purchase->status, ['pending_management', 'pending_management_revert'])) {
             return back()->with('error', 'Phiếu mua thiết bị không ở trạng thái chờ Ban điều hành duyệt. Trạng thái hiện tại: ' . ($purchase->status ?? 'Nháp'));
         }
 
@@ -1031,22 +1031,25 @@ class CrmApprovalController extends Controller
 
     private function formatSubPaymentItem(SubcontractorPayment $payment): array
     {
+        $stageStr = $payment->payment_stage ? " — {$payment->payment_stage}" : '';
         return [
             'id' => $payment->id,
             'type' => 'sub_payment',
             'type_label' => 'Thanh toán NTP',
-            'title' => 'Thanh toán: ' . ($payment->subcontractor->name ?? 'N/A'),
+            'title' => 'Thanh toán: ' . ($payment->subcontractor->name ?? 'N/A') . $stageStr,
             'subtitle' => ($payment->project->code ?? '') . ' - ' . ($payment->project->name ?? 'Dự án'),
             'amount' => (float) $payment->amount,
             'status' => $payment->status,
             'status_label' => match($payment->status) {
                 'pending_management_approval' => 'Chờ BĐH duyệt',
+                'pending_management_revert' => 'Chờ BĐH duyệt hiệu chỉnh',
                 'pending_accountant_confirmation' => 'Chờ KT xác nhận',
                 'paid' => 'Đã thanh toán',
                 default => $payment->status
             },
             'created_by' => $payment->creator->name ?? 'N/A',
             'created_at' => optional($payment->created_at)->format('d/m/Y H:i') ?? '',
+            'description' => $payment->description,
             'project_id' => $payment->project_id,
             'attachments' => $this->formatAttachments($payment->attachments),
             'attachments_count' => $payment->attachments->count(),
@@ -1093,6 +1096,7 @@ class CrmApprovalController extends Controller
                 'customer_pending_approval' => 'Chờ KH duyệt',
                 'customer_approved' => 'KH đã duyệt — Chờ trả tiền',
                 'customer_paid' => 'Chờ KT xác nhận',
+                'pending_management_revert' => 'Chờ BĐH duyệt hiệu chỉnh',
                 'confirmed', 'paid' => 'Đã xác nhận',
                 default => $payment->status
             },
@@ -1120,6 +1124,7 @@ class CrmApprovalController extends Controller
             'status' => $bill->status,
             'status_label' => match($bill->status) {
                 'pending_management' => 'Chờ BĐH duyệt',
+                'pending_management_revert' => 'Chờ BĐH duyệt hiệu chỉnh',
                 'pending_accountant' => 'Chờ KT xác nhận',
                 default => $bill->status
             },
@@ -1664,6 +1669,7 @@ class CrmApprovalController extends Controller
             'pending' => 'Chờ duyệt', 'supervisor_approved' => 'GS đã duyệt', 'project_manager_approved' => 'QLDA đã duyệt',
             'customer_approved' => 'KH đã duyệt', 'owner_approved' => 'CĐT đã duyệt', 'design_approved' => 'TK đã duyệt',
             'internal_approved' => 'Nội bộ đã duyệt', 'pending_management_approval' => 'Chờ BĐH duyệt',
+            'pending_management_revert' => 'Chờ BĐH duyệt hiệu chỉnh',
             'pending_accountant_approval' => 'Chờ KT xác nhận', 'pending_accountant' => 'Chờ KT xác nhận',
             'pending_accountant_confirmation' => 'Chờ KT xác nhận',
             'pending_customer_approval' => 'Chờ duyệt', 'customer_pending_approval' => 'Chờ duyệt',
@@ -1690,6 +1696,7 @@ class CrmApprovalController extends Controller
             'status' => $payroll->status,
             'status_label' => match($payroll->status) {
                 'pending_management' => 'Chờ BĐH duyệt',
+                'pending_management_revert' => 'Chờ BĐH duyệt hiệu chỉnh',
                 'pending_accountant' => 'Chờ KT xác nhận',
                 'approved' => 'Đã duyệt',
                 'rejected' => 'Bị từ chối',

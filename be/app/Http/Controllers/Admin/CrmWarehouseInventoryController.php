@@ -217,8 +217,11 @@ class CrmWarehouseInventoryController extends Controller
         $bill = MaterialBill::whereNull('project_id')->findOrFail($id);
         $billService = app(\App\Services\MaterialBillService::class);
         try {
-            $billService->revertToDraft($bill, auth()->user());
-            return back()->with('success', 'Đã hoàn duyệt phiếu mua vật tư.');
+            $billService->revertToDraft($bill, auth('admin')->user() ?? auth()->user(), $request->input('reason'));
+            $msg = $bill->status === 'pending_management_revert'
+                ? 'Đã gửi yêu cầu hiệu chỉnh chờ BĐH duyệt.'
+                : 'Đã hoàn duyệt phiếu mua vật tư.';
+            return back()->with('success', $msg);
         } catch (\Exception $e) {
             return back()->with('error', 'Lỗi: ' . $e->getMessage());
         }

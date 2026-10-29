@@ -253,7 +253,7 @@ class ProjectPayment extends Model
 
     public function isPendingApproval(): bool
     {
-        return in_array($this->status, ['customer_pending_approval', 'customer_paid']);
+        return in_array($this->status, ['customer_pending_approval', 'customer_paid', 'pending_management_revert']);
     }
 
     public function getApprovalResolvedStatus(): string

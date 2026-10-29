@@ -4011,6 +4011,19 @@
                 <a-tag :color="subPayStatusColors[p.status]" class="text-[10px] rounded-full mt-1">{{ subPayStatusLabels[p.status] || p.status }}</a-tag>
               </div>
             </div>
+            <div v-if="p.status === 'paid' || p.status === 'pending_management_revert'" class="mt-2 pt-2 border-t border-gray-200/60 flex justify-end gap-2" @click.stop>
+              <a-button v-if="p.status === 'paid' && (p.created_by === page.props.auth?.user?.id || can('subcontractor_payment.mark_paid') || can('cost.approve.accountant') || hasSystemPermission('subcontractor_payment.revert'))" size="small" danger ghost class="text-xs rounded-lg" @click.stop="revertSubPayment(subDetail, p)">
+                <ReloadOutlined /> Xin hiệu chỉnh
+              </a-button>
+              <template v-if="p.status === 'pending_management_revert' && can('subcontractor_payment.approve')">
+                <a-button size="small" type="primary" class="text-xs rounded-lg !bg-emerald-600 !border-emerald-600" @click.stop="approveSubPayment(subDetail, p)">
+                  <CheckCircleOutlined /> BĐH Duyệt hiệu chỉnh
+                </a-button>
+                <a-button size="small" danger ghost class="text-xs rounded-lg" @click.stop="openRejectSubPayModal({ ...p, subcontractor_id: subDetail.id })">
+                  Từ chối
+                </a-button>
+              </template>
+            </div>
           </div>
         </div>
         <div v-else class="text-center py-6 text-gray-400 italic text-sm">Chưa có lịch sử thanh toán</div>
@@ -4366,8 +4379,8 @@
             <template v-if="costDetailRecord.status === 'draft' && can('cost.submit')">
               <a-button type="primary" :loading="actionLoading[`submit-cost-${costDetailRecord.id}`]" @click="handleSubmitCost(costDetailRecord)"><SendOutlined /> Gửi duyệt</a-button>
             </template>
-            <template v-if="costDetailRecord.status === 'pending_management_approval' && can('cost.approve.management')">
-              <a-button type="primary" class="bg-green-600 border-green-600" @click="approveCostMgmt(costDetailRecord)">BĐH Duyệt</a-button>
+            <template v-if="['pending_management_approval', 'pending_management_revert'].includes(costDetailRecord.status) && can('cost.approve.management')">
+              <a-button type="primary" class="bg-green-600 border-green-600" @click="approveCostMgmt(costDetailRecord)">{{ costDetailRecord.status === 'pending_management_revert' ? 'BĐH Duyệt hiệu chỉnh' : 'BĐH Duyệt' }}</a-button>
               <a-button danger ghost @click="openRejectCostModal(costDetailRecord)">Từ chối</a-button>
             </template>
             <template v-if="costDetailRecord.status === 'pending_accountant_approval' && can('cost.approve.accountant')">
@@ -4375,14 +4388,14 @@
               <a-button danger ghost @click="openRejectCostModal(costDetailRecord)">Từ chối</a-button>
             </template>
 
-            <!-- Hoàn duyệt action -->
+            <!-- Hoàn duyệt / Xin hiệu chỉnh action -->
             <a-button v-slot:default v-if="
               (costDetailRecord.status === 'pending_management_approval' && (costDetailRecord.created_by === page.props.auth?.user?.id || hasSystemPermission('cost.revert'))) ||
               (costDetailRecord.status === 'pending_accountant_approval' && (can('cost.approve.management') || hasSystemPermission('cost.revert'))) ||
-              (costDetailRecord.status === 'approved' && hasSystemPermission('cost.revert'))
+              (costDetailRecord.status === 'approved' && (costDetailRecord.created_by === page.props.auth?.user?.id || can('cost.approve.accountant') || hasSystemPermission('cost.revert')))
             "
                       danger ghost @click="revertCostAction(costDetailRecord)">
-              <ReloadOutlined /> Hoàn duyệt
+              <ReloadOutlined /> {{ costDetailRecord.status === 'approved' ? 'Xin hiệu chỉnh' : 'Hoàn duyệt' }}
             </a-button>
           </template>
         </div>
@@ -4673,20 +4686,20 @@
             <template v-if="materialDetail.status === 'draft' && can('material.update')">
               <a-button type="primary" @click="submitBill(materialDetail)">Gửi duyệt</a-button>
             </template>
-            <template v-if="materialDetail.status === 'pending_management' && can('cost.approve.management')">
-              <a-button type="primary" class="bg-green-600 border-green-600" @click="approveBillManagement(materialDetail)">BĐH Duyệt</a-button>
+            <template v-if="['pending_management', 'pending_management_revert'].includes(materialDetail.status) && can('cost.approve.management')">
+              <a-button type="primary" class="bg-green-600 border-green-600" @click="approveBillManagement(materialDetail)">{{ materialDetail.status === 'pending_management_revert' ? 'BĐH Duyệt hiệu chỉnh' : 'BĐH Duyệt' }}</a-button>
               <a-button danger ghost @click="openRejectBillModal(materialDetail)">Từ chối</a-button>
             </template>
             <template v-if="materialDetail.status === 'pending_accountant' && can('cost.approve.accountant')">
               <a-button type="primary" class="bg-green-600 border-green-600" @click="approveBillAccountant(materialDetail)">KT Xác nhận</a-button>
               <a-button danger ghost @click="openRejectBillModal(materialDetail)">Từ chối</a-button>
             </template>
-            <!-- Hoàn duyệt phiếu vật liệu -->
+            <!-- Hoàn duyệt / Xin hiệu chỉnh phiếu vật liệu -->
             <a-button v-if="
               (materialDetail.status === 'pending_management' && (materialDetail.created_by === page.props.auth?.user?.id || hasSystemPermission('material.revert') || hasSystemPermission('cost.revert'))) ||
               (materialDetail.status === 'pending_accountant' && (can('cost.approve.management') || can('material.approve.management') || hasSystemPermission('material.revert') || hasSystemPermission('cost.revert'))) ||
-              (materialDetail.status === 'approved' && (hasSystemPermission('material.revert') || hasSystemPermission('cost.revert')))
-            " danger ghost @click="revertMaterialBillAction(materialDetail)">Hoàn duyệt</a-button>
+              (materialDetail.status === 'approved' && (materialDetail.created_by === page.props.auth?.user?.id || can('cost.approve.accountant') || hasSystemPermission('material.revert') || hasSystemPermission('cost.revert')))
+            " danger ghost @click="revertMaterialBillAction(materialDetail)"><ReloadOutlined /> {{ materialDetail.status === 'approved' ? 'Xin hiệu chỉnh' : 'Hoàn duyệt' }}</a-button>
           </template>
         </div>
       </div>
@@ -5014,14 +5027,14 @@
            <a-button @click="showRentalDetailDrawer = false">Đóng</a-button>
            <a-button v-if="selectedRental.status === 'draft' && can('equipment.update')" @click="openRentalModal(selectedRental)"><EditOutlined /> Sửa</a-button>
            <a-button v-if="selectedRental.status === 'draft' && can('equipment.update')" type="primary" @click="submitRental(selectedRental)">Gửi duyệt</a-button>
-           <a-button v-if="selectedRental.status === 'pending_management' && (can('cost.approve.management') || can('equipment.approve'))" type="primary" class="!bg-green-500 !border-green-500 hover:!bg-green-600" @click="approveRentalMgmt(selectedRental)"><CheckCircleOutlined /> BĐH Duyệt</a-button>
+           <a-button v-if="['pending_management', 'pending_management_revert'].includes(selectedRental.status) && (can('cost.approve.management') || can('equipment.approve'))" type="primary" class="!bg-green-500 !border-green-500 hover:!bg-green-600" @click="approveRentalMgmt(selectedRental)"><CheckCircleOutlined /> {{ selectedRental.status === 'pending_management_revert' ? 'BĐH Duyệt hiệu chỉnh' : 'BĐH Duyệt' }}</a-button>
             <a-tooltip v-if="selectedRental.status === 'pending_accountant' && (can('cost.approve.accountant') || can('equipment.approve'))" :title="!(selectedRental.attachments || []).filter(a => a.description !== 'after').length ? 'Thiếu chứng từ — Không thể xác nhận' : ''">
               <a-button type="primary" :disabled="!(selectedRental.attachments || []).filter(a => a.description !== 'after').length" @click="confirmRentalKT(selectedRental)"><CheckOutlined /> KT Xác nhận</a-button>
             </a-tooltip>
             <a-button v-if="selectedRental.status === 'in_use' && can('equipment.update')" type="primary" class="!bg-orange-500 !border-orange-500 hover:!bg-orange-600" @click="requestReturnRental(selectedRental)">Đánh dấu đã trả</a-button>
             <a-button v-if="selectedRental.status === 'pending_return' && (can('cost.approve.accountant') || can('equipment.approve'))" type="primary" @click="confirmReturnRentalAction(selectedRental)"><CheckOutlined /> KT Xác nhận trả</a-button>
-            <a-button v-if="['pending_management', 'pending_accountant', 'available', 'rejected'].includes(selectedRental.status) && hasSystemPermission('equipment.revert')" danger ghost @click="revertRentalAction && revertRentalAction(selectedRental)">Hoàn duyệt</a-button>
-            <a-popconfirm v-if="['pending_management','pending_accountant'].includes(selectedRental.status) && (can('cost.approve.management') || can('cost.approve.accountant') || can('equipment.approve'))" title="Từ chối phiếu thuê?" @confirm="rejectRental(selectedRental)">
+            <a-button v-if="['pending_management', 'pending_accountant', 'in_use', 'returned', 'completed', 'rejected'].includes(selectedRental.status) && (hasSystemPermission('equipment.revert') || can('equipment.update'))" danger ghost @click="revertRentalAction && revertRentalAction(selectedRental)">{{ ['in_use', 'returned', 'completed'].includes(selectedRental.status) ? 'Xin hiệu chỉnh' : 'Hoàn duyệt' }}</a-button>
+            <a-popconfirm v-if="['pending_management','pending_management_revert','pending_accountant'].includes(selectedRental.status) && (can('cost.approve.management') || can('cost.approve.accountant') || can('equipment.approve'))" title="Từ chối phiếu thuê?" @confirm="rejectRental(selectedRental)">
              <template #description>
                <a-input v-model:value="rejectReason" placeholder="Nhập lý do từ chối..." class="mt-2" />
              </template>
@@ -5261,8 +5274,8 @@
            <a-button v-if="selectedUsage.status === 'draft' && can('equipment.update')" type="primary" @click="submitUsage(selectedUsage)"><SendOutlined /> Gửi duyệt</a-button>
 
            <!-- Pending Management: BĐH duyệt / Từ chối -->
-           <a-button v-if="selectedUsage.status === 'pending_management' && can('cost.approve.management')" type="primary" class="!bg-green-500 !border-green-500 hover:!bg-green-600" @click="approveUsageManagement(selectedUsage)"><CheckCircleOutlined /> BĐH Duyệt</a-button>
-           <a-popconfirm v-if="selectedUsage.status === 'pending_management' && can('cost.approve.management')" title="Từ chối phiếu?" @confirm="rejectUsage(selectedUsage)" ok-text="Từ chối" cancel-text="Hủy">
+           <a-button v-if="['pending_management', 'pending_management_revert'].includes(selectedUsage.status) && can('cost.approve.management')" type="primary" class="!bg-green-500 !border-green-500 hover:!bg-green-600" @click="approveUsageManagement(selectedUsage)"><CheckCircleOutlined /> {{ selectedUsage.status === 'pending_management_revert' ? 'BĐH Duyệt hiệu chỉnh' : 'BĐH Duyệt' }}</a-button>
+           <a-popconfirm v-if="['pending_management', 'pending_management_revert'].includes(selectedUsage.status) && can('cost.approve.management')" title="Từ chối phiếu?" @confirm="rejectUsage(selectedUsage)" ok-text="Từ chối" cancel-text="Hủy">
              <template #description>
                <a-input v-model:value="rejectReason" placeholder="Nhập lý do từ chối..." class="mt-2" />
              </template>
@@ -5285,6 +5298,9 @@
 
            <!-- Pending Return: Xác nhận trả -->
            <a-button v-if="selectedUsage.status === 'pending_return'" type="primary" @click="confirmReturn(selectedUsage)"><CheckOutlined /> Xác nhận trả</a-button>
+
+           <!-- Hoàn duyệt / Xin hiệu chỉnh -->
+           <a-button v-if="['pending_management', 'pending_accountant', 'in_use', 'returned', 'rejected'].includes(selectedUsage.status) && (hasSystemPermission('equipment.revert') || can('equipment.update'))" danger ghost @click="revertUsageAction && revertUsageAction(selectedUsage)">{{ ['in_use', 'returned'].includes(selectedUsage.status) ? 'Xin hiệu chỉnh' : 'Hoàn duyệt' }}</a-button>
          </div>
       </div>
     </div>
@@ -6287,9 +6303,15 @@
              <a-button danger ghost @click="openRejectPaymentModal(paymentDetailRecord)">Từ chối</a-button>
           </template>
 
-          <!-- Hoàn duyệt: Khi đã gửi phiếu xong (không còn ở trạng thái nháp) -->
-          <template v-if="paymentDetailRecord.status !== 'draft' && hasSystemPermission('payment.revert')">
-             <a-button danger ghost @click="revertPaymentAction(paymentDetailRecord)"><ReloadOutlined /> Hoàn duyệt</a-button>
+          <!-- Management: Approve/Reject revert -->
+          <template v-if="paymentDetailRecord.status === 'pending_management_revert' && (can('cost.approve.management') || can('payment.approve'))">
+             <a-button type="primary" class="bg-green-600 border-green-600" @click="revertPaymentAction(paymentDetailRecord)"><CheckCircleOutlined /> BĐH Duyệt hiệu chỉnh</a-button>
+             <a-button danger ghost @click="openRejectPaymentModal(paymentDetailRecord)">Từ chối</a-button>
+          </template>
+
+          <!-- Hoàn duyệt / Xin hiệu chỉnh: Khi đã gửi phiếu xong (không còn ở trạng thái nháp) -->
+          <template v-if="!['draft', 'pending_management_revert'].includes(paymentDetailRecord.status) && (hasSystemPermission('payment.revert') || can('payment.update'))">
+             <a-button danger ghost @click="revertPaymentAction(paymentDetailRecord)"><ReloadOutlined /> {{ ['paid', 'confirmed'].includes(paymentDetailRecord.status) ? 'Xin hiệu chỉnh' : 'Hoàn duyệt' }}</a-button>
           </template>
         </div>
       </div>
@@ -6497,8 +6519,11 @@
             <a-popconfirm v-if="subPaymentDetail.status === 'draft' && can('subcontractor_payment.delete')" title="Xóa phiếu này?" @confirm="deleteSubPayment(subPaymentDetail.subcontractor || subDetail, subPaymentDetail); showSubPaymentDetailDrawer = false">
                <a-button type="text" danger class="rounded-lg"><DeleteOutlined /> Xóa</a-button>
             </a-popconfirm>
-            <a-button v-if="['pending_management_approval', 'pending_accountant_confirmation'].includes(subPaymentDetail.status) && hasSystemPermission('subcontractor_payment.revert')" type="text" danger class="rounded-lg" @click="revertSubPayment(subPaymentDetail.subcontractor || subDetail, subPaymentDetail); showSubPaymentDetailDrawer = false">
-               <ReloadOutlined /> Hoàn duyệt
+            <a-button v-if="
+              (['pending_management_approval', 'pending_accountant_confirmation'].includes(subPaymentDetail.status) && (subPaymentDetail.created_by === page.props.auth?.user?.id || hasSystemPermission('subcontractor_payment.revert'))) ||
+              (subPaymentDetail.status === 'paid' && (subPaymentDetail.created_by === page.props.auth?.user?.id || can('subcontractor_payment.mark_paid') || can('cost.approve.accountant') || hasSystemPermission('subcontractor_payment.revert')))
+            " type="text" danger class="rounded-lg" @click="revertSubPayment(subPaymentDetail.subcontractor || subDetail, subPaymentDetail); showSubPaymentDetailDrawer = false">
+               <ReloadOutlined /> {{ subPaymentDetail.status === 'paid' ? 'Xin hiệu chỉnh' : 'Hoàn duyệt' }}
             </a-button>
           </div>
 
@@ -6514,8 +6539,8 @@
                  <a-button type="primary" class="rounded-lg shadow-sm">Gửi duyệt</a-button>
               </a-popconfirm>
               
-              <template v-if="subPaymentDetail.status === 'pending_management_approval' && can('subcontractor_payment.approve')">
-                 <a-button type="primary" class="rounded-lg !bg-green-500 !border-green-500 shadow-sm shadow-green-500/20" @click="approveSubPayment(subPaymentDetail.subcontractor || subDetail, subPaymentDetail)"><CheckCircleOutlined /> Duyệt phiếu</a-button>
+              <template v-if="['pending_management_approval', 'pending_management_revert'].includes(subPaymentDetail.status) && can('subcontractor_payment.approve')">
+                 <a-button type="primary" class="rounded-lg !bg-green-500 !border-green-500 shadow-sm shadow-green-500/20" @click="approveSubPayment(subPaymentDetail.subcontractor || subDetail, subPaymentDetail)"><CheckCircleOutlined /> {{ subPaymentDetail.status === 'pending_management_revert' ? 'BĐH Duyệt hiệu chỉnh' : 'Duyệt phiếu' }}</a-button>
                  <a-button danger ghost class="rounded-lg" @click="openRejectSubPayModal(subPaymentDetail)">Từ chối</a-button>
               </template>
               
@@ -8583,15 +8608,20 @@
           <a-button v-if="maintenanceDetail.status === 'draft' && can('warranty.update')" type="primary" @click="submitMaintenanceForApproval(maintenanceDetail)">
             <template #icon><SendOutlined /></template>Gửi KH duyệt
           </a-button>
-          <!-- Pending Customer → Approve / Reject -->
-          <template v-if="maintenanceDetail.status === 'pending_customer' && can('warranty.approve')">
+          <!-- Pending Customer / Revert → Approve / Reject -->
+          <template v-if="['pending_customer', 'pending_management_revert'].includes(maintenanceDetail.status) && can('warranty.approve')">
             <a-button type="primary" class="bg-green-600 border-green-600" @click="approveMaintenanceRecord(maintenanceDetail)">
-              <template #icon><CheckCircleOutlined /></template>Duyệt
+              <template #icon><CheckCircleOutlined /></template>{{ maintenanceDetail.status === 'pending_management_revert' ? 'BĐH Duyệt hiệu chỉnh' : 'Duyệt' }}
             </a-button>
             <a-button danger ghost @click="rejectMaintenanceRecord(maintenanceDetail)">
               <template #icon><CloseCircleOutlined /></template>Từ chối
             </a-button>
           </template>
+          <!-- Revert / Request Adjustment -->
+          <a-button v-if="['pending_customer', 'approved', 'rejected'].includes(maintenanceDetail.status) && (hasSystemPermission('warranty.revert') || can('warranty.update'))"
+                    danger ghost @click="revertProjectMaintenanceAction(maintenanceDetail)">
+            <ReloadOutlined /> {{ maintenanceDetail.status === 'approved' ? 'Xin hiệu chỉnh' : 'Hoàn duyệt' }}
+          </a-button>
         </div>
       </div>
     </div>
@@ -8609,8 +8639,8 @@
             <div class="text-lg font-bold text-gray-800">Bảo hành dự án</div>
           </div>
         </div>
-        <a-tag :color="warrantyDetail.status === 'approved' ? 'green' : warrantyDetail.status === 'rejected' ? 'red' : warrantyDetail.status === 'pending_customer' ? 'orange' : 'default'" class="rounded-full px-4 py-1 text-xs font-semibold">
-          {{ warrantyDetail.status === 'approved' ? 'Đã duyệt' : warrantyDetail.status === 'rejected' ? 'Từ chối' : warrantyDetail.status === 'pending_customer' ? 'Chờ KH duyệt' : 'Nháp' }}
+        <a-tag :color="maintenanceStatusColors[warrantyDetail.status] || 'default'" class="rounded-full px-4 py-1 text-xs font-semibold">
+          {{ maintenanceStatusLabels[warrantyDetail.status] || warrantyDetail.status }}
         </a-tag>
       </div>
 
@@ -8666,10 +8696,14 @@
           </a-button>
         </div>
         <div class="flex gap-2">
-          <template v-if="warrantyDetail.status === 'draft' && can('warranty.approve')">
-            <a-button type="primary" class="bg-green-600 border-green-600" @click="approveWarranty(warrantyDetail)">Duyệt</a-button>
+          <template v-if="['draft', 'pending_customer', 'pending_management_revert'].includes(warrantyDetail.status) && can('warranty.approve')">
+            <a-button type="primary" class="bg-green-600 border-green-600" @click="approveWarranty(warrantyDetail)">{{ warrantyDetail.status === 'pending_management_revert' ? 'BĐH Duyệt hiệu chỉnh' : 'Duyệt' }}</a-button>
             <a-button danger ghost @click="rejectWarranty(warrantyDetail)">Từ chối</a-button>
           </template>
+          <a-button v-if="['pending_customer', 'approved', 'rejected'].includes(warrantyDetail.status) && (hasSystemPermission('warranty.revert') || can('warranty.update'))"
+                    danger ghost @click="revertProjectWarrantyAction(warrantyDetail)">
+            <ReloadOutlined /> {{ warrantyDetail.status === 'approved' ? 'Xin hiệu chỉnh' : 'Hoàn duyệt' }}
+          </a-button>
         </div>
       </div>
     </div>
@@ -8679,7 +8713,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, reactive, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, computed, watch, reactive, onMounted, onBeforeUnmount, nextTick, h } from 'vue'
 import { Head, router, usePage } from '@inertiajs/vue3'
 import CrmLayout from '@/Layouts/CrmLayout.vue'
 import { message, Modal, notification } from 'ant-design-vue'
@@ -9766,7 +9800,7 @@ const filteredCosts = computed(() => {
 
   // Status filter
   if (costStatusFilter.value === 'pending') {
-    c = c.filter(c => ['pending_management_approval', 'pending_accountant_approval'].includes(c.status))
+    c = c.filter(c => ['pending_management_approval', 'pending_accountant_approval', 'pending_management_revert'].includes(c.status))
   } else if (costStatusFilter.value !== 'all') {
     c = c.filter(item => item.status === costStatusFilter.value)
   }
@@ -10232,21 +10266,21 @@ const loadFinanceData = async () => {
 // Status maps
 const statusLabels = { planning: 'Lập kế hoạch', in_progress: 'Đang thi công', completed: 'Hoàn thành', cancelled: 'Đã hủy' }
 const statusColors = { planning: 'blue', in_progress: 'processing', completed: 'green', cancelled: 'red' }
-const costStatusLabels = { draft: 'Nháp', pending: 'Chờ duyệt', pending_management_approval: 'Chờ BĐH duyệt', pending_accountant_approval: 'Chờ KT xác nhận', approved: 'Đã thanh toán', rejected: 'Từ chối', cancelled: 'Đã hủy' }
-const costStatusColors = { draft: 'default', pending: 'orange', pending_management_approval: 'orange', pending_accountant_approval: 'blue', approved: 'green', rejected: 'red', cancelled: 'red' }
+const costStatusLabels = { draft: 'Nháp', pending: 'Chờ duyệt', pending_management_approval: 'Chờ BĐH duyệt', pending_accountant_approval: 'Chờ KT xác nhận', pending_management_revert: 'Chờ BĐH duyệt hiệu chỉnh', approved: 'Đã thanh toán', rejected: 'Từ chối', cancelled: 'Đã hủy' }
+const costStatusColors = { draft: 'default', pending: 'orange', pending_management_approval: 'orange', pending_accountant_approval: 'blue', pending_management_revert: 'orange', approved: 'green', rejected: 'red', cancelled: 'red' }
 const severityColors = { low: 'green', medium: 'orange', major: 'red', critical: 'volcano', high: 'red' }
 const severityLabels = { low: 'Thấp', medium: 'Trung bình', major: 'Nghiêm trọng', critical: 'Rất nghiêm trọng', high: 'Cao' }
 const subProgressLabels = { not_started: 'Chưa bắt đầu', in_progress: 'Đang thi công', completed: 'Hoàn thành', delayed: 'Chậm tiến độ' }
 const subProgressColors = { not_started: 'default', in_progress: 'processing', completed: 'green', delayed: 'red' }
-const subPayStatusLabels = { draft: 'Nháp', pending_management_approval: 'Chờ BĐH duyệt', pending_accountant_confirmation: 'Chờ KT xác nhận', paid: 'Đã thanh toán', rejected: 'Từ chối', cancelled: 'Đã hủy' }
-const subPayStatusColors = { draft: 'default', pending_management_approval: 'orange', pending_accountant_confirmation: 'blue', paid: 'green', rejected: 'red', cancelled: 'red' }
+const subPayStatusLabels = { draft: 'Nháp', pending_management_approval: 'Chờ BĐH duyệt', pending_accountant_confirmation: 'Chờ KT xác nhận', pending_management_revert: 'Chờ BĐH duyệt hiệu chỉnh', paid: 'Đã thanh toán', rejected: 'Từ chối', cancelled: 'Đã hủy' }
+const subPayStatusColors = { draft: 'default', pending_management_approval: 'orange', pending_accountant_confirmation: 'blue', pending_management_revert: 'orange', paid: 'green', rejected: 'red', cancelled: 'red' }
 const subPayMethodLabels = { bank_transfer: 'Chuyển khoản', cash: 'Tiền mặt', check: 'Séc', other: 'Khác' }
 const acStatusLabels = { draft: 'Nháp', pending: 'Chờ duyệt', pending_approval: 'Chờ duyệt', customer_paid: 'Đã thanh toán', approved: 'Đã duyệt', confirmed: 'Đã duyệt', rejected: 'Từ chối', cancelled: 'Đã hủy' }
 const acStatusColors = { draft: 'default', pending: 'orange', pending_approval: 'orange', customer_paid: 'green', approved: 'green', confirmed: 'green', rejected: 'red', cancelled: 'red' }
 const contractStatusLabels = { draft: 'Nháp', pending_customer_approval: 'Chờ KH duyệt', pending_management_approval: 'Chờ BĐH duyệt', pending_accountant_approval: 'Chờ KT xác nhận', active: 'Đang hiệu lực', approved: 'Đã duyệt', confirmed: 'Đã xác nhận', signed: 'Đã ký', rejected: 'Từ chối', expired: 'Hết hạn', terminated: 'Đã thanh lý', cancelled: 'Đã hủy', completed: 'Hoàn thành' }
 const contractStatusColors = { draft: 'default', pending_customer_approval: 'orange', pending_management_approval: 'orange', pending_accountant_approval: 'blue', active: 'green', approved: 'green', confirmed: 'cyan', signed: 'geekblue', rejected: 'red', expired: 'orange', terminated: 'red', cancelled: 'red', completed: 'green' }
-const paymentStatusLabelsMap = { draft: 'Nháp', pending: 'Chờ gửi y/c', customer_paid: 'Chờ KT xác nhận', customer_pending_approval: 'Chờ KH duyệt', customer_approved: 'Đã duyệt (Chờ TT)', confirmed: 'Đã thanh toán', paid: 'Đã thanh toán', partial: 'TT 1 phần', completed: 'Hoàn tất', overdue: 'Quá hạn', rejected: 'Bị từ chối', customer_rejected: 'Bị KH từ chối' }
-const paymentTagColors = { draft: 'default', pending: 'default', customer_paid: 'orange', customer_pending_approval: 'gold', customer_approved: 'processing', confirmed: 'success', paid: 'success', partial: 'blue', completed: 'success', overdue: 'error', rejected: 'error', customer_rejected: 'error' }
+const paymentStatusLabelsMap = { draft: 'Nháp', pending: 'Chờ gửi y/c', customer_paid: 'Chờ KT xác nhận', customer_pending_approval: 'Chờ KH duyệt', customer_approved: 'Đã duyệt (Chờ TT)', pending_management_revert: 'Chờ BĐH duyệt hiệu chỉnh', confirmed: 'Đã thanh toán', paid: 'Đã thanh toán', partial: 'TT 1 phần', completed: 'Hoàn tất', overdue: 'Quá hạn', rejected: 'Bị từ chối', customer_rejected: 'Bị KH từ chối' }
+const paymentTagColors = { draft: 'default', pending: 'default', customer_paid: 'orange', customer_pending_approval: 'gold', customer_approved: 'processing', pending_management_revert: 'warning', confirmed: 'success', paid: 'success', partial: 'blue', completed: 'success', overdue: 'error', rejected: 'error', customer_rejected: 'error' }
 const defectStatusLabels = { open: 'Mới', in_progress: 'Đang sửa lỗi', rejected: 'Chưa đạt', fixed: 'Đã sửa', verified: 'Đã xác nhận', closed: 'Đã đóng' }
 const defectStatusColors = { open: 'red', in_progress: 'processing', rejected: 'red', fixed: 'green', verified: 'cyan', closed: 'default' }
 const crStatusLabels = { draft: 'Nháp', pending: 'Chờ duyệt', approved: 'Đã duyệt', rejected: 'Từ chối', implemented: 'Đã triển khai', cancelled: 'Đã hủy' }
@@ -10886,16 +10920,8 @@ const confirmRejectSubPay = () => {
   })
 }
 const revertCostAction = (c) => {
-  let content = 'Dữ liệu này sẽ được đưa về trạng thái Nháp để bạn có thể chỉnh sửa hoặc xóa. Bạn có chắc chắn muốn thực hiện?';
-  if (c.status === 'approved') {
-    content = 'Dữ liệu này sẽ được đưa về trạng thái Chờ kế toán xác nhận. Bạn có chắc chắn muốn thực hiện?';
-  }
-  Modal.confirm({
-    title: 'Xác nhận hoàn duyệt',
-    content: content,
-    okText: 'Đồng ý',
-    cancelText: 'Hủy',
-    onOk: () => router.post(`/projects/${props.project.id}/costs/${c.id}/revert`, {}, loadingOptions(`revert-cost-${c.id}`))
+  promptRevertWithReason(c.status === 'approved', 'Phiếu chi phí này', (reason) => {
+    router.post(`/projects/${props.project.id}/costs/${c.id}/revert`, { reason }, loadingOptions(`revert-cost-${c.id}`))
   })
 }
 const cancelCostAction = (c) => {
@@ -12278,12 +12304,8 @@ const rejectSubPayment = (sub, p) => router.post(`/projects/${props.project.id}/
 // confirmSubPayment is moved up to use unified modal logic
 const deleteSubPayment = (sub, p) => router.delete(`/projects/${props.project.id}/subcontractors/${sub.id}/payments/${p.id}`, loadingOptions(`delete-subpay-${p.id}`, { preserveScroll: true }))
 const revertSubPayment = (sub, p) => {
-  Modal.confirm({
-    title: 'Xác nhận hoàn duyệt',
-    content: 'Phiếu thanh toán này sẽ được đưa về trạng thái Nháp để bạn có thể chỉnh sửa hoặc xóa. Bạn có chắc chắn muốn thực hiện?',
-    okText: 'Đồng ý',
-    cancelText: 'Hủy',
-    onOk: () => router.post(`/projects/${props.project.id}/subcontractors/${sub.id}/payments/${p.id}/revert`, {}, loadingOptions(`revert-subpay-${p.id}`, { preserveScroll: true }))
+  promptRevertWithReason(p.status === 'paid', 'Phiếu thanh toán thầu phụ', (reason) => {
+    router.post(`/projects/${props.project.id}/subcontractors/${sub.id}/payments/${p.id}/revert`, { reason }, loadingOptions(`revert-subpay-${p.id}`, { preserveScroll: true }))
   })
 }
 
@@ -13126,10 +13148,10 @@ const billCols = [
 ]
 
 const billStatusLabel = (s) => ({
-  draft: 'Nháp', pending_management: 'Chờ BĐH', pending_accountant: 'Chờ KT', approved: 'Đã duyệt', rejected: 'Từ chối', cancelled: 'Đã hủy'
+  draft: 'Nháp', pending_management: 'Chờ BĐH', pending_accountant: 'Chờ KT', pending_management_revert: 'Chờ BĐH duyệt hiệu chỉnh', approved: 'Đã duyệt', rejected: 'Từ chối', cancelled: 'Đã hủy'
 }[s] || s)
 const billStatusColor = (s) => ({
-  draft: 'default', pending_management: 'processing', pending_accountant: 'warning', approved: 'success', rejected: 'error', cancelled: 'error'
+  draft: 'default', pending_management: 'processing', pending_accountant: 'warning', pending_management_revert: 'warning', approved: 'success', rejected: 'error', cancelled: 'error'
 }[s] || 'default')
 
 const getMaterialGroups = (bill) => {
@@ -13535,11 +13557,11 @@ const eqStatusLabel = (s) => ({ available: 'Sẵn sàng', in_use: 'Đang dùng',
 const eqStatusColor = (s) => ({ available: 'green', in_use: 'blue', maintenance: 'orange', retired: 'default' }[s] || 'default')
 const eqTypeLabel = (t) => ({ owned: 'Có sẵn', rented: 'Thuê', leased: 'Thuê dài hạn' }[t] || t)
 
-const eqWorkflowLabel = (s) => ({ draft: 'Nháp', pending_management: 'Chờ BĐH', pending_accountant: 'Chờ KT', completed: 'Hoàn tất', in_use: 'Đang dùng', pending_return: 'Chờ xác nhận trả', returned: 'Đã hoàn trả', rejected: 'Từ chối' }[s] || s)
-const eqWorkflowColor = (s) => ({ draft: 'default', pending_management: 'orange', pending_accountant: 'blue', completed: 'green', in_use: 'geekblue', pending_return: 'purple', returned: 'cyan', rejected: 'red' }[s] || 'default')
+const eqWorkflowLabel = (s) => ({ draft: 'Nháp', pending_management: 'Chờ BĐH', pending_management_revert: 'Chờ BĐH duyệt hiệu chỉnh', pending_accountant: 'Chờ KT', completed: 'Hoàn tất', in_use: 'Đang dùng', pending_return: 'Chờ xác nhận trả', returned: 'Đã hoàn trả', rejected: 'Từ chối' }[s] || s)
+const eqWorkflowColor = (s) => ({ draft: 'default', pending_management: 'orange', pending_management_revert: 'orange', pending_accountant: 'blue', completed: 'green', in_use: 'geekblue', pending_return: 'purple', returned: 'cyan', rejected: 'red' }[s] || 'default')
 
-const usageStatusLabel = (s) => ({ draft: 'Nháp', pending_management: 'Chờ BĐH', pending_accountant: 'Chờ KT', approved: 'Đã duyệt', in_use: 'Đang dùng', pending_return: 'Chờ trả', returned: 'Đã trả', rejected: 'Từ chối', pending_receive: 'Chờ nhận' }[s] || s)
-const usageStatusColor = (s) => ({ draft: 'default', pending_management: 'orange', pending_accountant: 'blue', approved: 'cyan', in_use: 'geekblue', pending_return: 'purple', returned: 'green', rejected: 'red', pending_receive: 'orange' }[s] || 'default')
+const usageStatusLabel = (s) => ({ draft: 'Nháp', pending_management: 'Chờ BĐH', pending_management_revert: 'Chờ BĐH duyệt hiệu chỉnh', pending_accountant: 'Chờ KT', approved: 'Đã duyệt', in_use: 'Đang dùng', pending_return: 'Chờ trả', returned: 'Đã trả', rejected: 'Từ chối', pending_receive: 'Chờ nhận' }[s] || s)
+const usageStatusColor = (s) => ({ draft: 'default', pending_management: 'orange', pending_management_revert: 'orange', pending_accountant: 'blue', approved: 'cyan', in_use: 'geekblue', pending_return: 'purple', returned: 'green', rejected: 'red', pending_receive: 'orange' }[s] || 'default')
 
 const eqSubTab = ref('rental')
 const matSubTab = ref('bills')
@@ -13859,8 +13881,8 @@ const maintenanceDetail = ref(null)
 const openMaintenanceDetail = (m) => { maintenanceDetail.value = m; showMaintenanceDetailDrawer.value = true }
 
 // Status labels & colors
-const maintenanceStatusLabels = { draft: 'Nháp', pending_customer: 'Chờ KH duyệt', approved: 'Đã duyệt', rejected: 'Từ chối' }
-const maintenanceStatusColors = { draft: 'default', pending_customer: 'orange', approved: 'green', rejected: 'red' }
+const maintenanceStatusLabels = { draft: 'Nháp', pending_customer: 'Chờ KH duyệt', pending_management_revert: 'Chờ BĐH duyệt hiệu chỉnh', approved: 'Đã duyệt', rejected: 'Từ chối' }
+const maintenanceStatusColors = { draft: 'default', pending_customer: 'orange', pending_management_revert: 'orange', approved: 'green', rejected: 'red' }
 
 const maintenanceCols = [
   { title: 'Ngày bảo trì', key: 'maintenance_date', width: 130 },
@@ -14009,6 +14031,27 @@ const deleteMaintenance = (m) => {
 }
 
 // ============ REVERT WORKFLOW ACTIONS ============
+function promptRevertWithReason(isRequestRevert, itemLabel, onConfirm) {
+  const reasonRef = ref('')
+  Modal.confirm({
+    title: isRequestRevert ? 'Xin duyệt hiệu chỉnh phiếu' : 'Xác nhận hoàn duyệt',
+    content: isRequestRevert
+      ? h('div', { class: 'space-y-2 mt-2' }, [
+          h('div', { class: 'text-sm text-gray-600' }, `${itemLabel} đã hoàn tất thanh toán/duyệt. Gửi yêu cầu để Ban điều hành duyệt đưa về trạng thái Nháp?`),
+          h('textarea', {
+            class: 'w-full border border-gray-300 rounded-lg p-2 text-sm focus:outline-none focus:border-blue-500',
+            rows: 3,
+            placeholder: 'Nhập lý do xin hiệu chỉnh (không bắt buộc)...',
+            onInput: (e) => { reasonRef.value = e.target.value }
+          })
+        ])
+      : `${itemLabel} sẽ được đưa về trạng thái Nháp để bạn có thể chỉnh sửa hoặc xóa. Bạn có chắc chắn muốn thực hiện?`,
+    okText: isRequestRevert ? 'Gửi yêu cầu' : 'Đồng ý',
+    cancelText: 'Hủy',
+    onOk: () => onConfirm(reasonRef.value),
+  })
+}
+
 const canRevert = (record) => {
   const user = props.auth.user
   const isSuperAdmin = method_exists(user, 'isSuperAdmin') ? user.isSuperAdmin() : (user.is_admin || user.role === 'admin')
@@ -14050,74 +14093,46 @@ const revertACAction = (ac) => {
 }
 
 const revertMaterialBillAction = (bill) => {
-  let content = 'Phiếu vật tư sẽ được đưa về trạng thái Nháp để bạn có thể chỉnh sửa hoặc xóa. Bạn có chắc chắn muốn thực hiện?';
-  if (bill.status === 'approved') {
-    content = 'Phiếu vật tư sẽ được đưa về trạng thái Chờ kế toán xác nhận. Bạn có chắc chắn muốn thực hiện?';
-  }
-  Modal.confirm({
-    title: 'Xác nhận hoàn duyệt',
-    content: content,
-    okText: 'Đồng ý',
-    cancelText: 'Hủy',
-    onOk: () => {
-      router.post(`/projects/${props.project.id}/material-bills/${bill.id}/revert`, {}, {
-        preserveScroll: true,
-        onSuccess: () => { 
-          if (showMaterialDetailDrawer.value) showMaterialDetailDrawer.value = false 
-        },
-      })
-    }
+  promptRevertWithReason(bill.status === 'approved', 'Phiếu vật tư', (reason) => {
+    router.post(`/projects/${props.project.id}/material-bills/${bill.id}/revert`, { reason }, {
+      preserveScroll: true,
+      onSuccess: () => { 
+        if (showMaterialDetailDrawer.value) showMaterialDetailDrawer.value = false 
+      },
+    })
   })
 }
 
 const revertRentalAction = (rental) => {
-  Modal.confirm({
-    title: 'Xác nhận hoàn duyệt',
-    content: 'Phiếu thuê thiết bị sẽ được đưa về trạng thái Nháp để bạn có thể chỉnh sửa. Bạn có chắc chắn muốn thực hiện?',
-    okText: 'Đồng ý',
-    cancelText: 'Hủy',
-    onOk: () => {
-      router.post(`/projects/${props.project.id}/equipment-rentals/${rental.id}/revert`, {}, {
-        preserveScroll: true,
-        onSuccess: () => { 
-          if (showRentalDetailDrawer.value) showRentalDetailDrawer.value = false 
-        },
-      })
-    }
+  promptRevertWithReason(['in_use', 'returned', 'completed'].includes(rental.status), 'Phiếu thuê thiết bị', (reason) => {
+    router.post(`/projects/${props.project.id}/equipment-rentals/${rental.id}/revert`, { reason }, {
+      preserveScroll: true,
+      onSuccess: () => { 
+        if (showRentalDetailDrawer.value) showRentalDetailDrawer.value = false 
+      },
+    })
   })
 }
 
 const revertPurchaseAction = (purchase) => {
-  Modal.confirm({
-    title: 'Xác nhận hoàn duyệt',
-    content: 'Phiếu mua thiết bị sẽ được đưa về trạng thái Nháp để bạn có thể chỉnh sửa. Bạn có chắc chắn muốn thực hiện?',
-    okText: 'Đồng ý',
-    cancelText: 'Hủy',
-    onOk: () => {
-      router.post(`/projects/${props.project.id}/equipment-purchases/${purchase.id}/revert`, {}, {
-        preserveScroll: true,
-        onSuccess: () => { 
-          if (showPurchaseDetailDrawer.value) showPurchaseDetailDrawer.value = false 
-        },
-      })
-    }
+  promptRevertWithReason(purchase.status === 'completed', 'Phiếu mua thiết bị', (reason) => {
+    router.post(`/projects/${props.project.id}/equipment-purchases/${purchase.id}/revert`, { reason }, {
+      preserveScroll: true,
+      onSuccess: () => { 
+        if (showPurchaseDetailDrawer.value) showPurchaseDetailDrawer.value = false 
+      },
+    })
   })
 }
 
 const revertUsageAction = (usage) => {
-  Modal.confirm({
-    title: 'Xác nhận hoàn duyệt',
-    content: 'Phiếu mượn thiết bị sẽ được đưa về trạng thái Nháp để bạn có thể chỉnh sửa. Bạn có chắc chắn muốn thực hiện?',
-    okText: 'Đồng ý',
-    cancelText: 'Hủy',
-    onOk: () => {
-      router.post(`/projects/${props.project.id}/asset-usages/${usage.id}/revert`, {}, {
-        preserveScroll: true,
-        onSuccess: () => { 
-          if (showUsageDetailDrawer.value) showUsageDetailDrawer.value = false 
-        },
-      })
-    }
+  promptRevertWithReason(['in_use', 'returned'].includes(usage.status), 'Phiếu mượn thiết bị', (reason) => {
+    router.post(`/projects/${props.project.id}/asset-usages/${usage.id}/revert`, { reason }, {
+      preserveScroll: true,
+      onSuccess: () => { 
+        if (showUsageDetailDrawer.value) showUsageDetailDrawer.value = false 
+      },
+    })
   })
 }
 
@@ -14139,36 +14154,24 @@ const revertChangeRequestAction = (cr) => {
 }
 
 const revertProjectWarrantyAction = (w) => {
-  Modal.confirm({
-    title: 'Xác nhận hoàn duyệt',
-    content: 'Phiếu bảo hành sẽ được đưa về trạng thái Nháp để bạn có thể chỉnh sửa. Bạn có chắc chắn muốn thực hiện?',
-    okText: 'Đồng ý',
-    cancelText: 'Hủy',
-    onOk: () => {
-      router.post(`/projects/${props.project.id}/warranties/${w.uuid}/revert`, {}, {
-        preserveScroll: true,
-        onSuccess: () => { 
-          if (showWarrantyDetailDrawer.value) showWarrantyDetailDrawer.value = false 
-        },
-      })
-    }
+  promptRevertWithReason(w.status === 'approved', 'Phiếu bảo hành', (reason) => {
+    router.post(`/projects/${props.project.id}/warranties/${w.uuid}/revert`, { reason }, {
+      preserveScroll: true,
+      onSuccess: () => { 
+        if (showWarrantyDetailDrawer.value) showWarrantyDetailDrawer.value = false 
+      },
+    })
   })
 }
 
 const revertProjectMaintenanceAction = (m) => {
-  Modal.confirm({
-    title: 'Xác nhận hoàn duyệt',
-    content: 'Phiếu bảo trì sẽ được đưa về trạng thái Nháp để bạn có thể chỉnh sửa. Bạn có chắc chắn muốn thực hiện?',
-    okText: 'Đồng ý',
-    cancelText: 'Hủy',
-    onOk: () => {
-      router.post(`/projects/${props.project.id}/maintenances/${m.uuid}/revert`, {}, {
-        preserveScroll: true,
-        onSuccess: () => { 
-          if (showMaintenanceDetailDrawer.value) showMaintenanceDetailDrawer.value = false 
-        },
-      })
-    }
+  promptRevertWithReason(m.status === 'approved', 'Phiếu bảo trì', (reason) => {
+    router.post(`/projects/${props.project.id}/maintenances/${m.uuid}/revert`, { reason }, {
+      preserveScroll: true,
+      onSuccess: () => { 
+        if (showMaintenanceDetailDrawer.value) showMaintenanceDetailDrawer.value = false 
+      },
+    })
   })
 }
 
@@ -14201,22 +14204,16 @@ const revertBudgetAction = (budget) => {
 }
 
 const revertPaymentAction = (payment) => {
-  Modal.confirm({
-    title: 'Xác nhận hoàn duyệt',
-    content: 'Thanh toán sẽ được đưa về trạng thái Nháp. Bạn có chắc chắn muốn thực hiện?',
-    okText: 'Đồng ý',
-    cancelText: 'Hủy',
-    onOk: () => {
-      router.post(`/projects/${props.project.id}/payments/${payment.id}/revert`, {}, {
-        preserveScroll: true,
-        onSuccess: () => {
-          if (showPaymentDetail.value) {
-            const updated = props.project?.payments?.find(x => x.id === payment.id)
-            if (updated) paymentDetailRecord.value = updated
-          }
+  promptRevertWithReason(['paid', 'confirmed'].includes(payment.status), 'Đợt thanh toán', (reason) => {
+    router.post(`/projects/${props.project.id}/payments/${payment.id}/revert`, { reason }, {
+      preserveScroll: true,
+      onSuccess: () => {
+        if (showPaymentDetail.value) {
+          const updated = props.project?.payments?.find(x => x.id === payment.id)
+          if (updated) paymentDetailRecord.value = updated
         }
-      })
-    }
+      }
+    })
   })
 }
 

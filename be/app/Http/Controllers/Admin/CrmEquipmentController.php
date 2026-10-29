@@ -414,13 +414,16 @@ class CrmEquipmentController extends Controller
 
         $this->crmRequire($user, Permissions::COST_APPROVE_MANAGEMENT, $purchase->project);
 
-        if ($purchase->status !== 'pending_management') {
+        if (!in_array($purchase->status, ['pending_management', 'pending_management_revert'])) {
             return back()->with('error', 'Phiếu mua thiết bị không ở trạng thái chờ Ban điều hành duyệt.');
         }
 
+        $wasRevert = $purchase->status === 'pending_management_revert';
         $this->equipmentService->approvePurchaseByManagement($purchase, $user);
 
-        return back()->with('success', 'Ban điều hành đã duyệt phiếu mua thiết bị.');
+        return back()->with('success', $wasRevert
+            ? 'Ban điều hành đã duyệt hiệu chỉnh phiếu mua thiết bị về Nháp.'
+            : 'Ban điều hành đã duyệt phiếu mua thiết bị.');
     }
 
     public function confirmAccountant(Request $request, $id)
@@ -489,7 +492,7 @@ class CrmEquipmentController extends Controller
         $purchase = EquipmentPurchase::findOrFail($id);
 
         // Can reject if they can approve at current stage
-        if ($purchase->status === 'pending_management') {
+        if (in_array($purchase->status, ['pending_management', 'pending_management_revert'])) {
             $this->crmRequire($user, Permissions::COST_APPROVE_MANAGEMENT, $purchase->project);
         } else {
             $this->crmRequire($user, Permissions::COST_APPROVE_ACCOUNTANT, $purchase->project);
@@ -500,29 +503,23 @@ class CrmEquipmentController extends Controller
         return back()->with('success', 'Đã từ chối phiếu mua thiết bị.');
     }
 
-    public function revertToDraft($id)
+    public function revertToDraft(Request $request, $id)
     {
         $user = auth('admin')->user();
         $purchase = EquipmentPurchase::findOrFail($id);
 
-        $this->crmRequire($user, Permissions::EQUIPMENT_REVERT, $purchase->project);
+        $isSuperAdmin = $user && method_exists($user, 'isSuperAdmin') && $user->isSuperAdmin();
+        $isCreator = $purchase->created_by === $user->id;
+        if (!$isSuperAdmin && !$isCreator && !$user->can(Permissions::EQUIPMENT_REVERT) && !$user->can(Permissions::COST_APPROVE_ACCOUNTANT) && !$user->can(Permissions::COST_APPROVE_MANAGEMENT)) {
+            $this->crmRequire($user, Permissions::EQUIPMENT_REVERT, $purchase->project);
+        }
 
-        DB::transaction(function () use ($purchase) {
-            if ($purchase->status === 'completed') {
-                \App\Models\Equipment::where('notes', 'like', "Nhập từ phiếu mua #{$purchase->id}%")->forceDelete();
-            }
+        $wasCompleted = $purchase->status === 'completed';
+        $this->equipmentService->revertPurchaseToDraft($purchase, $user, $request->input('reason'));
 
-            $purchase->update([
-                'status'           => 'draft',
-                'rejection_reason' => null,
-                'approved_by'      => null,
-                'approved_at'      => null,
-                'confirmed_by'     => null,
-                'confirmed_at'     => null,
-            ]);
-        });
-
-        return back()->with('success', 'Đã hoàn duyệt phiếu mua thiết bị về Nháp.');
+        return back()->with('success', $wasCompleted
+            ? 'Đã gửi yêu cầu xin hiệu chỉnh phiếu mua thiết bị đến Ban điều hành.'
+            : 'Đã hoàn duyệt phiếu mua thiết bị về Nháp.');
     }
 
     public function export(Request $request, $id)

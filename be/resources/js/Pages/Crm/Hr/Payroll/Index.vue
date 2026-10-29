@@ -222,9 +222,14 @@
               </a-tooltip>
             </a-popconfirm>
 
-            <!-- Revert to Draft (allowed for managers or accountants) -->
+            <!-- Revert / Request Adjustment (allowed for managers or accountants) -->
+            <a-tooltip v-if="(can('hr.salary.manage') || can('cost.approve.accountant')) && record.status === 'approved'" title="Xin hiệu chỉnh">
+              <a-button type="text" size="small" class="text-amber-500 hover:text-amber-600" @click="revertPayroll(record)">
+                <template #icon><ReloadOutlined /></template>
+              </a-button>
+            </a-tooltip>
             <a-popconfirm 
-              v-if="(can('hr.salary.manage') || can('cost.approve.accountant')) && record.status !== 'draft'" 
+              v-else-if="(can('hr.salary.manage') || can('cost.approve.accountant')) && ['pending_management', 'pending_accountant', 'rejected'].includes(record.status)" 
               title="Hoàn duyệt phiếu lương này về trạng thái Nháp?" 
               ok-text="Hoàn duyệt" 
               cancel-text="Hủy" 
@@ -644,8 +649,15 @@
             <a-button type="text" danger><DeleteOutlined /> Xóa</a-button>
           </a-popconfirm>
 
+          <a-button
+            v-if="(can('hr.salary.manage') || can('cost.approve.accountant')) && selectedRecord.status === 'approved'"
+            type="text" class="text-amber-500 hover:text-amber-600"
+            @click="revertPayroll(selectedRecord); showDrawer = false"
+          >
+            <ReloadOutlined /> Xin hiệu chỉnh
+          </a-button>
           <a-popconfirm 
-            v-if="(can('hr.salary.manage') || can('cost.approve.accountant')) && selectedRecord.status !== 'draft'" 
+            v-else-if="(can('hr.salary.manage') || can('cost.approve.accountant')) && ['pending_management', 'pending_accountant', 'rejected'].includes(selectedRecord.status)" 
             title="Hoàn duyệt phiếu lương về trạng thái Nháp?" 
             ok-text="Hoàn duyệt" 
             cancel-text="Hủy" 
@@ -669,8 +681,8 @@
           </a-popconfirm>
 
           <!-- BHD Approve / Reject actions -->
-          <template v-if="selectedRecord.status === 'pending_management' && (can('cost.approve.management') || can('hr.salary.manage'))">
-            <a-button type="primary" class="bg-green-600 border-green-600 hover:bg-green-500" @click="approvePayrollManagement(selectedRecord)"><CheckCircleOutlined /> Duyệt phiếu</a-button>
+          <template v-if="['pending_management', 'pending_management_revert'].includes(selectedRecord.status) && (can('cost.approve.management') || can('hr.salary.manage'))">
+            <a-button type="primary" class="bg-green-600 border-green-600 hover:bg-green-500" @click="approvePayrollManagement(selectedRecord)"><CheckCircleOutlined /> {{ selectedRecord.status === 'pending_management_revert' ? 'BĐH Duyệt hiệu chỉnh' : 'Duyệt phiếu' }}</a-button>
             <a-button danger ghost @click="openRejectModal(selectedRecord)">Từ chối</a-button>
           </template>
 
@@ -877,6 +889,7 @@ const payrollStatusLabels = {
   draft: 'Nháp',
   pending_management: 'Chờ BĐH duyệt',
   pending_accountant: 'Chờ KT xác nhận',
+  pending_management_revert: 'Chờ BĐH duyệt hiệu chỉnh',
   approved: 'Đã duyệt',
   rejected: 'Từ chối'
 }
@@ -885,6 +898,7 @@ const payrollStatusColors = {
   draft: 'default',
   pending_management: 'warning',
   pending_accountant: 'processing',
+  pending_management_revert: 'warning',
   approved: 'success',
   rejected: 'error'
 }
@@ -1107,8 +1121,13 @@ const submitPayroll = (record) => {
 }
 
 const revertPayroll = (record) => {
-  router.post(`/hr/payrolls/${record.id}/revert`, {}, {
-    onSuccess: () => message.success('Đã hoàn duyệt phiếu lương về Nháp')
+  let reason = null
+  if (record.status === 'approved') {
+    reason = prompt('Nhập lý do xin hiệu chỉnh phiếu lương (để gửi Ban điều hành duyệt về Nháp):', '')
+    if (reason === null) return
+  }
+  router.post(`/hr/payrolls/${record.id}/revert`, { reason }, {
+    onSuccess: () => message.success(record.status === 'approved' ? 'Đã gửi yêu cầu xin hiệu chỉnh phiếu lương đến Ban điều hành' : 'Đã hoàn duyệt phiếu lương về Nháp')
   })
 }
 
