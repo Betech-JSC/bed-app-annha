@@ -2745,7 +2745,7 @@
   </div> <!-- End Main Grid -->
 
   <!-- ==================== FILE PREVIEW MODAL (Premium Inline Viewer) ==================== -->
-  <a-modal v-model:open="showFilePreview" :title="null" :width="1100" :footer="null" centered destroy-on-close class="crm-modal file-preview-modal" :bodyStyle="{ padding: 0 }">
+  <a-modal v-model:open="showFilePreview" :title="null" :width="1100" :z-index="1200" :footer="null" centered destroy-on-close class="crm-modal file-preview-modal" :bodyStyle="{ padding: 0 }">
     <div v-if="previewFile" class="file-preview-container">
       <!-- Header bar -->
       <div class="flex items-center justify-between px-5 py-3 border-b bg-gradient-to-r from-gray-50 to-white">
@@ -3857,7 +3857,7 @@
 
 
   <!-- SUBCONTRACTOR DETAIL DRAWER (Unified: Detail + Payments + Create Payment) -->
-  <a-drawer v-model:open="showSubDetailDrawer" title="Chi tiết Nhà thầu phụ" :width="600" @close="subDetail = null; showInlineSubPayForm = false" destroy-on-close class="crm-drawer">
+  <a-drawer v-model:open="showSubDetailDrawer" title="Chi tiết Nhà thầu phụ" :width="600" :z-index="1000" @close="subDetail = null; showInlineSubPayForm = false" destroy-on-close class="crm-drawer">
     <div v-if="subDetail" class="space-y-5 pb-24">
       <!-- Subcontractor Info -->
       <div class="bg-gray-50 p-4 rounded-2xl border border-gray-100 flex items-center gap-4">
@@ -6318,7 +6318,7 @@
     </template>
   </a-drawer>
 
-  <a-drawer v-model:open="showSubPayDrawer" title="Ghi nhận thanh toán NTP" :width="520" @close="showSubPayDrawer = false" destroy-on-close class="crm-drawer">
+  <a-drawer v-model:open="showSubPayDrawer" title="Ghi nhận thanh toán NTP" :width="520" :z-index="1020" @close="showSubPayDrawer = false" destroy-on-close class="crm-drawer">
      <div v-if="subDetail" class="bg-white rounded-xl p-4 mb-4 border border-gray-100">
         <div class="flex items-center justify-between mb-3">
           <div class="text-sm font-bold text-gray-700">💳 Lịch sử thanh toán ({{ subDetail.payments?.length || 0 }})</div>
@@ -6341,7 +6341,7 @@
   </a-drawer>
 
   <!-- ================= SUB PAYMENT DETAIL DRAWER ================= -->
-  <a-drawer v-model:open="showSubPaymentDetailDrawer" title="Chi tiết Phiếu thanh toán" :width="560" @close="subPaymentDetail = null" destroy-on-close class="crm-drawer">
+  <a-drawer v-model:open="showSubPaymentDetailDrawer" title="Chi tiết Phiếu thanh toán" :width="560" :z-index="1050" @close="subPaymentDetail = null" destroy-on-close class="crm-drawer">
     <div v-if="subPaymentDetail" class="px-2">
       <!-- Status Badge -->
       <div class="flex justify-between items-start mb-6">
@@ -6554,7 +6554,7 @@
     </template>
   </a-drawer>
 
-  <a-drawer v-model:open="showSubPayCreateDrawer" :title="subPayIsLaborMode ? 'Tạo phiếu thanh toán Nhân công' : 'Tạo phiếu thanh toán NTP'" :width="500" @close="closeSubPayCreateDrawer" destroy-on-close class="crm-drawer">
+  <a-drawer v-model:open="showSubPayCreateDrawer" :title="subPayIsLaborMode ? 'Tạo phiếu thanh toán Nhân công' : 'Tạo phiếu thanh toán NTP'" :width="500" :z-index="1060" @close="closeSubPayCreateDrawer" destroy-on-close class="crm-drawer">
     <div class="px-3 py-2">
       <!-- Subcontractor Selection Dropdown (if not pre-selected) -->
       <div v-if="!isSubPayTargetPreselected" class="mb-4 bg-white p-4 rounded-xl border border-gray-100 shadow-sm">
@@ -7038,7 +7038,7 @@
   </a-modal>
 
   <!-- Reject Subcontractor Payment Modal -->
-  <a-modal v-model:open="showRejectSubPayModal" title="Từ chối phiếu thanh toán NTP" :width="480" @ok="confirmRejectSubPay" ok-text="Từ chối" cancel-text="Hủy" :ok-button-props="{ danger: true }" centered destroy-on-close class="crm-modal">
+  <a-modal v-model:open="showRejectSubPayModal" title="Từ chối phiếu thanh toán NTP" :width="480" :z-index="1100" @ok="confirmRejectSubPay" ok-text="Từ chối" cancel-text="Hủy" :ok-button-props="{ danger: true }" centered destroy-on-close class="crm-modal">
     <div class="mt-4">
       <div v-if="rejectingSubPay" class="mb-3 p-3 bg-red-50 rounded-lg border border-red-100">
         <div class="font-medium text-red-800">{{ rejectingSubPay.payment_stage || 'Thanh toán' }}</div>
@@ -7923,7 +7923,7 @@
   </a-modal>
 
   <!-- ACCOUNTANT CONFIRM PAYMENT MODAL (Unified for Material, Sub, Rental, Usage, Purchase, Project Payment) -->
-  <a-modal v-model:open="showConfirmPaymentModal" :title="{ material: 'Kế toán xác nhận - Phiếu Vật tư', cost: 'Kế toán xác nhận - Phiếu chi', sub: 'Kế toán xác nhận - Thanh toán thầu phụ', rental: 'Kế toán xác nhận - Thuê thiết bị', usage: 'Kế toán xác nhận - Sử dụng thiết bị', purchase: 'Kế toán xác nhận - Mua thiết bị', project_payment: 'Kế toán xác nhận - Đợt thanh toán từ Khách hàng' }[confirmPaymentType]" @ok="confirmApprovePayment" ok-text="Xác nhận" cancel-text="Hủy" centered class="crm-modal" :ok-button-props="{ disabled: (confirmPaymentType !== 'project_payment' && ((!confirmPaymentFiles.length && !hasConfirmPaymentTargetAttachments) || !confirmPaymentBudgetItem)) || confirmPaymentLoading }" :confirm-loading="confirmPaymentLoading">
+  <a-modal v-model:open="showConfirmPaymentModal" :z-index="1100" :title="{ material: 'Kế toán xác nhận - Phiếu Vật tư', cost: 'Kế toán xác nhận - Phiếu chi', sub: 'Kế toán xác nhận - Thanh toán thầu phụ', rental: 'Kế toán xác nhận - Thuê thiết bị', usage: 'Kế toán xác nhận - Sử dụng thiết bị', purchase: 'Kế toán xác nhận - Mua thiết bị', project_payment: 'Kế toán xác nhận - Đợt thanh toán từ Khách hàng' }[confirmPaymentType]" @ok="confirmApprovePayment" ok-text="Xác nhận" cancel-text="Hủy" centered class="crm-modal" :ok-button-props="{ disabled: (confirmPaymentType !== 'project_payment' && ((!confirmPaymentFiles.length && !hasConfirmPaymentTargetAttachments) || !confirmPaymentBudgetItem)) || confirmPaymentLoading }" :confirm-loading="confirmPaymentLoading">
     <div class="p-4 space-y-4">
       <div class="bg-blue-50 p-3 rounded-xl border border-blue-100 flex items-center gap-3">
         <div class="w-10 h-10 rounded-full bg-blue-500 text-white flex items-center justify-center shadow-lg"><InfoCircleOutlined /></div>
@@ -12221,6 +12221,14 @@ const toggleSubPayForm = () => {
   showInlineSubPayForm.value = !showInlineSubPayForm.value
 }
 const editSubPayment = (sub, p) => {
+  const targetSubId = sub?.id || p?.subcontractor_id
+  if (targetSubId && (!showSubDetailDrawer.value || subDetail.value?.id !== targetSubId)) {
+    const fullSub = (subcontractors.value || []).find(s => s.id === targetSubId) || sub
+    if (fullSub) {
+      subDetail.value = fullSub
+      showSubDetailDrawer.value = true
+    }
+  }
   subPayForm.value = {
     payment_stage: p.payment_stage || '',
     amount: p.amount,
@@ -14048,6 +14056,7 @@ function promptRevertWithReason(isRequestRevert, itemLabel, onConfirm) {
       : `${itemLabel} sẽ được đưa về trạng thái Nháp để bạn có thể chỉnh sửa hoặc xóa. Bạn có chắc chắn muốn thực hiện?`,
     okText: isRequestRevert ? 'Gửi yêu cầu' : 'Đồng ý',
     cancelText: 'Hủy',
+    zIndex: 1150,
     onOk: () => onConfirm(reasonRef.value),
   })
 }
