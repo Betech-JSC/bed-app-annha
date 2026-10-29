@@ -603,6 +603,10 @@ class EquipmentService
         return DB::transaction(function () use ($purchase) {
             $oldStatus = $purchase->status;
             \App\Models\Equipment::where('notes', 'like', "Nhập từ phiếu mua #{$purchase->id}%")->forceDelete();
+            // Chỉ xóa phiếu chi trùng không gắn equipment_purchase_id; bản ghi gắn FK sẽ tự sync về draft
+            \App\Models\Cost::whereNull('equipment_purchase_id')
+                ->where('description', 'like', "Từ phiếu mua thiết bị #{$purchase->id}%")
+                ->delete();
             $updated = $purchase->update([
                 'status' => 'draft',
                 'rejection_reason' => null,

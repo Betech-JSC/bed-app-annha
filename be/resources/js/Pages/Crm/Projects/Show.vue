@@ -1824,8 +1824,8 @@
                   </div>
                 </div>
                 <div class="flex items-center gap-3">
-                  <a-tag :color="w.status === 'approved' ? 'green' : w.status === 'rejected' ? 'red' : w.status === 'pending_customer' ? 'orange' : 'default'" class="rounded-full text-xs">
-                    {{ w.status === 'approved' ? 'Đã duyệt' : w.status === 'rejected' ? 'Từ chối' : w.status === 'pending_customer' ? 'Chờ KH duyệt' : 'Nháp' }}
+                  <a-tag :color="maintenanceStatusColors[w.status] || 'default'" class="rounded-full text-xs">
+                    {{ maintenanceStatusLabels[w.status] || w.status }}
                   </a-tag>
                   <div v-if="w.attachments?.length" class="text-xs text-gray-400">
                     <PaperClipOutlined /> {{ w.attachments.length }}
@@ -4015,7 +4015,7 @@
               <a-button v-if="p.status === 'paid' && (p.created_by === page.props.auth?.user?.id || can('subcontractor_payment.mark_paid') || can('cost.approve.accountant') || hasSystemPermission('subcontractor_payment.revert'))" size="small" danger ghost class="text-xs rounded-lg" @click.stop="revertSubPayment(subDetail, p)">
                 <ReloadOutlined /> Xin hiệu chỉnh
               </a-button>
-              <template v-if="p.status === 'pending_management_revert' && can('subcontractor_payment.approve')">
+              <template v-if="p.status === 'pending_management_revert' && (can('subcontractor_payment.approve') || can('cost.approve.management'))">
                 <a-button size="small" type="primary" class="text-xs rounded-lg !bg-emerald-600 !border-emerald-600" @click.stop="approveSubPayment(subDetail, p)">
                   <CheckCircleOutlined /> BĐH Duyệt hiệu chỉnh
                 </a-button>
@@ -6539,7 +6539,7 @@
                  <a-button type="primary" class="rounded-lg shadow-sm">Gửi duyệt</a-button>
               </a-popconfirm>
               
-              <template v-if="['pending_management_approval', 'pending_management_revert'].includes(subPaymentDetail.status) && can('subcontractor_payment.approve')">
+              <template v-if="['pending_management_approval', 'pending_management_revert'].includes(subPaymentDetail.status) && (can('subcontractor_payment.approve') || can('cost.approve.management'))">
                  <a-button type="primary" class="rounded-lg !bg-green-500 !border-green-500 shadow-sm shadow-green-500/20" @click="approveSubPayment(subPaymentDetail.subcontractor || subDetail, subPaymentDetail)"><CheckCircleOutlined /> {{ subPaymentDetail.status === 'pending_management_revert' ? 'BĐH Duyệt hiệu chỉnh' : 'Duyệt phiếu' }}</a-button>
                  <a-button danger ghost class="rounded-lg" @click="openRejectSubPayModal(subPaymentDetail)">Từ chối</a-button>
               </template>
@@ -8599,17 +8599,17 @@
           <a-popconfirm v-if="can('warranty.delete') && maintenanceDetail.status === 'draft'" title="Xóa phiếu bảo trì?" @confirm="deleteMaintenance(maintenanceDetail)">
             <a-button danger type="text"><DeleteOutlined /> Xóa</a-button>
           </a-popconfirm>
-          <a-button v-if="can('warranty.update') && maintenanceDetail.status === 'draft'" type="text" @click="editMaintenanceFromDrawer(maintenanceDetail)">
+          <a-button v-if="can('warranty.update') && ['draft', 'rejected'].includes(maintenanceDetail.status)" type="text" @click="editMaintenanceFromDrawer(maintenanceDetail)">
             <template #icon><EditOutlined /></template> Sửa
           </a-button>
         </div>
         <div class="flex gap-2">
-          <!-- Draft → Submit for customer approval -->
-          <a-button v-if="maintenanceDetail.status === 'draft' && can('warranty.update')" type="primary" @click="submitMaintenanceForApproval(maintenanceDetail)">
+          <!-- Draft / Rejected → Submit for customer approval -->
+          <a-button v-if="['draft', 'rejected'].includes(maintenanceDetail.status) && can('warranty.update')" type="primary" @click="submitMaintenanceForApproval(maintenanceDetail)">
             <template #icon><SendOutlined /></template>Gửi KH duyệt
           </a-button>
           <!-- Pending Customer / Revert → Approve / Reject -->
-          <template v-if="['pending_customer', 'pending_management_revert'].includes(maintenanceDetail.status) && can('warranty.approve')">
+          <template v-if="(maintenanceDetail.status === 'pending_customer' && can('warranty.approve')) || (maintenanceDetail.status === 'pending_management_revert' && (can('warranty.approve') || can('cost.approve.management')))">
             <a-button type="primary" class="bg-green-600 border-green-600" @click="approveMaintenanceRecord(maintenanceDetail)">
               <template #icon><CheckCircleOutlined /></template>{{ maintenanceDetail.status === 'pending_management_revert' ? 'BĐH Duyệt hiệu chỉnh' : 'Duyệt' }}
             </a-button>
@@ -8691,14 +8691,20 @@
       <!-- Action Footer -->
       <div class="fixed bottom-0 right-0 w-[560px] p-4 bg-white border-t border-gray-100 flex justify-between items-center shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.05)] z-10 transition-all">
         <div class="flex gap-2">
-          <a-button v-if="can('warranty.update')" type="text" @click="editWarrantyFromDrawer(warrantyDetail)">
+          <a-popconfirm v-if="can('warranty.delete') && warrantyDetail.status === 'draft'" title="Xóa phiếu bảo hành?" @confirm="deleteWarranty(warrantyDetail)">
+            <a-button danger type="text"><DeleteOutlined /> Xóa</a-button>
+          </a-popconfirm>
+          <a-button v-if="['draft', 'rejected'].includes(warrantyDetail.status) && can('warranty.update')" type="text" @click="editWarrantyFromDrawer(warrantyDetail)">
             <template #icon><EditOutlined /></template> Sửa
           </a-button>
         </div>
         <div class="flex gap-2">
-          <template v-if="['draft', 'pending_customer', 'pending_management_revert'].includes(warrantyDetail.status) && can('warranty.approve')">
-            <a-button type="primary" class="bg-green-600 border-green-600" @click="approveWarranty(warrantyDetail)">{{ warrantyDetail.status === 'pending_management_revert' ? 'BĐH Duyệt hiệu chỉnh' : 'Duyệt' }}</a-button>
-            <a-button danger ghost @click="rejectWarranty(warrantyDetail)">Từ chối</a-button>
+          <a-button v-if="['draft', 'rejected'].includes(warrantyDetail.status) && can('warranty.update')" type="primary" @click="submitWarrantyForApproval(warrantyDetail)">
+            <template #icon><SendOutlined /></template>Gửi KH duyệt
+          </a-button>
+          <template v-if="(warrantyDetail.status === 'pending_customer' && can('warranty.approve')) || (warrantyDetail.status === 'pending_management_revert' && (can('warranty.approve') || can('cost.approve.management')))">
+            <a-button type="primary" class="bg-green-600 border-green-600" @click="approveWarranty(warrantyDetail)"><CheckCircleOutlined /> {{ warrantyDetail.status === 'pending_management_revert' ? 'BĐH Duyệt hiệu chỉnh' : 'Duyệt' }}</a-button>
+            <a-button danger ghost @click="rejectWarranty(warrantyDetail)"><CloseCircleOutlined /> Từ chối</a-button>
           </template>
           <a-button v-if="['pending_customer', 'approved', 'rejected'].includes(warrantyDetail.status) && (hasSystemPermission('warranty.revert') || can('warranty.update'))"
                     danger ghost @click="revertProjectWarrantyAction(warrantyDetail)">
@@ -10017,35 +10023,43 @@ const importWbsTemplate = async () => {
   wbsImporting.value = false
 }
 
-// Auto-load data when switching tabs (SOA Lazy Loading)
-const initialTabName = activeTab.value
+// Auto-load data when switching tabs & giữ ?tab= trên URL để F5 không bị nhảy tab
 let initialTabMounted = false
 
+const syncTabUrl = (tab) => {
+  if (typeof window === 'undefined' || !tab) return
+  const url = new URL(window.location.href)
+  url.searchParams.set('tab', tab)
+  url.searchParams.delete('id')
+  url.searchParams.delete('type')
+  const nextUrl = `${url.pathname}${url.search}${url.hash}`
+  const nextState = window.history.state ? { ...window.history.state, url: nextUrl } : null
+  window.history.replaceState(nextState, '', nextUrl)
+}
+
 onMounted(() => {
+  if (activeTab.value === 'attendance') loadAttendanceData()
+  if (activeTab.value === 'labor') { loadLaborDashboard(); loadLaborRecords() }
+  if (activeTab.value === 'finance') loadFinanceData()
   nextTick(() => { initialTabMounted = true })
 })
 
 watch(activeTab, (val) => {
-  // 1. Logic for specific data loading functions
-  if (val === 'gantt') {
-    loadGanttData()
-    loadWbsTemplates()
-    loadDelayWarnings()
-  }
+  if (initialTabMounted) syncTabUrl(val)
+  if (val === 'gantt') { loadGanttData(); loadWbsTemplates(); loadDelayWarnings() }
   if (val === 'attendance') loadAttendanceData()
   if (val === 'labor') { loadLaborDashboard(); loadLaborRecords() }
   if (val === 'finance') loadFinanceData()
 
-  // 2. Logic for SOA Partial Reloads (Inertia::lazy) - Skip on initial page mount to avoid clearing auto-opened drawers
-  if (!initialTabMounted || val === initialTabName) return
+  if (!initialTabMounted) return
 
   if (['costs', 'payments', 'invoices', 'budgets', 'finance', 'pnl'].includes(val)) {
     router.reload({ only: ['financeData'], preserveState: true, preserveScroll: true })
-  } else if (['gantt', 'progress', 'materials', 'material_bills'].includes(val)) {
+  } else if (['gantt', 'progress', 'materials', 'material_bills'].includes(val) || val?.startsWith('cost_group_')) {
     router.reload({ only: ['scheduleData'], preserveState: true, preserveScroll: true })
   } else if (['logs', 'acceptance', 'defects', 'change_requests', 'additional_costs'].includes(val)) {
     router.reload({ only: ['monitorData'], preserveState: true, preserveScroll: true })
-  } else if (['personnel', 'subcontractors'].includes(val)) {
+  } else if (['personnel', 'subcontractors', 'subcontractor_info', 'subcontractor_progress'].includes(val)) {
     router.reload({ only: ['teamData'], preserveState: true, preserveScroll: true })
   } else if (['equipment', 'equipment_rentals', 'equipment_purchases', 'asset_usages'].includes(val)) {
     router.reload({ only: ['equipmentData'], preserveState: true, preserveScroll: true })
@@ -13888,6 +13902,26 @@ const showMaintenanceDetailDrawer = ref(false)
 const maintenanceDetail = ref(null)
 const openMaintenanceDetail = (m) => { maintenanceDetail.value = m; showMaintenanceDetailDrawer.value = true }
 
+// Đồng bộ dữ liệu mới từ props vào các Drawer chi tiết còn đang mở sau khi duyệt/cập nhật
+watch([equipmentPurchases, assetUsages, warranties, maintenances], () => {
+  if (showPurchaseDetailDrawer.value && selectedPurchase.value) {
+    const updated = equipmentPurchases.value.find(p => p.id === selectedPurchase.value.id)
+    if (updated) selectedPurchase.value = updated
+  }
+  if (showUsageDetailDrawer.value && selectedUsage.value) {
+    const updated = assetUsages.value.find(u => u.id === selectedUsage.value.id)
+    if (updated) selectedUsage.value = updated
+  }
+  if (showWarrantyDetailDrawer.value && warrantyDetail.value) {
+    const updated = warranties.value.find(w => w.id === warrantyDetail.value.id)
+    if (updated) warrantyDetail.value = updated
+  }
+  if (showMaintenanceDetailDrawer.value && maintenanceDetail.value) {
+    const updated = maintenances.value.find(m => m.id === maintenanceDetail.value.id)
+    if (updated) maintenanceDetail.value = updated
+  }
+}, { deep: true })
+
 // Status labels & colors
 const maintenanceStatusLabels = { draft: 'Nháp', pending_customer: 'Chờ KH duyệt', pending_management_revert: 'Chờ BĐH duyệt hiệu chỉnh', approved: 'Đã duyệt', rejected: 'Từ chối' }
 const maintenanceStatusColors = { draft: 'default', pending_customer: 'orange', pending_management_revert: 'orange', approved: 'green', rejected: 'red' }
@@ -13906,7 +13940,7 @@ const isPast = (date) => dayjs(date).isBefore(dayjs(), 'day')
 const openWarrantyModal = (w = null) => {
   if (w) {
     isEditWarranty.value = true
-    editingWarrantyId.value = w.id
+    editingWarrantyId.value = w.uuid || w.id
     warrantyForm.value = {
       handover_date: w.handover_date,
       warranty_start_date: w.warranty_start_date,
@@ -13943,20 +13977,28 @@ const submitWarrantyForm = () => {
 }
 
 const approveWarranty = (w) => {
+  const isRevert = w.status === 'pending_management_revert'
   Modal.confirm({
-    title: 'Xác nhận duyệt',
-    content: 'Bạn có chắc chắn muốn duyệt phiếu bảo hành này trên danh nghĩa khách hàng?',
-    onOk: () => router.post(`/projects/${props.project.id}/warranties/${w.id}/approve`, {}, {
+    title: isRevert ? 'Xác nhận BĐH duyệt hiệu chỉnh' : 'Xác nhận duyệt',
+    content: isRevert
+      ? 'Duyệt yêu cầu hiệu chỉnh để đưa phiếu bảo hành này về trạng thái Nháp?'
+      : 'Bạn có chắc chắn muốn duyệt phiếu bảo hành này trên danh nghĩa khách hàng?',
+    zIndex: 1150,
+    onOk: () => router.post(`/projects/${props.project.id}/warranties/${w.uuid || w.id}/approve`, {}, {
       onSuccess: () => { showWarrantyDetailDrawer.value = false; warrantyDetail.value = null }
     })
   })
 }
 
 const rejectWarranty = (w) => {
+  const isRevert = w.status === 'pending_management_revert'
   Modal.confirm({
-    title: 'Từ chối',
-    content: 'Bạn có chắc chắn muốn từ chối phiếu bảo hành này?',
-    onOk: () => router.post(`/projects/${props.project.id}/warranties/${w.id}/reject`, {}, {
+    title: isRevert ? 'Từ chối yêu cầu hiệu chỉnh' : 'Từ chối',
+    content: isRevert
+      ? 'Từ chối yêu cầu hiệu chỉnh và giữ nguyên trạng thái Đã duyệt của phiếu bảo hành?'
+      : 'Bạn có chắc chắn muốn từ chối phiếu bảo hành này?',
+    zIndex: 1150,
+    onOk: () => router.post(`/projects/${props.project.id}/warranties/${w.uuid || w.id}/reject`, {}, {
       onSuccess: () => { showWarrantyDetailDrawer.value = false; warrantyDetail.value = null }
     })
   })
@@ -14001,39 +14043,65 @@ const submitMaintenanceForm = () => {
   })
 }
 
-// Maintenance Approval Workflow
+// Warranty & Maintenance Submit Workflow
+const submitWarrantyForApproval = (w) => {
+  Modal.confirm({
+    title: 'Gửi khách hàng duyệt',
+    content: 'Bạn có chắc chắn muốn gửi phiếu bảo hành này cho khách hàng duyệt?',
+    zIndex: 1150,
+    onOk: () => router.post(`/projects/${props.project.id}/warranties/${w.uuid || w.id}/submit`, {}, {
+      onSuccess: () => { showWarrantyDetailDrawer.value = false; warrantyDetail.value = null }
+    })
+  })
+}
+
 const submitMaintenanceForApproval = (m) => {
   Modal.confirm({
     title: 'Gửi khách hàng duyệt',
     content: 'Bạn có chắc chắn muốn gửi phiếu bảo trì này cho khách hàng duyệt?',
-    onOk: () => router.post(`/projects/${props.project.id}/maintenances/${m.uuid}/submit`, {}, {
+    zIndex: 1150,
+    onOk: () => router.post(`/projects/${props.project.id}/maintenances/${m.uuid || m.id}/submit`, {}, {
       onSuccess: () => { showMaintenanceDetailDrawer.value = false; maintenanceDetail.value = null }
     })
   })
 }
 
 const approveMaintenanceRecord = (m) => {
+  const isRevert = m.status === 'pending_management_revert'
   Modal.confirm({
-    title: 'Xác nhận duyệt',
-    content: 'Bạn có chắc chắn muốn duyệt phiếu bảo trì này trên danh nghĩa khách hàng?',
-    onOk: () => router.post(`/projects/${props.project.id}/maintenances/${m.uuid}/approve`, {}, {
+    title: isRevert ? 'Xác nhận BĐH duyệt hiệu chỉnh' : 'Xác nhận duyệt',
+    content: isRevert
+      ? 'Duyệt yêu cầu hiệu chỉnh để đưa phiếu bảo trì này về trạng thái Nháp?'
+      : 'Bạn có chắc chắn muốn duyệt phiếu bảo trì này trên danh nghĩa khách hàng?',
+    zIndex: 1150,
+    onOk: () => router.post(`/projects/${props.project.id}/maintenances/${m.uuid || m.id}/approve`, {}, {
       onSuccess: () => { showMaintenanceDetailDrawer.value = false; maintenanceDetail.value = null }
     })
   })
 }
 
 const rejectMaintenanceRecord = (m) => {
+  const isRevert = m.status === 'pending_management_revert'
   Modal.confirm({
-    title: 'Từ chối phiếu bảo trì',
-    content: 'Bạn có chắc chắn muốn từ chối phiếu bảo trì này?',
-    onOk: () => router.post(`/projects/${props.project.id}/maintenances/${m.uuid}/reject`, {}, {
+    title: isRevert ? 'Từ chối yêu cầu hiệu chỉnh' : 'Từ chối phiếu bảo trì',
+    content: isRevert
+      ? 'Từ chối yêu cầu hiệu chỉnh và giữ nguyên trạng thái Đã duyệt của phiếu bảo trì?'
+      : 'Bạn có chắc chắn muốn từ chối phiếu bảo trì này?',
+    zIndex: 1150,
+    onOk: () => router.post(`/projects/${props.project.id}/maintenances/${m.uuid || m.id}/reject`, {}, {
       onSuccess: () => { showMaintenanceDetailDrawer.value = false; maintenanceDetail.value = null }
     })
   })
 }
 
+const deleteWarranty = (w) => {
+  router.delete(`/projects/${props.project.id}/warranties/${w.uuid || w.id}`, {
+    onSuccess: () => { showWarrantyDetailDrawer.value = false; warrantyDetail.value = null }
+  })
+}
+
 const deleteMaintenance = (m) => {
-  router.delete(`/projects/${props.project.id}/maintenances/${m.uuid}`, {
+  router.delete(`/projects/${props.project.id}/maintenances/${m.uuid || m.id}`, {
     onSuccess: () => { showMaintenanceDetailDrawer.value = false; maintenanceDetail.value = null }
   })
 }
@@ -14125,7 +14193,7 @@ const revertRentalAction = (rental) => {
 
 const revertPurchaseAction = (purchase) => {
   promptRevertWithReason(purchase.status === 'completed', 'Phiếu mua thiết bị', (reason) => {
-    router.post(`/projects/${props.project.id}/equipment-purchases/${purchase.id}/revert`, { reason }, {
+    router.post(`/equipment/${purchase.id}/revert`, { reason }, {
       preserveScroll: true,
       onSuccess: () => { 
         if (showPurchaseDetailDrawer.value) showPurchaseDetailDrawer.value = false 
@@ -14164,7 +14232,7 @@ const revertChangeRequestAction = (cr) => {
 
 const revertProjectWarrantyAction = (w) => {
   promptRevertWithReason(w.status === 'approved', 'Phiếu bảo hành', (reason) => {
-    router.post(`/projects/${props.project.id}/warranties/${w.uuid}/revert`, { reason }, {
+    router.post(`/projects/${props.project.id}/warranties/${w.uuid || w.id}/revert`, { reason }, {
       preserveScroll: true,
       onSuccess: () => { 
         if (showWarrantyDetailDrawer.value) showWarrantyDetailDrawer.value = false 
@@ -14175,7 +14243,7 @@ const revertProjectWarrantyAction = (w) => {
 
 const revertProjectMaintenanceAction = (m) => {
   promptRevertWithReason(m.status === 'approved', 'Phiếu bảo trì', (reason) => {
-    router.post(`/projects/${props.project.id}/maintenances/${m.uuid}/revert`, { reason }, {
+    router.post(`/projects/${props.project.id}/maintenances/${m.uuid || m.id}/revert`, { reason }, {
       preserveScroll: true,
       onSuccess: () => { 
         if (showMaintenanceDetailDrawer.value) showMaintenanceDetailDrawer.value = false 
@@ -14235,6 +14303,7 @@ const revertAttendanceAction = (attendance) => {
     onOk: () => {
       router.post(`/projects/${props.project.id}/attendance/${attendance.id}/revert`, {}, {
         preserveScroll: true,
+        onSuccess: () => loadAttendanceData(),
       })
     }
   })

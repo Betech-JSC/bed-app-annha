@@ -119,6 +119,9 @@ class CrmApprovalController extends Controller
                 ->concat($mapMgmt($data['equipment_purchases_management'] ?? collect([]), Permissions::COST_APPROVE_MANAGEMENT, Permissions::COST_APPROVE_ACCOUNTANT, 'formatEquipmentPurchaseItem', 'equipment_purchase_management'))
                 ->concat($mapMgmt($data['equipment_inventory_management'] ?? collect([]), Permissions::COST_APPROVE_MANAGEMENT, Permissions::COST_APPROVE_ACCOUNTANT, 'formatEquipmentInventoryItem', 'equipment_inventory_management'))
                 ->concat($mapMgmt($data['payrolls_management'] ?? collect([]), fn($i) => ($this->crmCan($user, Permissions::COST_APPROVE_MANAGEMENT) || $this->crmCan($user, Permissions::HR_SALARY_MANAGE)) ? Permissions::COST_APPROVE_MANAGEMENT : null, Permissions::COST_APPROVE_ACCOUNTANT, 'formatPayrollItem', 'payroll'))
+                ->concat($mapMgmt($data['payments_management'] ?? collect([]), Permissions::COST_APPROVE_MANAGEMENT, Permissions::PAYMENT_CONFIRM, 'formatPaymentItem', 'project_payment'))
+                ->concat($mapMgmt($data['maintenances_management'] ?? collect([]), Permissions::COST_APPROVE_MANAGEMENT, Permissions::COST_APPROVE_ACCOUNTANT, 'formatMaintenanceItem', 'maintenance'))
+                ->concat($mapMgmt($data['warranties_management'] ?? collect([]), Permissions::COST_APPROVE_MANAGEMENT, Permissions::COST_APPROVE_ACCOUNTANT, 'formatWarrantyItem', 'warranty'))
                 ->concat(($data['warehouse_exports'] ?? collect([]))->filter(fn($i) => $userPermissions['can_management'])->map(fn($i) => array_merge($this->formatWarehouseExportItem($i), ['_approveType' => 'warehouse_export', 'can_approve' => true])))
                 ->unique(fn($item) => ($item['type'] ?? '') . '_' . $item['id'])->values() : collect([]),
  
@@ -630,7 +633,10 @@ class CrmApprovalController extends Controller
     {
         $payment = ProjectPayment::findOrFail($id);
         $user = Auth::guard('admin')->user();
-        $this->crmRequire($user, Permissions::PAYMENT_APPROVE, $payment->project);
+        $perm = $payment->status === 'pending_management_revert' ? Permissions::COST_APPROVE_MANAGEMENT : Permissions::PAYMENT_APPROVE;
+        if (!$this->crmCan($user, Permissions::PAYMENT_APPROVE, $payment->project)) {
+            $this->crmRequire($user, $perm, $payment->project);
+        }
 
         return $this->delegateApprove($user, 'project_payment', $id);
     }
@@ -671,7 +677,10 @@ class CrmApprovalController extends Controller
         $request->validate(['reason' => 'required|string']);
         $payment = ProjectPayment::findOrFail($id);
         $user = Auth::guard('admin')->user();
-        $this->crmRequire($user, Permissions::PAYMENT_APPROVE, $payment->project);
+        $perm = $payment->status === 'pending_management_revert' ? Permissions::COST_APPROVE_MANAGEMENT : Permissions::PAYMENT_APPROVE;
+        if (!$this->crmCan($user, Permissions::PAYMENT_APPROVE, $payment->project)) {
+            $this->crmRequire($user, $perm, $payment->project);
+        }
 
         return $this->delegateReject($user, 'project_payment', $id, $request->reason);
     }
@@ -759,7 +768,10 @@ class CrmApprovalController extends Controller
     {
         $item = \App\Models\ProjectMaintenance::findOrFail($id);
         $user = Auth::guard('admin')->user();
-        $this->crmRequire($user, Permissions::WARRANTY_APPROVE, $item->project);
+        $perm = $item->status === 'pending_management_revert' ? Permissions::COST_APPROVE_MANAGEMENT : Permissions::WARRANTY_APPROVE;
+        if (!$this->crmCan($user, Permissions::WARRANTY_APPROVE, $item->project)) {
+            $this->crmRequire($user, $perm, $item->project);
+        }
 
         return $this->delegateApprove($user, 'maintenance', $id);
     }
@@ -769,7 +781,10 @@ class CrmApprovalController extends Controller
         $request->validate(['reason' => 'required|string']);
         $item = \App\Models\ProjectMaintenance::findOrFail($id);
         $user = Auth::guard('admin')->user();
-        $this->crmRequire($user, Permissions::WARRANTY_APPROVE, $item->project);
+        $perm = $item->status === 'pending_management_revert' ? Permissions::COST_APPROVE_MANAGEMENT : Permissions::WARRANTY_APPROVE;
+        if (!$this->crmCan($user, Permissions::WARRANTY_APPROVE, $item->project)) {
+            $this->crmRequire($user, $perm, $item->project);
+        }
 
         return $this->delegateReject($user, 'maintenance', $id, $request->reason);
     }
@@ -778,7 +793,10 @@ class CrmApprovalController extends Controller
     {
         $item = \App\Models\ProjectWarranty::findOrFail($id);
         $user = Auth::guard('admin')->user();
-        $this->crmRequire($user, Permissions::WARRANTY_APPROVE, $item->project);
+        $perm = $item->status === 'pending_management_revert' ? Permissions::COST_APPROVE_MANAGEMENT : Permissions::WARRANTY_APPROVE;
+        if (!$this->crmCan($user, Permissions::WARRANTY_APPROVE, $item->project)) {
+            $this->crmRequire($user, $perm, $item->project);
+        }
 
         return $this->delegateApprove($user, 'warranty', $id);
     }
@@ -788,7 +806,10 @@ class CrmApprovalController extends Controller
         $request->validate(['reason' => 'required|string']);
         $item = \App\Models\ProjectWarranty::findOrFail($id);
         $user = Auth::guard('admin')->user();
-        $this->crmRequire($user, Permissions::WARRANTY_APPROVE, $item->project);
+        $perm = $item->status === 'pending_management_revert' ? Permissions::COST_APPROVE_MANAGEMENT : Permissions::WARRANTY_APPROVE;
+        if (!$this->crmCan($user, Permissions::WARRANTY_APPROVE, $item->project)) {
+            $this->crmRequire($user, $perm, $item->project);
+        }
 
         return $this->delegateReject($user, 'warranty', $id, $request->reason);
     }

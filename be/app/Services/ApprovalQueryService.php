@@ -328,8 +328,15 @@ class ApprovalQueryService
         $data['defects'] = $pluckModels(Defect::class);
         $data['budgets'] = $pluckModels(ProjectBudget::class);
         $data['attendances_pending'] = $pluckModels(Attendance::class);
-        $data['maintenances'] = $pluckModels(ProjectMaintenance::class);
-        $data['warranties'] = $pluckModels(ProjectWarranty::class);
+        // Bảo trì & Bảo hành — tách phiếu xin hiệu chỉnh về nhóm BĐH
+        $allMaintenances = $pluckModels(ProjectMaintenance::class);
+        $data['maintenances_management'] = $allMaintenances->filter(fn($m) => ($m->status ?? '') === 'pending_management_revert');
+        $data['maintenances'] = $allMaintenances->filter(fn($m) => ($m->status ?? '') !== 'pending_management_revert');
+
+        $allWarranties = $pluckModels(ProjectWarranty::class);
+        $data['warranties_management'] = $allWarranties->filter(fn($w) => ($w->status ?? '') === 'pending_management_revert');
+        $data['warranties'] = $allWarranties->filter(fn($w) => ($w->status ?? '') !== 'pending_management_revert');
+
         $data['warehouse_exports'] = $pluckModels(\App\Models\MaterialTransaction::class)->filter(fn($t) => $t->type === 'export' && $t->status === 'pending');
 
         // Material Bills — split by approval level
@@ -342,9 +349,10 @@ class ApprovalQueryService
         $data['payrolls_management'] = $allPayrolls->filter(fn($p) => str_contains($p->status ?? '', 'management'));
         $data['payrolls_accountant'] = $allPayrolls->filter(fn($p) => str_contains($p->status ?? '', 'accountant'));
 
-        // Payments — split by payment status
+        // Payments — tách phiếu xin hiệu chỉnh về nhóm BĐH
         $allPayments = $pluckModels(ProjectPayment::class);
-        $data['payments_pending'] = $allPayments->filter(fn($p) => ($p->status ?? '') !== 'customer_paid');
+        $data['payments_management'] = $allPayments->filter(fn($p) => ($p->status ?? '') === 'pending_management_revert');
+        $data['payments_pending'] = $allPayments->filter(fn($p) => !in_array($p->status ?? '', ['customer_paid', 'pending_management_revert']));
         $data['payments_paid'] = $allPayments->filter(fn($p) => ($p->status ?? '') === 'customer_paid');
 
         // Subcontractor Payments — split by approval level
@@ -533,6 +541,7 @@ class ApprovalQueryService
         })->count();
 
         $realPendingAcceptance = $allApprovals->filter(fn($a) =>
+            ($a->approvable->status ?? '') !== 'pending_management_revert' &&
             in_array($a->approvable_type, [Acceptance::class, ProjectMaintenance::class, ProjectWarranty::class])
         )->count();
         
@@ -792,32 +801,43 @@ class ApprovalQueryService
                 }
             }
 
-            // Maintenance & Warranty (Technical Bucket)
+            // Maintenance, Warranty & Payment Reverts (Management Bucket)
             if ($type === 'all' || $type === 'management' || $type === 'maintenance') {
-                foreach ($data['maintenances'] ?? [] as $m) {
+                foreach ($data['maintenances_management'] ?? [] as $m) {
                     $items[] = [
                         'id' => $m->id, 'type' => 'maintenance', 'title' => 'Bảo trì: ' . ($m->project->name ?? 'Dự án'),
                         'subtitle' => $m->maintenance_date ? $m->maintenance_date->format('d/m/Y') : 'N/A', 'amount' => 0,
                         'status' => $m->status, 'status_label' => $this->getStatusLabel($m->status),
                         'created_by' => $m->creator->name ?? 'N/A', 'created_at' => $m->created_at->toISOString(),
-                        'project_id' => $m->project_id, 'can_approve' => $user->hasPermission(Permissions::WARRANTY_APPROVE) || $user->isSuperAdmin(),
+                        'project_id' => $m->project_id, 'can_approve' => $canApproveManagement,
                         'approval_level' => 'management', 'role_group' => 'management',
-                        'attachments' => $this->formatAttachments($m),
-                        'attachments_count' => $m->attachments->count(),
+                        'attachments' => $this->formatAttachments($m), 'attachments_count' => $m->attachments->count(),
                     ];
                 }
             }
             if ($type === 'all' || $type === 'management' || $type === 'warranty') {
-                foreach ($data['warranties'] ?? [] as $w) {
+                foreach ($data['warranties_management'] ?? [] as $w) {
                     $items[] = [
                         'id' => $w->id, 'type' => 'warranty', 'title' => 'Bàn giao & Bảo hành: ' . ($w->project->name ?? 'Dự án'),
                         'subtitle' => $w->handover_date ? $w->handover_date->format('d/m/Y') : 'N/A', 'amount' => 0,
                         'status' => $w->status, 'status_label' => $this->getStatusLabel($w->status),
                         'created_by' => $w->creator->name ?? 'N/A', 'created_at' => $w->created_at->toISOString(),
-                        'project_id' => $w->project_id, 'can_approve' => $user->hasPermission(Permissions::WARRANTY_APPROVE) || $user->isSuperAdmin(),
+                        'project_id' => $w->project_id, 'can_approve' => $canApproveManagement,
                         'approval_level' => 'management', 'role_group' => 'management',
-                        'attachments' => $this->formatAttachments($w),
-                        'attachments_count' => $w->attachments->count(),
+                        'attachments' => $this->formatAttachments($w), 'attachments_count' => $w->attachments->count(),
+                    ];
+                }
+            }
+            if ($type === 'all' || $type === 'management' || $type === 'project_payment') {
+                foreach ($data['payments_management'] ?? [] as $p) {
+                    $items[] = [
+                        'id' => $p->id, 'type' => 'project_payment', 'title' => 'Đợt TT #' . ($p->payment_number ?? $p->id),
+                        'subtitle' => $p->project->name ?? 'Dự án', 'amount' => (float) ($p->amount ?? 0),
+                        'status' => $p->status, 'status_label' => $this->getStatusLabel($p->status),
+                        'created_by' => 'Tài chính', 'created_at' => $p->created_at->toISOString(),
+                        'project_id' => $p->project_id, 'can_approve' => $canApproveManagement,
+                        'approval_level' => 'management', 'role_group' => 'management',
+                        'attachments' => $this->formatAttachments($p), 'attachments_count' => $p->attachments->count(),
                     ];
                 }
             }

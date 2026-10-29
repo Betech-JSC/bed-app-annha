@@ -119,7 +119,7 @@ class CrmWarehouseInventoryController extends Controller
             'transaction_date' => $request->transaction_date,
             'notes' => $request->notes,
             'status' => 'pending',
-            'created_by' => auth()->id(),
+            'created_by' => auth('admin')->id() ?? auth()->id(),
         ]);
 
         return back()->with('success', 'Đã gửi yêu cầu xuất kho chờ duyệt.');
@@ -130,7 +130,7 @@ class CrmWarehouseInventoryController extends Controller
         $request->merge(['project_id' => null]);
         $billService = app(\App\Services\MaterialBillService::class);
         try {
-            $bill = $billService->upsert($request->all(), null, auth()->user());
+            $bill = $billService->upsert($request->all(), null, auth('admin')->user() ?? auth()->user());
             if ($request->hasFile('files')) {
                 $attachmentService = app(\App\Services\AttachmentService::class);
                 $attachmentService->handleCrmUpload($request, $bill, "material-bills/company-warehouse/{$bill->id}", false);
@@ -147,7 +147,7 @@ class CrmWarehouseInventoryController extends Controller
         $request->merge(['project_id' => null]);
         $billService = app(\App\Services\MaterialBillService::class);
         try {
-            $bill = $billService->upsert($request->all(), $bill, auth()->user());
+            $bill = $billService->upsert($request->all(), $bill, auth('admin')->user() ?? auth()->user());
             if ($request->hasFile('files')) {
                 $attachmentService = app(\App\Services\AttachmentService::class);
                 $attachmentService->handleCrmUpload($request, $bill, "material-bills/company-warehouse/{$bill->id}", false);
@@ -163,7 +163,8 @@ class CrmWarehouseInventoryController extends Controller
         $bill = MaterialBill::whereNull('project_id')->findOrFail($id);
         $billService = app(\App\Services\MaterialBillService::class);
         try {
-            $billService->submit($bill, auth()->user());
+            // CRM đăng nhập qua guard 'admin'; fallback sang guard mặc định khi gọi từ context khác
+            $billService->submit($bill, auth('admin')->user() ?? auth()->user());
             return back()->with('success', 'Đã gửi phiếu mua vật tư cho Ban điều hành duyệt.');
         } catch (\Exception $e) {
             return back()->with('error', 'Lỗi: ' . $e->getMessage());
@@ -175,7 +176,7 @@ class CrmWarehouseInventoryController extends Controller
         $bill = MaterialBill::whereNull('project_id')->findOrFail($id);
         $billService = app(\App\Services\MaterialBillService::class);
         try {
-            $billService->approve($bill, auth()->user());
+            $billService->approve($bill, auth('admin')->user() ?? auth()->user());
             return back()->with('success', 'Đã duyệt phiếu mua vật tư (BĐH).');
         } catch (\Exception $e) {
             return back()->with('error', 'Lỗi: ' . $e->getMessage());
@@ -192,7 +193,7 @@ class CrmWarehouseInventoryController extends Controller
             $request->merge(['description' => 'after']);
             $attachmentService->handleCrmUpload($request, $bill, "material-bills/company-warehouse/{$bill->id}", true);
 
-            $billService->approve($bill, auth()->user(), $request->only('budget_item_id'));
+            $billService->approve($bill, auth('admin')->user() ?? auth()->user(), $request->only('budget_item_id'));
             return back()->with('success', 'Đã xác nhận thanh toán phiếu mua vật tư. Hàng đã được nhập kho công ty.');
         } catch (\Exception $e) {
             return back()->with('error', 'Lỗi: ' . $e->getMessage());
@@ -205,7 +206,7 @@ class CrmWarehouseInventoryController extends Controller
         $bill = MaterialBill::whereNull('project_id')->findOrFail($id);
         $billService = app(\App\Services\MaterialBillService::class);
         try {
-            $billService->reject($bill, auth()->user(), $request->reason);
+            $billService->reject($bill, auth('admin')->user() ?? auth()->user(), $request->reason);
             return back()->with('success', 'Đã từ chối phiếu mua vật tư.');
         } catch (\Exception $e) {
             return back()->with('error', 'Lỗi: ' . $e->getMessage());

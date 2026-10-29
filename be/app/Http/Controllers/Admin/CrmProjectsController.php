@@ -331,14 +331,15 @@ class CrmProjectsController extends Controller
                 'companyAssets' => class_exists(\App\Models\CompanyAsset::class) ? \App\Models\CompanyAsset::where('quantity', '>', 0)->select('id', 'name', 'code', 'category', 'unit')->orderBy('name')->get() : [],
             ],
 
-            'otherData' => Inertia::lazy(fn() => [
+            // Dùng closure chuẩn thay vì Inertia::lazy để không bị xóa dữ liệu tab sau redirect return back()
+            'otherData' => fn() => [
                 'comments' => $project->comments()->whereNull('parent_id')->with(['user', 'replies.user'])->latest()->get(),
                 'risks' => $project->risks()->with('owner')->get(),
                 'warranties' => $project->warranties()->with(['attachments', 'creator'])->get(),
                 'maintenances' => $project->maintenances()->with(['attachments', 'creator'])->get(),
                 'attachments' => $project->attachments()->latest()->get(),
-            ]),
-            'materialSummary' => \Inertia\Inertia::lazy(fn() => $this->calculateProjectMaterialSummary($id)),
+            ],
+            'materialSummary' => fn() => $this->calculateProjectMaterialSummary($id),
         ]);
     }
 
@@ -685,6 +686,9 @@ class CrmProjectsController extends Controller
         $this->crmRequire($admin, Permissions::COST_REJECT, $project);
 
         $cost = Cost::where('project_id', $project->id)->findOrFail($costId);
+        // Đồng bộ tên trường lý do từ chối giữa trang Dự án và Trung tâm duyệt
+        $reason = $request->input('rejected_reason') ?? $request->input('rejection_reason') ?? $request->input('reason');
+        $request->merge(['rejected_reason' => $reason]);
         $validated = $request->validate(['rejected_reason' => 'required|string|max:500']);
 
         try {
@@ -934,9 +938,22 @@ class CrmProjectsController extends Controller
     {
         $project = Project::findOrFail($projectId);
         $user = auth('admin')->user();
-        $this->crmRequire($user, Permissions::PAYMENT_CONFIRM, $project);
-
         $payment = ProjectPayment::where('project_id', $project->id)->findOrFail($paymentId);
+
+        if ($payment->status === 'pending_management_revert') {
+            if (!($user->isSuperAdmin() || $user->can(Permissions::COST_APPROVE_MANAGEMENT) || $user->can(Permissions::PAYMENT_APPROVE))) {
+                $this->crmRequire($user, Permissions::COST_APPROVE_MANAGEMENT, $project);
+            }
+            $validated = $request->validate(['reason' => 'nullable|string|max:1000']);
+            $payment->update([
+                'status' => 'paid',
+                'notes' => ($payment->notes ? $payment->notes . "\n" : '') . '[Từ chối hiệu chỉnh]: ' . ($validated['reason'] ?? ''),
+            ]);
+            \App\Services\ActivityLogService::log('rejected', $payment, ['status' => 'pending_management_revert'], ['status' => 'paid', 'reason' => $validated['reason'] ?? null]);
+            return back()->with('success', 'Đã từ chối yêu cầu hiệu chỉnh đợt thanh toán.');
+        }
+
+        $this->crmRequire($user, Permissions::PAYMENT_CONFIRM, $project);
         if ($payment->status !== 'customer_paid') {
             return back()->with('error', 'Chỉ từ chối được khi KH đã đánh dấu thanh toán.');
         }
@@ -2355,7 +2372,9 @@ class CrmProjectsController extends Controller
     {
         $project = Project::findOrFail($projectId);
         $admin = auth('admin')->user();
-        $this->crmRequire($admin, Permissions::COST_APPROVE_MANAGEMENT, $project);
+        if (!$this->crmCan($admin, Permissions::SUBCONTRACTOR_PAYMENT_APPROVE, $project)) {
+            $this->crmRequire($admin, Permissions::COST_APPROVE_MANAGEMENT, $project);
+        }
         $payment = SubcontractorPayment::where('project_id', $project->id)->findOrFail($paymentId);
 
         try {
@@ -2371,9 +2390,13 @@ class CrmProjectsController extends Controller
         $project = Project::findOrFail($projectId);
         $admin = auth('admin')->user();
         $payment = SubcontractorPayment::where('project_id', $project->id)->findOrFail($paymentId);
+        if (!$this->crmCan($admin, Permissions::SUBCONTRACTOR_PAYMENT_APPROVE, $project) && !$this->crmCan($admin, Permissions::SUBCONTRACTOR_PAYMENT_MARK_PAID, $project)) {
+            $this->crmRequire($admin, Permissions::COST_APPROVE_MANAGEMENT, $project);
+        }
+        $reason = trim((string) ($request->input('rejection_reason') ?? $request->input('reason') ?? '')) ?: 'Không đồng ý';
 
         try {
-            $this->financialService->rejectSubPayment($payment, $request->input('rejection_reason'), $admin);
+            $this->financialService->rejectSubPayment($payment, $reason, $admin);
             return back()->with('success', 'Đã từ chối phiếu thanh toán.');
         } catch (\Exception $e) {
             return back()->with('error', 'Lỗi: ' . $e->getMessage());
@@ -3774,12 +3797,13 @@ class CrmProjectsController extends Controller
 
         $purchase = \App\Models\EquipmentPurchase::where('project_id', $project->id)->findOrFail($purchaseId);
 
-        if ($purchase->status !== 'pending_management') {
+        if (!in_array($purchase->status, ['pending_management', 'pending_management_revert'])) {
             return back()->with('error', 'Phiếu mua thiết bị không ở trạng thái chờ Ban điều hành duyệt. Trạng thái hiện tại: ' . ($purchase->status ?? 'Nháp'));
         }
 
+        $wasRevert = $purchase->status === 'pending_management_revert';
         if ($this->equipmentService->approvePurchaseByManagement($purchase, $user)) {
-            return back()->with('success', 'BĐH đã duyệt. Chuyển sang Kế toán.');
+            return back()->with('success', $wasRevert ? 'BĐH đã duyệt hoàn phiếu mua thiết bị về nháp.' : 'BĐH đã duyệt. Chuyển sang Kế toán.');
         }
         return back()->with('error', 'Thao tác không thành công.');
     }
@@ -4026,6 +4050,7 @@ class CrmProjectsController extends Controller
         $user = auth('admin')->user();
 
         $usage = \App\Models\AssetUsage::where('project_id', $project->id)->findOrFail($usageId);
+        $request->merge(['rejection_reason' => $request->input('rejection_reason') ?? $request->input('reason')]);
         $validated = $request->validate(['rejection_reason' => 'required|string']);
 
         if ($this->equipmentService->rejectUsage($usage, $validated['rejection_reason'], $user)) {
@@ -5236,7 +5261,11 @@ class CrmProjectsController extends Controller
         $user = auth('admin')->user();
         $this->crmRequire($user, Permissions::WARRANTY_UPDATE, $project);
 
-        $warranty = \App\Models\ProjectWarranty::where('project_id', $project->id)->where('uuid', $uuid)->firstOrFail();
+        $warranty = \App\Models\ProjectWarranty::where('project_id', $project->id)->where(fn($q) => $q->where('uuid', $uuid)->orWhere('id', $uuid))->firstOrFail();
+
+        if (!in_array($warranty->status, ['draft', 'rejected'])) {
+            return back()->with('error', 'Chỉ sửa được phiếu bảo hành ở trạng thái nháp hoặc từ chối.');
+        }
 
         $validated = $request->validate([
             'handover_date' => 'required|date',
@@ -5263,18 +5292,44 @@ class CrmProjectsController extends Controller
     }
 
     /**
-     * Approve project warranty (Khách hàng duyệt)
+     * Submit project warranty for customer approval (draft/rejected → pending_customer)
+     */
+    public function submitProjectWarranty(string $projectId, string $uuid)
+    {
+        $project = Project::findOrFail($projectId);
+        $user = auth('admin')->user();
+        $this->crmRequire($user, Permissions::WARRANTY_UPDATE, $project);
+
+        $warranty = \App\Models\ProjectWarranty::where('project_id', $project->id)->where(fn($q) => $q->where('uuid', $uuid)->orWhere('id', $uuid))->firstOrFail();
+
+        try {
+            $this->warrantyService->updateStatus($warranty, \App\Models\ProjectWarranty::STATUS_PENDING_CUSTOMER, $user);
+            return back()->with('success', 'Đã gửi phiếu bảo hành cho khách hàng duyệt.');
+        } catch (\Exception $e) {
+            return back()->with('error', $e->getMessage());
+        }
+    }
+
+    /**
+     * Approve project warranty (Khách hàng duyệt hoặc BĐH duyệt hiệu chỉnh)
      */
     public function approveProjectWarranty(Request $request, string $projectId, string $uuid)
     {
         $project = Project::findOrFail($projectId);
         $user = auth('admin')->user();
-        $this->crmRequire($user, Permissions::WARRANTY_APPROVE, $project);
+        $warranty = \App\Models\ProjectWarranty::where('project_id', $project->id)->where(fn($q) => $q->where('uuid', $uuid)->orWhere('id', $uuid))->firstOrFail();
+        $wasRevert = $warranty->status === 'pending_management_revert';
+        $perm = $wasRevert ? Permissions::COST_APPROVE_MANAGEMENT : Permissions::WARRANTY_APPROVE;
+        if (!$this->crmCan($user, Permissions::WARRANTY_APPROVE, $project)) {
+            $this->crmRequire($user, $perm, $project);
+        }
 
-        $warranty = \App\Models\ProjectWarranty::where('project_id', $project->id)->where('uuid', $uuid)->firstOrFail();
-        $this->warrantyService->updateStatus($warranty, \App\Models\ProjectWarranty::STATUS_APPROVED, $user);
-
-        return back()->with('success', 'Đã duyệt phiếu bảo hành.');
+        try {
+            $this->warrantyService->updateStatus($warranty, \App\Models\ProjectWarranty::STATUS_APPROVED, $user);
+            return back()->with('success', $wasRevert ? 'BĐH đã duyệt hoàn phiếu bảo hành về nháp.' : 'Đã duyệt phiếu bảo hành.');
+        } catch (\Exception $e) {
+            return back()->with('error', $e->getMessage());
+        }
     }
 
     public function revertProjectWarrantyToDraft(Request $request, string $projectId, string $uuid)
@@ -5283,9 +5338,9 @@ class CrmProjectsController extends Controller
         $user = auth('admin')->user();
         $isSuperAdmin = method_exists($user, 'isSuperAdmin') && $user->isSuperAdmin();
 
-        $warranty = \App\Models\ProjectWarranty::where('project_id', $project->id)->where('uuid', $uuid)->firstOrFail();
+        $warranty = \App\Models\ProjectWarranty::where('project_id', $project->id)->where(fn($q) => $q->where('uuid', $uuid)->orWhere('id', $uuid))->firstOrFail();
 
-        if (!$isSuperAdmin && $warranty->created_by !== $user->id && !$user->can(Permissions::WARRANTY_REVERT) && !$user->can(Permissions::WARRANTY_APPROVE)) {
+        if (!$isSuperAdmin && $warranty->created_by !== $user->id && !$user->can(Permissions::WARRANTY_REVERT) && !$user->can(Permissions::WARRANTY_APPROVE) && !$user->can(Permissions::COST_APPROVE_MANAGEMENT)) {
             return back()->with('error', 'Bạn không có quyền hoàn duyệt phiếu này.');
         }
 
@@ -5307,13 +5362,18 @@ class CrmProjectsController extends Controller
     {
         $project = Project::findOrFail($projectId);
         $user = auth('admin')->user();
-        $this->crmRequire($user, Permissions::WARRANTY_APPROVE, $project);
+        $warranty = \App\Models\ProjectWarranty::where('project_id', $project->id)->where(fn($q) => $q->where('uuid', $uuid)->orWhere('id', $uuid))->firstOrFail();
+        $perm = $warranty->status === 'pending_management_revert' ? Permissions::COST_APPROVE_MANAGEMENT : Permissions::WARRANTY_APPROVE;
+        if (!$this->crmCan($user, Permissions::WARRANTY_APPROVE, $project)) {
+            $this->crmRequire($user, $perm, $project);
+        }
 
-        $warranty = \App\Models\ProjectWarranty::where('project_id', $project->id)->where('uuid', $uuid)->firstOrFail();
-
-        $this->warrantyService->reject($warranty, $user, $request->input('reason'));
-
-        return back()->with('success', 'Đã từ chối phiếu bảo hành.');
+        try {
+            $this->warrantyService->reject($warranty, $user, $request->input('reason'));
+            return back()->with('success', 'Đã từ chối phiếu bảo hành.');
+        } catch (\Exception $e) {
+            return back()->with('error', $e->getMessage());
+        }
     }
 
     /**
@@ -5325,7 +5385,7 @@ class CrmProjectsController extends Controller
         $user = auth('admin')->user();
         $this->crmRequire($user, Permissions::WARRANTY_DELETE, $project);
 
-        \App\Models\ProjectWarranty::where('project_id', $project->id)->where('uuid', $uuid)->firstOrFail()->delete();
+        \App\Models\ProjectWarranty::where('project_id', $project->id)->where(fn($q) => $q->where('uuid', $uuid)->orWhere('id', $uuid))->firstOrFail()->delete();
 
         return back()->with('success', 'Đã xóa phiếu bảo hành.');
     }
@@ -5364,7 +5424,7 @@ class CrmProjectsController extends Controller
         $user = auth('admin')->user();
         $this->crmRequire($user, Permissions::WARRANTY_UPDATE, $project);
 
-        $maintenance = \App\Models\ProjectMaintenance::where('project_id', $project->id)->where('uuid', $uuid)->firstOrFail();
+        $maintenance = \App\Models\ProjectMaintenance::where('project_id', $project->id)->where(fn($q) => $q->where('uuid', $uuid)->orWhere('id', $uuid))->firstOrFail();
 
         if (!in_array($maintenance->status, ['draft', 'rejected'])) {
             return back()->with('error', 'Chỉ sửa được phiếu ở trạng thái nháp hoặc từ chối.');
@@ -5399,32 +5459,36 @@ class CrmProjectsController extends Controller
         $user = auth('admin')->user();
         $this->crmRequire($user, Permissions::WARRANTY_UPDATE, $project);
 
-        $maintenance = \App\Models\ProjectMaintenance::where('project_id', $project->id)->where('uuid', $uuid)->firstOrFail();
+        $maintenance = \App\Models\ProjectMaintenance::where('project_id', $project->id)->where(fn($q) => $q->where('uuid', $uuid)->orWhere('id', $uuid))->firstOrFail();
 
-        if ($maintenance->status !== \App\Models\ProjectMaintenance::STATUS_DRAFT) {
-            return back()->with('error', 'Chỉ gửi duyệt được phiếu ở trạng thái nháp.');
+        try {
+            $this->warrantyService->updateStatus($maintenance, \App\Models\ProjectMaintenance::STATUS_PENDING_CUSTOMER, $user);
+            return back()->with('success', 'Đã gửi phiếu bảo trì cho khách hàng duyệt.');
+        } catch (\Exception $e) {
+            return back()->with('error', $e->getMessage());
         }
-
-        $maintenance->update([
-            'status' => \App\Models\ProjectMaintenance::STATUS_PENDING_CUSTOMER,
-        ]);
-
-        return back()->with('success', 'Đã gửi phiếu bảo trì cho khách hàng duyệt.');
     }
 
     /**
-     * Approve project maintenance (pending_customer → approved)
+     * Approve project maintenance (pending_customer → approved hoặc BĐH duyệt hiệu chỉnh)
      */
     public function approveProjectMaintenance(Request $request, string $projectId, string $uuid)
     {
         $project = Project::findOrFail($projectId);
         $user = auth('admin')->user();
-        $this->crmRequire($user, Permissions::WARRANTY_APPROVE, $project);
+        $maintenance = \App\Models\ProjectMaintenance::where('project_id', $project->id)->where(fn($q) => $q->where('uuid', $uuid)->orWhere('id', $uuid))->firstOrFail();
+        $wasRevert = $maintenance->status === 'pending_management_revert';
+        $perm = $wasRevert ? Permissions::COST_APPROVE_MANAGEMENT : Permissions::WARRANTY_APPROVE;
+        if (!$this->crmCan($user, Permissions::WARRANTY_APPROVE, $project)) {
+            $this->crmRequire($user, $perm, $project);
+        }
 
-        $maintenance = \App\Models\ProjectMaintenance::where('project_id', $project->id)->where('uuid', $uuid)->firstOrFail();
-        $this->warrantyService->updateStatus($maintenance, \App\Models\ProjectMaintenance::STATUS_APPROVED, $user);
-
-        return back()->with('success', 'Đã duyệt phiếu bảo trì.');
+        try {
+            $this->warrantyService->updateStatus($maintenance, \App\Models\ProjectMaintenance::STATUS_APPROVED, $user);
+            return back()->with('success', $wasRevert ? 'BĐH đã duyệt hoàn phiếu bảo trì về nháp.' : 'Đã duyệt phiếu bảo trì.');
+        } catch (\Exception $e) {
+            return back()->with('error', $e->getMessage());
+        }
     }
 
     public function revertProjectMaintenanceToDraft(Request $request, string $projectId, string $uuid)
@@ -5433,9 +5497,9 @@ class CrmProjectsController extends Controller
         $user = auth('admin')->user();
         $isSuperAdmin = method_exists($user, 'isSuperAdmin') && $user->isSuperAdmin();
 
-        $maintenance = \App\Models\ProjectMaintenance::where('project_id', $project->id)->where('uuid', $uuid)->firstOrFail();
+        $maintenance = \App\Models\ProjectMaintenance::where('project_id', $project->id)->where(fn($q) => $q->where('uuid', $uuid)->orWhere('id', $uuid))->firstOrFail();
 
-        if (!$isSuperAdmin && $maintenance->created_by !== $user->id && !$user->can(Permissions::WARRANTY_REVERT)) {
+        if (!$isSuperAdmin && $maintenance->created_by !== $user->id && !$user->can(Permissions::WARRANTY_REVERT) && !$user->can(Permissions::WARRANTY_APPROVE) && !$user->can(Permissions::COST_APPROVE_MANAGEMENT)) {
             return back()->with('error', 'Bạn không có quyền hoàn duyệt phiếu này.');
         }
 
@@ -5460,12 +5524,14 @@ class CrmProjectsController extends Controller
     {
         $project = Project::findOrFail($projectId);
         $user = auth('admin')->user();
-        $this->crmRequire($user, Permissions::WARRANTY_APPROVE, $project);
-
-        $maintenance = \App\Models\ProjectMaintenance::where('project_id', $project->id)->where('uuid', $uuid)->firstOrFail();
+        $maintenance = \App\Models\ProjectMaintenance::where('project_id', $project->id)->where(fn($q) => $q->where('uuid', $uuid)->orWhere('id', $uuid))->firstOrFail();
+        $perm = $maintenance->status === 'pending_management_revert' ? Permissions::COST_APPROVE_MANAGEMENT : Permissions::WARRANTY_APPROVE;
+        if (!$this->crmCan($user, Permissions::WARRANTY_APPROVE, $project)) {
+            $this->crmRequire($user, $perm, $project);
+        }
 
         try {
-            $this->warrantyService->reject($maintenance, $request->input('reason'), $user);
+            $this->warrantyService->reject($maintenance, $user, $request->input('reason'));
             return back()->with('success', 'Đã từ chối phiếu bảo trì.');
         } catch (\Exception $e) {
             return back()->with('error', $e->getMessage());
@@ -5481,7 +5547,7 @@ class CrmProjectsController extends Controller
         $user = auth('admin')->user();
         $this->crmRequire($user, Permissions::WARRANTY_DELETE, $project);
 
-        $maintenance = \App\Models\ProjectMaintenance::where('project_id', $project->id)->where('uuid', $uuid)->firstOrFail();
+        $maintenance = \App\Models\ProjectMaintenance::where('project_id', $project->id)->where(fn($q) => $q->where('uuid', $uuid)->orWhere('id', $uuid))->firstOrFail();
 
         if (!in_array($maintenance->status, ['draft', 'rejected'])) {
             return back()->with('error', 'Chỉ xóa được phiếu ở trạng thái nháp hoặc từ chối.');

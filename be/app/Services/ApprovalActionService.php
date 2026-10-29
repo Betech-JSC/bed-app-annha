@@ -162,12 +162,22 @@ class ApprovalActionService
 
                 case 'project_payment':
                     $p = ProjectPayment::findOrFail($id);
-                    $result = $p->approveByCustomer($user);
-                    $message = "KH đã duyệt thanh toán";
+                    if ($p->status === 'pending_management_revert') {
+                        $result = $this->financialService->revertProjectPaymentToDraft($p, $user);
+                        $message = "BĐH đã duyệt hoàn đợt thanh toán về nháp";
+                    } else {
+                        $result = $p->approveByCustomer($user);
+                        $message = "KH đã duyệt thanh toán";
+                    }
                     break;
 
                 case 'project_payment_confirm':
                     $p = ProjectPayment::findOrFail($id);
+                    if ($p->status === 'pending_management_revert') {
+                        $result = $this->financialService->revertProjectPaymentToDraft($p, $user);
+                        $message = "BĐH đã duyệt hoàn đợt thanh toán về nháp";
+                        break;
+                    }
                     if (request()->filled('notes')) {
                         $p->notes = ($p->notes ? $p->notes . "\n" : '') . "Kế toán: " . request('notes');
                         $p->save();
@@ -524,7 +534,7 @@ class ApprovalActionService
             } elseif ($model instanceof ProjectPayment) {
                 $result = $this->financialService->rejectProjectPayment($model, $reason, $user);
             } elseif ($model instanceof ProjectMaintenance || $model instanceof ProjectWarranty) {
-                $result = app(\App\Services\ProjectWarrantyService::class)->reject($model, $reason, $user);
+                $result = app(\App\Services\ProjectWarrantyService::class)->reject($model, $user, $reason);
             } elseif ($model instanceof \App\Models\MaterialTransaction) {
                 $model->update([
                     'status' => 'rejected',

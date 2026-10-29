@@ -77,7 +77,7 @@ class CrmEquipmentController extends Controller
             if ($status = $request->query('status')) {
                 $query->where('status', $status);
             } else {
-                $query->whereIn('status', ['pending_accountant', 'in_use', 'pending_return', 'returned', 'rejected']);
+                $query->whereIn('status', ['draft', 'pending_management', 'pending_accountant', 'pending_management_revert', 'in_use', 'pending_return', 'returned', 'rejected']);
             }
             $applyDateFilter($query);
             $equipment = $query->orderByDesc('created_at')->paginate(20)->withQueryString();
@@ -130,7 +130,7 @@ class CrmEquipmentController extends Controller
                 if ($status = $request->query('status')) {
                     $query->where('status', $status);
                 } else {
-                    $query->whereIn('status', ['draft', 'pending_management', 'pending_accountant', 'completed', 'rejected']);
+                    $query->whereIn('status', ['draft', 'pending_management', 'pending_accountant', 'pending_management_revert', 'completed', 'rejected']);
                 }
                 $applyDateFilter($query);
                 $equipment = $query->orderByDesc('created_at')->paginate(20)->withQueryString();

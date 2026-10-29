@@ -556,6 +556,7 @@ Route::name('crm.')->middleware(['auth:admin'])->group(function () {
         Route::prefix('/{project}')->group(function () {
             Route::post('/warranties', [CrmProjectsController::class, 'storeProjectWarranty'])->name('warranties.store');
             Route::put('/warranties/{uuid}', [CrmProjectsController::class, 'updateProjectWarranty'])->name('warranties.update');
+            Route::post('/warranties/{uuid}/submit', [CrmProjectsController::class, 'submitProjectWarranty'])->name('warranties.submit');
             Route::post('/warranties/{uuid}/approve', [CrmProjectsController::class, 'approveProjectWarranty'])->name('warranties.approve');
             Route::post('/warranties/{uuid}/revert', [CrmProjectsController::class, 'revertProjectWarrantyToDraft'])->name('warranties.revert');
             Route::post('/warranties/{uuid}/reject', [CrmProjectsController::class, 'rejectProjectWarranty'])->name('warranties.reject');

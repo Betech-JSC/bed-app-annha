@@ -86,8 +86,8 @@ class ProjectWarrantyService
         }
 
         // Basic state validation
-        if ($status === 'pending_customer' && $oldStatus !== 'draft') {
-            throw new \Exception('Chỉ có thể gửi duyệt phiếu ở trạng thái nháp.');
+        if ($status === 'pending_customer' && !in_array($oldStatus, ['draft', 'rejected'])) {
+            throw new \Exception('Chỉ có thể gửi duyệt phiếu ở trạng thái nháp hoặc từ chối.');
         }
 
         if ($status === 'approved' && $oldStatus !== 'pending_customer') {
@@ -150,7 +150,6 @@ class ProjectWarrantyService
         $updated = $entity->update([
             'status' => 'draft',
             'approved_by' => null,
-            'approved_at' => null,
         ]);
         ActivityLogService::log('reverted_to_draft', $entity, ['status' => $oldStatus], ['status' => 'draft']);
         return $updated;

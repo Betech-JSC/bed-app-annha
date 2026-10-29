@@ -75,7 +75,7 @@ class CrmPayrollController extends Controller
             'total_count'      => $statsAll->count(),
             'total_net_salary' => $statsAll->sum('net_salary'),
             'total_allowance'  => $statsAll->sum('allowance_amount'),
-            'pending_count'    => $statsAll->whereIn('status', ['pending_management', 'pending_accountant'])->count(),
+            'pending_count'    => $statsAll->whereIn('status', ['pending_management', 'pending_accountant', 'pending_management_revert'])->count(),
         ];
 
         $employees = User::employees()->select('id', 'name', 'email')->orderBy('name')->get()->map(function ($emp) {
