@@ -251,7 +251,8 @@ class FinancialService
             }
             ActivityLogService::log('request_revert', $cost, ['status' => 'approved'], ['status' => 'pending_management_revert', 'reason' => $reason]);
         } elseif ($status === 'pending_management_revert') {
-            $canApproveMgmt = $user && ($user->can(\App\Constants\Permissions::COST_APPROVE_MANAGEMENT) || $user->can(\App\Constants\Permissions::COMPANY_COST_APPROVE_MANAGEMENT));
+            $auth = app(AuthorizationService::class);
+            $canApproveMgmt = $user && ($auth->can($user, \App\Constants\Permissions::COST_APPROVE_MANAGEMENT, $cost->project_id) || $auth->can($user, \App\Constants\Permissions::COMPANY_COST_APPROVE_MANAGEMENT));
             if (!$isSuperAdmin && !$canApproveMgmt) {
                 throw new \Exception('Chỉ Ban điều hành hoặc quản trị viên mới có thể duyệt hiệu chỉnh về nháp.');
             }
@@ -477,8 +478,8 @@ class FinancialService
             return $saved;
         }
 
-        $isSuperAdmin = $user && method_exists($user, 'isSuperAdmin') && $user->isSuperAdmin();
-        if ($payment->status === 'pending_management_revert' && !$isSuperAdmin && (!$user || (!$user->can(\App\Constants\Permissions::SUBCONTRACTOR_PAYMENT_APPROVE) && !$user->can(\App\Constants\Permissions::COST_APPROVE_MANAGEMENT)))) {
+        $auth = app(AuthorizationService::class);
+        if ($payment->status === 'pending_management_revert' && (!$user || (!$auth->can($user, \App\Constants\Permissions::SUBCONTRACTOR_PAYMENT_APPROVE, $payment->project_id) && !$auth->can($user, \App\Constants\Permissions::COST_APPROVE_MANAGEMENT, $payment->project_id)))) {
             throw new \Exception('Chỉ Ban điều hành mới có thể duyệt hiệu chỉnh phiếu chi thầu phụ về nháp.');
         }
 
@@ -648,6 +649,13 @@ class FinancialService
             $saved = $payment->save();
             ActivityLogService::log('request_revert', $payment, ['status' => $oldStatus], ['status' => 'pending_management_revert', 'reason' => $reason]);
             return $saved;
+        }
+
+        if ($payment->status === 'pending_management_revert') {
+            $auth = app(AuthorizationService::class);
+            if (!$user || (!$auth->can($user, \App\Constants\Permissions::COST_APPROVE_MANAGEMENT, $payment->project_id) && !$auth->can($user, \App\Constants\Permissions::PAYMENT_APPROVE, $payment->project_id))) {
+                throw new \Exception('Chỉ Ban điều hành mới có quyền duyệt hiệu chỉnh đợt thanh toán về nháp.');
+            }
         }
 
         $oldStatus = $payment->status;

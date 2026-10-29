@@ -122,12 +122,19 @@ class EquipmentRental extends Model
     public function reject(?User $user = null, ?string $reason = null): bool
     {
         if ($this->status === 'pending_management_revert') {
-            $this->status = 'in_use';
+            // Khôi phục đúng trạng thái trước khi xin hiệu chỉnh ('in_use', 'returned' hoặc 'completed')
+            $lastLog = \App\Models\ActivityLog::where('subject_type', self::class)
+                ->where('subject_id', $this->id)
+                ->where('action', 'request_revert')
+                ->latest('id')
+                ->first();
+            $restored = $lastLog->old_values['status'] ?? 'in_use';
+            $this->status = $restored;
             if ($reason) {
                 $this->notes = trim(($this->notes ?? '') . "\n[Từ chối hiệu chỉnh]: " . $reason);
             }
             $saved = $this->save();
-            \App\Services\ActivityLogService::log('rejected', $this, ['status' => 'pending_management_revert'], ['status' => 'in_use', 'reason' => $reason]);
+            \App\Services\ActivityLogService::log('rejected', $this, ['status' => 'pending_management_revert'], ['status' => $restored, 'reason' => $reason]);
             return $saved;
         }
         if (!in_array($this->status, ['pending_management', 'pending_accountant', 'pending_return'])) return false;

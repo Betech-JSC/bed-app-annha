@@ -233,7 +233,8 @@ class MaterialBillService
                 }
                 ActivityLogService::log('request_revert', $bill, ['status' => 'approved'], ['status' => 'pending_management_revert', 'reason' => $reason]);
             } elseif ($status === 'pending_management_revert') {
-                $canApproveMgmt = $user && ($user->can(\App\Constants\Permissions::MATERIAL_APPROVE_MANAGEMENT) || $user->can(\App\Constants\Permissions::COST_APPROVE_MANAGEMENT));
+                $auth = app(AuthorizationService::class);
+                $canApproveMgmt = $user && ($auth->can($user, \App\Constants\Permissions::MATERIAL_APPROVE_MANAGEMENT, $bill->project_id) || $auth->can($user, \App\Constants\Permissions::COST_APPROVE_MANAGEMENT, $bill->project_id));
                 if (!$isSuperAdmin && !$canApproveMgmt) {
                     throw new \Exception('Chỉ Ban điều hành hoặc quản trị viên mới có thể duyệt hiệu chỉnh phiếu vật tư về nháp.');
                 }
@@ -243,9 +244,18 @@ class MaterialBillService
                 $bill->accountant_approved_by = null;
                 $bill->accountant_approved_at = null;
 
-                // Reverse supplier debt
-                if ($bill->supplier) {
-                    $bill->supplier->reverseDebt($bill->total_amount);
+                // Đảo ngược giao dịch nhập kho cũ để tránh tồn kho ảo và cho phép nhập lại khi duyệt lại
+                if (!empty($bill->bill_number)) {
+                    $txQuery = \App\Models\MaterialTransaction::where('reference_number', $bill->bill_number)
+                        ->where('type', 'in')
+                        ->when($bill->project_id, fn($q) => $q->where('project_id', $bill->project_id), fn($q) => $q->whereNull('project_id'));
+                    $materialIds = $txQuery->pluck('material_id')->merge($bill->items()->pluck('material_id'))->unique();
+                    $txQuery->get()->each->delete();
+                    foreach ($materialIds as $matId) {
+                        \App\Models\MaterialInventory::where('material_id', $matId)
+                            ->when($bill->project_id, fn($q) => $q->where('project_id', $bill->project_id), fn($q) => $q->whereNull('project_id'))
+                            ->first()?->syncStock();
+                    }
                 }
                 ActivityLogService::log('reverted_to_draft', $bill, ['status' => 'pending_management_revert'], ['status' => 'draft']);
             } elseif ($status === 'rejected') {

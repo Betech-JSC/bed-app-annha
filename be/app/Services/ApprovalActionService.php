@@ -690,9 +690,9 @@ class ApprovalActionService
 
                 case 'maintenance':
                     $m = ProjectMaintenance::findOrFail($id);
-                    $m->status = ProjectMaintenance::STATUS_DRAFT;
-                    $result = $m->save();
-                    $message = "Đã hoàn duyệt bảo trì về nháp";
+                    $wasApproved = $m->status === 'approved';
+                    $result = app(ProjectWarrantyService::class)->revertToDraft($m, $user, request('reason'));
+                    $message = $wasApproved ? "Đã gửi yêu cầu xin hiệu chỉnh bảo trì đến Ban điều hành" : "Đã hoàn duyệt bảo trì về nháp";
                     break;
 
                 case 'payroll':
@@ -704,9 +704,9 @@ class ApprovalActionService
 
                 case 'warranty':
                     $w = ProjectWarranty::findOrFail($id);
-                    $w->status = ProjectWarranty::STATUS_DRAFT;
-                    $result = $w->save();
-                    $message = "Đã hoàn duyệt bàn giao & bảo hành về nháp";
+                    $wasApproved = $w->status === 'approved';
+                    $result = app(ProjectWarrantyService::class)->revertToDraft($w, $user, request('reason'));
+                    $message = $wasApproved ? "Đã gửi yêu cầu xin hiệu chỉnh bảo hành đến Ban điều hành" : "Đã hoàn duyệt bàn giao & bảo hành về nháp";
                     break;
 
                 default:

@@ -260,4 +260,109 @@ class VoucherRevertWorkflowTest extends TestCase
                 ->has('materialSummary')
             );
     }
+
+    public function test_material_bill_revert_reverses_stock_and_excludes_draft_from_supplier_debt(): void
+    {
+        $admin = User::first() ?? User::factory()->create();
+        $project = \App\Models\Project::firstOrFail();
+        $supplier = \App\Models\Supplier::create(['name' => 'NCC Revert ' . uniqid(), 'status' => 'active']);
+        $material = \App\Models\Material::create(['name' => 'Xi măng ' . uniqid(), 'unit' => 'bao', 'unit_price' => 100000]);
+        $bill = \App\Models\MaterialBill::create([
+            'project_id' => $project->id, 'supplier_id' => $supplier->id,
+            'bill_number' => 'MB-REV-' . uniqid(), 'bill_date' => '2026-10-29',
+            'total_amount' => 1000000, 'status' => 'draft', 'created_by' => $admin->id,
+        ]);
+        $item = \App\Models\MaterialBillItem::create([
+            'material_bill_id' => $bill->id, 'material_id' => $material->id,
+            'quantity' => 10, 'unit_price' => 100000, 'total_price' => 1000000,
+        ]);
+        $this->assertEquals(0.0, (float) $supplier->fresh()->total_debt);
+
+        $bill->update(['status' => 'approved', 'accountant_approved_by' => $admin->id, 'accountant_approved_at' => now()]);
+        $bill->fresh()->triggerApprovalSideEffects();
+        $inv = \App\Models\MaterialInventory::where('project_id', $project->id)->where('material_id', $material->id)->firstOrFail();
+        $this->assertEquals(10.0, (float) $inv->fresh()->current_stock);
+        $this->assertEquals(1000000.0, (float) $supplier->fresh()->total_debt);
+
+        $svc = app(\App\Services\MaterialBillService::class);
+        $svc->revertToDraft($bill->fresh(), $admin, 'Nhập nhầm số lượng');
+        $svc->revertToDraft($bill->fresh(), $admin);
+        $this->assertEquals(0.0, (float) $inv->fresh()->current_stock);
+        $this->assertEquals(0.0, (float) $supplier->fresh()->total_debt);
+
+        $item->update(['quantity' => 4, 'total_price' => 400000]);
+        $bill->fresh()->update(['total_amount' => 400000, 'status' => 'approved']);
+        $bill->fresh()->triggerApprovalSideEffects();
+        $this->assertEquals(4.0, (float) $inv->fresh()->current_stock);
+        $this->assertEquals(400000.0, (float) $supplier->fresh()->total_debt);
+    }
+
+    public function test_equipment_revert_restores_asset_and_blocks_non_management_step_two(): void
+    {
+        $admin = User::first() ?? User::factory()->create(['owner' => true]);
+        $staff = User::factory()->create(['owner' => false]);
+        $project = \App\Models\Project::firstOrFail();
+        $eq = \App\Models\Equipment::create(['name' => 'Máy cắt ' . uniqid(), 'status' => 'in_use', 'quantity' => 1]);
+        $usage = \App\Models\AssetUsage::create([
+            'project_id' => $project->id, 'equipment_id' => $eq->id, 'quantity' => 1,
+            'receiver_id' => $staff->id, 'received_date' => '2026-10-29', 'status' => 'in_use', 'created_by' => $staff->id,
+        ]);
+        $svc = app(\App\Services\EquipmentService::class);
+        $svc->revertUsageToDraft($usage, $staff, 'Chọn nhầm máy');
+        $this->assertSame('pending_management_revert', $usage->fresh()->status);
+
+        try {
+            $svc->revertUsageToDraft($usage->fresh(), $staff);
+            $this->fail('User không có quyền BĐH không được duyệt Bước 2.');
+        } catch (\Exception $e) {
+            $this->assertSame('pending_management_revert', $usage->fresh()->status);
+        }
+
+        $svc->revertUsageToDraft($usage->fresh(), $admin);
+        $this->assertSame('draft', $usage->fresh()->status);
+        $this->assertSame('available', $eq->fresh()->status);
+
+        $returnedUsage = \App\Models\AssetUsage::create([
+            'project_id' => $project->id, 'equipment_id' => $eq->id, 'quantity' => 1,
+            'receiver_id' => $staff->id, 'received_date' => '2026-10-28', 'returned_date' => '2026-10-29',
+            'status' => 'returned', 'created_by' => $staff->id,
+        ]);
+        $svc->revertUsageToDraft($returnedUsage, $staff, 'Xin mở lại');
+        $returnedUsage->fresh()->reject($admin, 'Đã chốt trả kho');
+        $this->assertSame('returned', $returnedUsage->fresh()->status);
+    }
+
+    public function test_step_two_management_guard_across_payment_payroll_purchase_rental_and_api_warranty(): void
+    {
+        $admin = User::first() ?? User::factory()->create(['owner' => true]);
+        $staff = User::factory()->create(['owner' => false]);
+        $project = \App\Models\Project::firstOrFail();
+
+        $payment = \App\Models\ProjectPayment::create(['project_id' => $project->id, 'payment_number' => 98, 'amount' => 1000000, 'due_date' => '2026-10-29', 'status' => 'pending_management_revert']);
+        $payroll = Payroll::create(['user_id' => $staff->id, 'period_start' => '2026-10-01', 'period_end' => '2026-10-31', 'base_salary' => 8000000, 'net_salary' => 8000000, 'status' => 'pending_management_revert']);
+        $purchase = \App\Models\EquipmentPurchase::create(['project_id' => $project->id, 'total_amount' => 1200000, 'status' => 'pending_management_revert', 'created_by' => $staff->id]);
+        $rental = \App\Models\EquipmentRental::create(['project_id' => $project->id, 'equipment_name' => 'Xe cẩu', 'quantity' => 1, 'unit_price' => 500000, 'total_cost' => 500000, 'rental_start_date' => '2026-10-28', 'rental_end_date' => '2026-10-29', 'status' => 'completed', 'created_by' => $staff->id]);
+        app(\App\Services\EquipmentService::class)->revertRentalToDraft($rental, $staff, 'Sửa đơn giá');
+
+        foreach ([
+            fn() => app(FinancialService::class)->revertProjectPaymentToDraft($payment->fresh(), $staff),
+            fn() => app(PayrollService::class)->revertToDraft($payroll->fresh(), $staff),
+            fn() => app(\App\Services\EquipmentService::class)->revertPurchaseToDraft($purchase->fresh(), $staff),
+            fn() => app(\App\Services\EquipmentService::class)->revertRentalToDraft($rental->fresh(), $staff),
+        ] as $call) {
+            $blocked = false;
+            try { $call(); } catch (\Exception $e) { $blocked = true; }
+            $this->assertTrue($blocked);
+        }
+        $rental->fresh()->reject($admin, 'Đã thanh lý hợp đồng thuê');
+        $this->assertSame('completed', $rental->fresh()->status);
+
+        $warranty = \App\Models\ProjectWarranty::create(['project_id' => $project->id, 'handover_date' => '2026-10-29', 'warranty_content' => 'BH API', 'warranty_start_date' => '2026-10-29', 'warranty_end_date' => '2027-10-29', 'status' => 'approved', 'created_by' => $staff->id]);
+        $res1 = app(\App\Services\ApprovalActionService::class)->revert($staff, 'warranty', $warranty->id);
+        $this->assertTrue($res1['success']);
+        $this->assertSame('pending_management_revert', $warranty->fresh()->status);
+        $res2 = app(\App\Services\ApprovalActionService::class)->revert($staff, 'warranty', $warranty->id);
+        $this->assertFalse($res2['success']);
+        $this->assertSame('pending_management_revert', $warranty->fresh()->status);
+    }
 }

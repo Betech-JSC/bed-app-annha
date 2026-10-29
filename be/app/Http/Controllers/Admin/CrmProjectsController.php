@@ -983,8 +983,12 @@ class CrmProjectsController extends Controller
     {
         $project = Project::findOrFail($projectId);
         $user = auth('admin')->user();
-        $isSuperAdmin = method_exists($user, 'isSuperAdmin') && $user->isSuperAdmin();
-        if (!$isSuperAdmin && !$user->can(Permissions::PAYMENT_REVERT) && !$user->can(Permissions::PAYMENT_CONFIRM) && !$user->can(Permissions::COST_APPROVE_ACCOUNTANT) && !$user->can(Permissions::COST_APPROVE_MANAGEMENT)) {
+        $canRevert = $this->crmCan($user, Permissions::PAYMENT_REVERT, $project)
+            || $this->crmCan($user, Permissions::PAYMENT_CONFIRM, $project)
+            || $this->crmCan($user, Permissions::PAYMENT_APPROVE, $project)
+            || $this->crmCan($user, Permissions::COST_APPROVE_ACCOUNTANT, $project)
+            || $this->crmCan($user, Permissions::COST_APPROVE_MANAGEMENT, $project);
+        if (!$canRevert) {
             $this->crmRequire($user, Permissions::PAYMENT_REVERT, $project);
         }
 

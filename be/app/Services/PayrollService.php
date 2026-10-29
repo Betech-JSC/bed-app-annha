@@ -184,6 +184,10 @@ class PayrollService
             return;
         }
 
+        if ($status === 'pending_management_revert' && (!$user || !app(AuthorizationService::class)->can($user, \App\Constants\Permissions::COST_APPROVE_MANAGEMENT))) {
+            throw new \Exception('Chỉ Ban điều hành mới có quyền duyệt hiệu chỉnh phiếu lương về nháp.');
+        }
+
         DB::transaction(function () use ($payroll, $status, $user) {
             $payroll->status = 'draft';
             $payroll->management_approved_by = null;

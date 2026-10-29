@@ -146,6 +146,13 @@ class ProjectWarrantyService
             return $updated;
         }
 
+        if ($entity->status === 'pending_management_revert') {
+            $auth = app(AuthorizationService::class);
+            if (!$actor || (!$auth->can($actor, \App\Constants\Permissions::COST_APPROVE_MANAGEMENT, $entity->project_id) && !$auth->can($actor, \App\Constants\Permissions::WARRANTY_APPROVE, $entity->project_id))) {
+                throw new \Exception('Chỉ Ban điều hành mới có quyền duyệt hiệu chỉnh phiếu về nháp.');
+            }
+        }
+
         $oldStatus = $entity->status;
         $updated = $entity->update([
             'status' => 'draft',
