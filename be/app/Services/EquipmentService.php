@@ -569,6 +569,13 @@ class EquipmentService
             return $updated;
         }
 
+        if ($rental->status === 'pending_management_revert') {
+            $auth = app(AuthorizationService::class);
+            if (!$user || (!$auth->can($user, \App\Constants\Permissions::COST_APPROVE_MANAGEMENT, $rental->project_id) && !$auth->can($user, \App\Constants\Permissions::EQUIPMENT_APPROVE, $rental->project_id))) {
+                throw new \Exception('Chỉ Ban điều hành mới có quyền duyệt hiệu chỉnh phiếu thuê về nháp.');
+            }
+        }
+
         $oldStatus = $rental->status;
         $updated = $rental->update([
             'status' => 'draft',
@@ -598,6 +605,13 @@ class EquipmentService
             ]);
             ActivityLogService::log('request_revert', $purchase, ['status' => 'completed'], ['status' => 'pending_management_revert', 'reason' => $reason]);
             return $updated;
+        }
+
+        if ($purchase->status === 'pending_management_revert') {
+            $auth = app(AuthorizationService::class);
+            if (!$user || (!$auth->can($user, \App\Constants\Permissions::COST_APPROVE_MANAGEMENT, $purchase->project_id) && !$auth->can($user, \App\Constants\Permissions::EQUIPMENT_APPROVE, $purchase->project_id))) {
+                throw new \Exception('Chỉ Ban điều hành mới có quyền duyệt hiệu chỉnh phiếu mua về nháp.');
+            }
         }
 
         return DB::transaction(function () use ($purchase) {
@@ -640,16 +654,33 @@ class EquipmentService
             return $updated;
         }
 
+        if ($usage->status === 'pending_management_revert') {
+            $auth = app(AuthorizationService::class);
+            if (!$user || (!$auth->can($user, \App\Constants\Permissions::COST_APPROVE_MANAGEMENT, $usage->project_id) && !$auth->can($user, \App\Constants\Permissions::EQUIPMENT_APPROVE, $usage->project_id))) {
+                throw new \Exception('Chỉ Ban điều hành mới có quyền duyệt hiệu chỉnh phiếu mượn về nháp.');
+            }
+        }
+
         $oldStatus = $usage->status;
-        $updated = $usage->update([
-            'status' => 'draft',
-            'approved_by' => null,
-            'approved_at' => null,
-            'confirmed_by' => null,
-            'confirmed_at' => null,
-        ]);
-        ActivityLogService::log('reverted_to_draft', $usage, ['status' => $oldStatus], ['status' => 'draft']);
-        return $updated;
+        return DB::transaction(function () use ($usage, $oldStatus) {
+            $updated = $usage->update([
+                'status' => 'draft',
+                'approved_by' => null,
+                'approved_at' => null,
+                'confirmed_by' => null,
+                'confirmed_at' => null,
+            ]);
+            // Giải phóng thiết bị về trạng thái sẵn sàng nếu không còn phiếu nào khác đang sử dụng
+            if ($usage->equipment_id && $usage->asset && $usage->asset->status === 'in_use') {
+                $otherActive = EquipmentAllocation::where('equipment_id', $usage->equipment_id)->where('status', 'active')->exists()
+                    || AssetUsage::where('equipment_id', $usage->equipment_id)->where('id', '!=', $usage->id)->where('status', 'in_use')->exists();
+                if (!$otherActive) {
+                    $usage->asset->update(['status' => 'available']);
+                }
+            }
+            ActivityLogService::log('reverted_to_draft', $usage, ['status' => $oldStatus], ['status' => 'draft']);
+            return $updated;
+        });
     }
 
     // =========================================================================

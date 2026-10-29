@@ -93,9 +93,11 @@ class Supplier extends Model
 
     public function recalculateFinancials(): void
     {
-        $bills = (float) (\App\Models\MaterialBill::where('supplier_id', $this->id)->where('status', '!=', 'rejected')->sum('total_amount') ?: 0);
-        $acceptances = (float) (\App\Models\SupplierAcceptance::where('supplier_id', $this->id)->where('status', '!=', 'rejected')->sum('accepted_amount') ?: 0);
-        $directCosts = (float) (\App\Models\Cost::where('supplier_id', $this->id)->whereNull('material_bill_id')->where('status', '!=', 'rejected')->sum('amount') ?: 0);
+        // Không cộng phiếu nháp, bị từ chối hoặc đã hủy vào công nợ nhà cung cấp
+        $excluded = ['draft', 'rejected', 'cancelled'];
+        $bills = (float) (\App\Models\MaterialBill::where('supplier_id', $this->id)->whereNotIn('status', $excluded)->sum('total_amount') ?: 0);
+        $acceptances = (float) (\App\Models\SupplierAcceptance::where('supplier_id', $this->id)->whereNotIn('status', $excluded)->sum('accepted_amount') ?: 0);
+        $directCosts = (float) (\App\Models\Cost::where('supplier_id', $this->id)->whereNull('material_bill_id')->whereNotIn('status', $excluded)->sum('amount') ?: 0);
 
         $this->total_paid = 
             (float) (\App\Models\Cost::where('supplier_id', $this->id)->where('status', 'approved')->sum('amount') ?: 0);

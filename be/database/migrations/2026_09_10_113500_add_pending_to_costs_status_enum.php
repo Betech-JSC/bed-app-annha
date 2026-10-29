@@ -12,8 +12,10 @@ return new class extends Migration
      */
     public function up(): void
     {
-        // Update costs table status enum to support 'pending' as defense-in-depth
-        DB::statement("ALTER TABLE costs MODIFY COLUMN status ENUM('draft', 'pending', 'pending_management_approval', 'pending_accountant_approval', 'approved', 'rejected', 'cancelled') NOT NULL DEFAULT 'draft'");
+        // Update costs table status enum to support 'pending' without dropping 'pending_management_revert'
+        if (DB::getDriverName() === 'mysql') {
+            DB::statement("ALTER TABLE costs MODIFY COLUMN status ENUM('draft', 'pending', 'pending_management_approval', 'pending_accountant_approval', 'pending_management_revert', 'approved', 'rejected', 'cancelled') NOT NULL DEFAULT 'draft'");
+        }
     }
 
     /**
