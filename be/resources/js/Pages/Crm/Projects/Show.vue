@@ -1269,11 +1269,11 @@
           <div class="grid grid-cols-1 md:grid-cols-3 gap-3 mb-4">
             <div class="bg-white p-3 rounded-xl border border-gray-100 shadow-sm">
               <div class="text-[10px] text-gray-400 uppercase font-bold tracking-wider mb-1">Tổng phát sinh</div>
-              <div class="text-xl font-bold text-red-500">{{ fmt(project.additional_costs?.filter(ac => ['approved', 'confirmed'].includes(ac.status)).reduce((a, b) => a + Number(b.amount || 0), 0) || 0) }}</div>
+              <div class="text-xl font-bold text-red-500">{{ fmt(project.additional_costs?.filter(ac => ['approved', 'confirmed', 'customer_paid'].includes(ac.status)).reduce((a, b) => a + Number(b.amount || 0), 0) || 0) }}</div>
             </div>
             <div class="bg-white p-3 rounded-xl border border-gray-100 shadow-sm">
               <div class="text-[10px] text-gray-400 uppercase font-bold tracking-wider mb-1">Phiếu đã duyệt</div>
-              <div class="text-xl font-bold text-green-600">{{ project.additional_costs?.filter(ac => ac.status === 'approved').length || 0 }} <span class="text-xs font-normal text-gray-400">phiếu</span></div>
+              <div class="text-xl font-bold text-green-600">{{ project.additional_costs?.filter(ac => ['approved', 'confirmed', 'customer_paid'].includes(ac.status)).length || 0 }} <span class="text-xs font-normal text-gray-400">phiếu</span></div>
             </div>
             <div class="flex items-center justify-end">
               <a-button v-if="can('additional_cost.create')" type="primary" class="h-10 rounded-lg shadow-blue-100 shadow-lg" @click="openAdditionalCostModal()">
@@ -2644,7 +2644,7 @@
               <span class="text-xs text-gray-400">Lợi nhuận dự kiến</span>
               <div class="flex items-center gap-2">
                 <span class="text-xs font-bold" :class="profitMargin >= 0 ? 'text-emerald-500' : 'text-red-500'">{{ (profitMargin).toFixed(1) }}%</span>
-                <span class="text-sm font-bold text-emerald-600" v-if="profitMargin >= 0">{{ fmt(project.contract?.contract_value - totalCosts) }}</span>
+                <span class="text-sm font-bold text-emerald-600" v-if="profitMargin >= 0">{{ fmt(totalProjectRevenue - totalCosts) }}</span>
               </div>
             </div>
           </div>
@@ -9110,22 +9110,24 @@ const getStatusLabel = (s) => {
   const labels = { draft: 'Bản nháp', pending: 'Chờ duyệt', processing: 'Đang xử lý', approved: 'Đã duyệt', rejected: 'Từ chối', completed: 'Hoàn thành', cancelled: 'Hủy bỏ', paid: 'Đã thanh toán', confirmed: 'Đã xác nhận' }
   return labels[s] || s
 }
-const totalCosts = computed(() => costs.value.filter(c => c.status === 'approved').reduce((s, c) => s + Number(c.amount || 0), 0))
+const totalCosts = computed(() => costs.value.filter(c => c.status === 'approved' && !c.additional_cost_id).reduce((s, c) => s + Number(c.amount || 0), 0))
 
 // ============ OVERVIEW COMPUTED ============
-const totalAdditionalCosts = computed(() => (props.project.additional_costs || []).filter(ac => ['approved', 'confirmed'].includes(ac.status)).reduce((s, c) => s + Number(c.amount || 0), 0))
+const totalAdditionalCosts = computed(() => (props.project.additional_costs || []).filter(ac => ['approved', 'confirmed', 'customer_paid'].includes(ac.status)).reduce((s, c) => s + Number(c.amount || 0), 0))
 const totalSubPayments = computed(() => {
   const subs = subcontractors.value || []
   return subs.reduce((sum, s) => sum + (s.payments || []).filter(p => p.status === 'paid').reduce((ps, p) => ps + Number(p.amount || 0), 0), 0)
 })
 const contractValue = computed(() => Number(props.project.contract?.contract_value || 0))
+// Tổng doanh thu dự án = Hợp đồng gốc + Phát sinh hợp đồng đã duyệt
+const totalProjectRevenue = computed(() => contractValue.value + totalAdditionalCosts.value)
 const profitMargin = computed(() => {
-  if (contractValue.value <= 0) return 0
-  return ((contractValue.value - totalCosts.value) / contractValue.value) * 100
+  if (totalProjectRevenue.value <= 0) return 0
+  return ((totalProjectRevenue.value - totalCosts.value) / totalProjectRevenue.value) * 100
 })
 const budgetUsage = computed(() => {
-  if (contractValue.value <= 0) return 0
-  return (totalCosts.value / contractValue.value) * 100
+  if (totalProjectRevenue.value <= 0) return 0
+  return (totalCosts.value / totalProjectRevenue.value) * 100
 })
 const timelineProgress = computed(() => {
   if (!props.project.start_date || !props.project.end_date) return 0
@@ -9751,9 +9753,9 @@ const isLoading = (key) => !!actionLoading[key]
 // Tab groups with dynamic badge counts and permission filtering
 const tabGroups = computed(() => {
   const groups = [
-    { key: 'monitor', icon: '📋', label: 'Giám sát', defaultTab: 'gantt', badge: (props.counts?.tasks || 0) + (props.counts?.construction_logs || 0) + (props.counts?.acceptance_stages || 0) + (props.counts?.defects || 0) + (props.counts?.additional_costs || 0) + (props.counts?.change_requests || 0), perms: ['gantt.view', 'project.task.view', 'log.view', 'acceptance.view', 'defect.view', 'change_request.view', 'additional_cost.view', 'project.comment.view', 'project.risk.view'] },
+    { key: 'monitor', icon: '📋', label: 'Giám sát', defaultTab: 'gantt', badge: (props.counts?.tasks || 0) + (props.counts?.construction_logs || 0) + (props.counts?.acceptance_stages || 0) + (props.counts?.defects || 0) + (props.counts?.change_requests || 0), perms: ['gantt.view', 'project.task.view', 'log.view', 'acceptance.view', 'defect.view', 'change_request.view', 'project.comment.view', 'project.risk.view'] },
     { key: 'subcontractor_main', icon: '👷', label: 'Nhà thầu phụ', defaultTab: 'subcontractor_info', badge: props.counts?.subcontractors || 0, perms: ['subcontractor.view'] },
-    { key: 'finance', icon: '💰', label: 'Tài chính', defaultTab: 'contract', badge: (props.counts?.payments || 0) + (props.counts?.budgets || 0), perms: ['contract.view', 'payment.view', 'invoice.view', 'budgets.view', 'finance.view'] },
+    { key: 'finance', icon: '💰', label: 'Tài chính', defaultTab: 'contract', badge: (props.counts?.payments || 0) + (props.counts?.additional_costs || 0) + (props.counts?.budgets || 0), perms: ['contract.view', 'payment.view', 'additional_cost.view', 'invoice.view', 'budgets.view', 'finance.view'] },
     { key: 'expense', icon: '🏗️', label: 'Chi phí', defaultTab: 'costs', badge: (props.counts?.costs || 0) + (props.counts?.material_bills || 0) + (props.counts?.equipment || 0), perms: ['cost.view', 'material.view', 'equipment.view'] },
 
     { key: 'hr', icon: '👥', label: 'Nhân sự', defaultTab: 'personnel', badge: props.counts?.personnel || 0, perms: ['personnel.view', 'attendance.view', 'labor_productivity.view'] },
@@ -9801,8 +9803,8 @@ watch(activeTab, (tab) => {
 })
 
 const filteredCosts = computed(() => {
-  // Temporarily showing all for debugging
-  let c = costs.value // .filter(item => !item.material_bill_id && !item.subcontractor_payment_id && !item.equipment_rental_id && !item.equipment_allocation_id)
+  // Loại bỏ hoàn toàn bản ghi có additional_cost_id vì phát sinh hợp đồng thuộc tab Tài chính
+  let c = costs.value.filter(item => !item.additional_cost_id)
 
   // Status filter
   if (costStatusFilter.value === 'pending') {

@@ -60,7 +60,10 @@ class ProjectReportingService
             'completed' => (clone $query)->where('status', 'completed')->count(),
             'total_contract_value' => (float) \App\Models\Contract::where('status', 'approved')
                 ->whereIn('project_id', $projectIds)
-                ->sum('contract_value'),
+                ->sum('contract_value')
+                + (float) \App\Models\AdditionalCost::whereIn('status', ['approved', 'confirmed', 'customer_paid'])
+                    ->whereIn('project_id', $projectIds)
+                    ->sum('amount'),
             'total_revenue_collected' => (float) ProjectPayment::where('status', 'paid')
                 ->whereIn('project_id', $projectIds)
                 ->sum('amount'),
@@ -503,9 +506,16 @@ class ProjectReportingService
             $totalEmployees = \App\Models\User::count();
         }
 
-        // Revenue
-        $totalRevenue = (clone $contractQuery)->sum('contract_value') ?: 0;
-        
+        // Revenue (Hợp đồng gốc + Phát sinh hợp đồng đã duyệt)
+        $additionalQuery = \App\Models\AdditionalCost::whereIn('status', ['approved', 'confirmed', 'customer_paid']);
+        if ($projectId && $projectId !== 'all') {
+            $additionalQuery->where('project_id', $projectId);
+        } else {
+            $additionalQuery->whereHas('project', fn($q) => $q->where('status', '!=', 'cancelled'));
+        }
+        $totalRevenue = ((clone $contractQuery)->sum('contract_value') ?: 0)
+            + ((clone $additionalQuery)->sum('amount') ?: 0);
+
         $monthRevenueQuery = (clone $contractQuery);
         if ($projectId && $projectId !== 'all') {
             $monthRevenueQuery->where('created_at', '>=', $startOfMonth);
@@ -514,7 +524,8 @@ class ProjectReportingService
                 $q->where('created_at', '>=', $startOfMonth);
             });
         }
-        $monthRevenue = $monthRevenueQuery->sum('contract_value') ?: 0;
+        $monthAdditional = (clone $additionalQuery)->where('created_at', '>=', $startOfMonth)->sum('amount') ?: 0;
+        $monthRevenue = ($monthRevenueQuery->sum('contract_value') ?: 0) + $monthAdditional;
 
         // Costs
         $totalCosts = (clone $costQuery)->where('status', 'approved')->sum('amount') ?: 0;
@@ -545,7 +556,8 @@ class ProjectReportingService
                     $q->whereBetween('created_at', [$monthStart, $monthEnd]);
                 });
             }
-            $rev = $revQuery->sum('contract_value') ?: 0;
+            $rev = ($revQuery->sum('contract_value') ?: 0)
+                + ((clone $additionalQuery)->whereBetween('created_at', [$monthStart, $monthEnd])->sum('amount') ?: 0);
 
             $cost = (clone $costQuery)->where('status', 'approved')
                 ->whereBetween('created_at', [$monthStart, $monthEnd])

@@ -40,7 +40,7 @@ class SyncProjectCosts extends Command
             \App\Models\SubcontractorPayment::class  => 'syncToCostTable',
             \App\Models\EquipmentRental::class       => 'syncToCostTable',
             \App\Models\EquipmentPurchase::class     => 'syncToCostTable',
-            \App\Models\AdditionalCost::class        => 'syncToCostTable',
+            // AdditionalCost thuộc doanh thu hợp đồng, không đồng bộ vào bảng costs
             \App\Models\Attendance::class            => 'syncToCostTable', // Note: Needs to exist or handled
         ];
 

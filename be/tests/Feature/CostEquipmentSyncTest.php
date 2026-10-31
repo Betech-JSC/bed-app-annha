@@ -42,27 +42,13 @@ class CostEquipmentSyncTest extends TestCase
             'created_by' => $this->user->id,
         ]);
 
-        // Seed cost groups to satisfy foreign keys
-        \App\Models\CostGroup::firstOrCreate(['id' => 1], [
-            'name' => 'Thiết bị & máy móc',
-            'code' => 'TBMM',
-        ]);
-        \App\Models\CostGroup::firstOrCreate(['id' => 4], [
-            'name' => 'Thiết bị',
-            'code' => 'equipment',
-        ]);
-        \App\Models\CostGroup::firstOrCreate(['id' => 5], [
-            'name' => 'Nhà thầu phụ',
-            'code' => 'subcontractor',
-        ]);
-        \App\Models\CostGroup::firstOrCreate(['id' => 2], [
-            'name' => 'Nhân công',
-            'code' => 'NC',
-        ]);
-        \App\Models\CostGroup::firstOrCreate(['id' => 6], [
-            'name' => 'Thuê thiết bị',
-            'code' => 'equipment_rental',
-        ]);
+        // Seed cost groups by unique code (and ensure id=1 exists for legacy FK in equipment test)
+        \App\Models\CostGroup::firstOrCreate(['id' => 1], ['name' => 'Nhóm mặc định', 'code' => 'CG_TEST_1']);
+        \App\Models\CostGroup::firstOrCreate(['code' => 'TBMM'], ['name' => 'Thiết bị & máy móc']);
+        \App\Models\CostGroup::firstOrCreate(['code' => 'equipment'], ['name' => 'Thiết bị']);
+        \App\Models\CostGroup::firstOrCreate(['code' => 'subcontractor'], ['name' => 'Nhà thầu phụ']);
+        \App\Models\CostGroup::firstOrCreate(['code' => 'NC'], ['name' => 'Nhân công']);
+        \App\Models\CostGroup::firstOrCreate(['code' => 'equipment_rental'], ['name' => 'Thuê thiết bị']);
     }
 
     public function test_deleting_cost_deletes_linked_equipment_purchase()
@@ -258,21 +244,39 @@ class CostEquipmentSyncTest extends TestCase
         $this->assertEquals($ncGroup->id, $cost->cost_group_id);
     }
 
-    public function test_additional_cost_sync_sets_opex()
+    public function test_additional_cost_counts_as_revenue_and_never_syncs_to_costs()
     {
+        \App\Models\Contract::create([
+            'project_id' => $this->project->id,
+            'contract_value' => 500000000,
+            'status' => 'approved',
+        ]);
+
+        // Phiếu phát sinh hợp đồng (khách trả thêm -> tính vào doanh thu, không phải chi phí)
         $additional = \App\Models\AdditionalCost::create([
             'project_id' => $this->project->id,
-            'description' => 'Gia cố móng thêm thép',
-            'amount' => 3000000,
+            'description' => 'Báo giá hạng mục cửa hoàn thiện',
+            'amount' => 139017103,
             'status' => 'approved',
             'proposed_by' => $this->user->id,
         ]);
 
-        $additional->syncToCostTable();
+        \App\Models\AdditionalCost::create([
+            'project_id' => $this->project->id,
+            'description' => 'Phát sinh khách đã thanh toán',
+            'amount' => 10000000,
+            'status' => 'customer_paid',
+            'proposed_by' => $this->user->id,
+        ]);
 
-        $cost = Cost::where('additional_cost_id', $additional->id)->first();
-        $this->assertNotNull($cost);
-        $this->assertEquals('opex', $cost->expense_category);
+        // 1. Tuyệt đối không sinh bản ghi chi phí ảo trong bảng costs
+        $this->assertFalse(Cost::withoutGlobalScopes()->where('additional_cost_id', $additional->id)->exists());
+        $this->assertEquals(0, Cost::where('project_id', $this->project->id)->count());
+
+        // 2. Doanh thu P&L cộng đủ cả approved và customer_paid, tổng chi phí = 0
+        $pnl = app(\App\Services\FinanceService::class)->getProfitLoss($this->project->id);
+        $this->assertEquals(649017103, (float) $pnl['revenue']['total_revenue']);
+        $this->assertEquals(0, (float) $pnl['costs']['total_costs']);
     }
 
     public function test_creating_equipment_purchase_with_expense_category_syncs_to_cost()

@@ -32,8 +32,9 @@ class CrmFinanceController extends Controller
     {
         $user = Auth::guard('admin')->user();
         $this->crmRequire($user, Permissions::FINANCE_VIEW);
-        // Summary stats
-        $totalContractValue = Contract::sum('contract_value');
+        // Summary stats (bao gồm cả phụ lục phát sinh hợp đồng đã duyệt)
+        $totalContractValue = Contract::sum('contract_value')
+            + \App\Models\AdditionalCost::whereIn('status', ['approved', 'confirmed', 'customer_paid'])->sum('amount');
         $totalCosts = Cost::sum('amount');
         $projectCount = Project::count();
 

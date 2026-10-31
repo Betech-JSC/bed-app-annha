@@ -20,12 +20,17 @@ class OperationQueryService
         // Total capital
         $totalCapital = Shareholder::where('status', 'active')->sum('contributed_amount');
 
-        // Project revenue (completed projects - joining with contracts)
+        // Project revenue (completed projects - hợp đồng gốc + phụ lục phát sinh đã duyệt)
         $projectRevenue = \App\Models\Contract::whereHas('project', function($query) {
                 $query->where('status', 'completed');
             })
             ->where('status', 'approved')
-            ->sum('contract_value');
+            ->sum('contract_value')
+            + \App\Models\AdditionalCost::whereHas('project', function ($query) {
+                $query->where('status', 'completed');
+            })
+            ->whereIn('status', ['approved', 'confirmed', 'customer_paid'])
+            ->sum('amount');
 
         // Project costs
         $projectCosts = Cost::whereNotNull('project_id')->where('status', 'approved')->sum('amount');

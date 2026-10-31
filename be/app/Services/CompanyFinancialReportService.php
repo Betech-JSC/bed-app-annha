@@ -93,16 +93,23 @@ class CompanyFinancialReportService
             ->whereBetween('paid_date', [$startDate, $endDate])
             ->sum('amount');
 
+        // Doanh thu phát sinh hợp đồng đã duyệt
+        $totalAdditionalRevenue = \App\Models\AdditionalCost::whereIn('status', ['approved', 'confirmed', 'customer_paid'])
+            ->whereHas('project', fn($q) => $q->where('status', '!=', 'cancelled'))
+            ->sum('amount');
+        $totalRevenue = (float) $totalContractValue + (float) $totalAdditionalRevenue;
+
         // Thanh toán đã nhận tổng cộng
         $totalPaidPayments = ProjectPayment::where('status', 'paid')
             ->sum('amount');
 
         return [
             'total_contract_value' => (float) $totalContractValue,
+            'additional_revenue' => (float) $totalAdditionalRevenue,
             'paid_in_period' => (float) $paidPayments,
             'total_paid' => (float) $totalPaidPayments,
-            'total_revenue' => (float) $totalContractValue, // Dùng contract value làm revenue
-            'outstanding' => (float) ($totalContractValue - $totalPaidPayments),
+            'total_revenue' => $totalRevenue,
+            'outstanding' => (float) ($totalRevenue - $totalPaidPayments),
         ];
     }
 

@@ -671,6 +671,11 @@ class Cost extends Model
     {
         parent::boot();
 
+        // Loại trừ các bản ghi phát sinh hợp đồng cũ khỏi mọi truy vấn chi phí (vì thuộc doanh thu)
+        static::addGlobalScope('exclude_additional_costs', function ($builder) {
+            $builder->whereNull($builder->qualifyColumn('additional_cost_id'));
+        });
+
         static::creating(function ($cost) {
             if (empty($cost->uuid)) {
                 $cost->uuid = (string) Str::uuid();
@@ -709,10 +714,7 @@ class Cost extends Model
                 $cost->syncToSubcontractorPayment();
             }
 
-            // Đồng bộ trạng thái về Chi phí phát sinh nếu có liên kết
-            if ($cost->additional_cost_id) {
-                $cost->syncToAdditionalCost();
-            }
+            // Ngắt đồng bộ ngược về AdditionalCost vì hai luồng Chi phí và Phát sinh hợp đồng tách biệt hoàn toàn
 
             // Recalculate Supplier Financials if supplier_id is set
             if ($cost->supplier_id) {

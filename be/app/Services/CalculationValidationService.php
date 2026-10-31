@@ -29,7 +29,7 @@ class CalculationValidationService
 
         // 3. Kiểm tra tính nhất quán: Tổng chi phí từ các nguồn
         $totalCostsFromSources =
-            $project->additionalCosts()->where('status', 'approved')->sum('amount') +
+            // Phát sinh hợp đồng thuộc doanh thu dự án, không cộng vào tổng nguồn chi phí
             $project->subcontractors()->sum('total_quote') +
             // Bonuses removed - HR module deleted
             $project->costs()

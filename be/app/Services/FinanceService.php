@@ -145,7 +145,7 @@ class FinanceService
         // REVENUE (Thu nhập)
         $contractValue   = (float) ($project->contract?->contract_value ?? 0);
         $additionalValue = $project->additionalCosts()
-            ->where('status', 'approved')
+            ->whereIn('status', ['approved', 'confirmed', 'customer_paid'])
             ->sum('amount');
         $totalRevenue = $contractValue + (float) $additionalValue;
 

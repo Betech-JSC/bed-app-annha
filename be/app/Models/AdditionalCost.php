@@ -300,12 +300,10 @@ class AdditionalCost extends Model
             }
         });
 
-        static::saved(function ($model) {
-            $model->syncToCostTable();
-        });
+        // Không đồng bộ sang bảng costs vì phát sinh hợp đồng thuộc doanh thu dự án, không phải chi phí đầu vào
 
         static::deleted(function ($model) {
-            Cost::where('additional_cost_id', $model->id)->delete();
+            Cost::withoutGlobalScopes()->where('additional_cost_id', $model->id)->delete();
         });
     }
 }

@@ -338,7 +338,14 @@ class CrmDashboardController extends Controller
         }
 
 
-        $revenue = $contractQuery->sum('contract_value') ?: 0;
+        $additionalQuery = \App\Models\AdditionalCost::whereIn('status', ['approved', 'confirmed', 'customer_paid']);
+        if ($projectId && $projectId !== 'all') {
+            $additionalQuery->where('project_id', $projectId);
+        } else {
+            $additionalQuery->whereHas('project', fn($q) => $q->where('status', '!=', 'cancelled'));
+        }
+
+        $revenue = ($contractQuery->sum('contract_value') ?: 0) + ($additionalQuery->sum('amount') ?: 0);
         $costs = $costQuery->sum('amount') ?: 0;
         $paidPayments = $paymentQuery->sum('amount') ?: 0;
         $newProjects = $projectQuery->count();
