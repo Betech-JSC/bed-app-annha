@@ -1779,11 +1779,12 @@ class CrmApprovalController extends Controller
     {
         $bills = [];
 
-        // 1. Chi phí dự án & Chi phí công ty (Cost model)
+        // 1. Chi phí dự án & Chi phí công ty (Cost model - loại trừ chi phí đồng bộ từ phiếu vật tư / thầu phụ để tránh trùng)
         $costQuery = Cost::with([
             'project:id,name,code', 'creator:id,name', 'costGroup:id,name',
             'supplier:id,name', 'managementApprover:id,name', 'accountantApprover:id,name'
-        ]);
+        ])->whereNull('material_bill_id')
+          ->whereNull('subcontractor_payment_id');
 
         if ($role === 'management') {
             $costQuery->whereNotNull('management_approved_at');
@@ -1863,6 +1864,13 @@ class CrmApprovalController extends Controller
                 'description' => $sp->description ?? '—',
             ];
         }
+
+        // Sắp xếp toàn bộ chứng từ theo ngày giảm dần (chuyển dd/mm/yyyy về yyyy-mm-dd để so sánh)
+        usort($bills, function (array $a, array $b): int {
+            $dateA = implode('-', array_reverse(explode('/', $a['date'] ?? '')));
+            $dateB = implode('-', array_reverse(explode('/', $b['date'] ?? '')));
+            return strcmp($dateB, $dateA);
+        });
 
         return $bills;
     }

@@ -129,4 +129,29 @@ class MaterialBillCostSyncTest extends TestCase
         $this->expectException(\Exception::class);
         app(\App\Services\FinancialService::class)->upsertCost(['name' => 'Hack Edit'], $cost->fresh(), $user);
     }
+
+    public function test_approved_bills_export_excludes_linked_costs_and_sorts_by_date(): void
+    {
+        $user = User::factory()->create(['owner' => true]);
+        $project = Project::create(['name' => 'P', 'code' => 'EXP-' . uniqid(), 'status' => 'in_progress', 'customer_id' => $user->id, 'created_by' => $user->id]);
+        $group = CostGroup::create(['name' => 'G ' . uniqid(), 'code' => 'GE-' . uniqid()]);
+        $mat = Material::create(['name' => 'VT', 'cost_group_id' => $group->id, 'unit' => 'kg', 'unit_price' => 100000]);
+
+        $standaloneCost = Cost::create(['project_id' => $project->id, 'cost_group_id' => $group->id, 'name' => 'CP độc lập', 'amount' => 400000, 'cost_date' => '2026-09-10', 'status' => 'approved', 'created_by' => $user->id]);
+        $bill = MaterialBill::create(['project_id' => $project->id, 'bill_number' => 'PVT-EXP-' . uniqid(), 'bill_date' => '2026-09-15', 'total_amount' => 250000, 'status' => 'approved', 'created_by' => $user->id]);
+        MaterialBillItem::create(['material_bill_id' => $bill->id, 'material_id' => $mat->id, 'quantity' => 1, 'unit_price' => 250000, 'total_price' => 250000]);
+        app(MaterialBillService::class)->ensureLinkedCost($bill);
+        $linkedCost = Cost::where('material_bill_id', $bill->id)->firstOrFail();
+
+        $ctrl = app(\App\Http\Controllers\Admin\CrmApprovalController::class);
+        $method = new \ReflectionMethod($ctrl, 'collectApprovedBills');
+        $method->setAccessible(true);
+        $bills = collect($method->invoke($ctrl, '2026-09-01', '2026-09-30', 'all'));
+
+        // Không được chứa bản ghi Cost liên kết (tránh trùng với MaterialBill gốc)
+        $this->assertFalse($bills->contains('code', 'COST-' . $linkedCost->id));
+        // Ngày 15/09/2026 (MaterialBill) phải xếp trước ngày 10/09/2026 (Cost độc lập)
+        $filtered = $bills->whereIn('code', [$bill->bill_number, 'COST-' . $standaloneCost->id])->values();
+        $this->assertSame([$bill->bill_number, 'COST-' . $standaloneCost->id], $filtered->pluck('code')->all());
+    }
 }
