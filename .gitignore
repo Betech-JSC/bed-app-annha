@@ -45,6 +45,7 @@ be/database/mysql_local/
 **/ .DS_Store
 Thumbs.db
 .idea/
+.vscode/
 .claude/
 .gemini/
 
