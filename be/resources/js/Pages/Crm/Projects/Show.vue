@@ -764,10 +764,25 @@
       <a-tab-pane key="subcontractor_info" v-if="isTabVisible('subcontractor_info')">
         <template #tab><a-tooltip title="Quản lý thông tin chung nhà thầu phụ" placement="bottom">Thông tin chung</a-tooltip></template>
         <div class="p-4">
-          <div class="flex justify-end mb-3">
-            <a-button v-if="can('subcontractor.create')" type="primary" size="small" @click="openSubModal(null)">
-              <template #icon><PlusOutlined /></template>Thêm NTP
-            </a-button>
+          <!-- Thống kê Tổng tiền HĐ, Tổng Đã TT và Còn lại của Nhà thầu phụ -->
+          <div class="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4 items-center">
+            <div class="bg-blue-50/70 p-3 rounded-xl border border-blue-100">
+              <div class="text-[10px] text-blue-500 uppercase font-bold tracking-wider mb-0.5">Tổng tiền HĐ</div>
+              <div class="text-base font-bold text-blue-600">{{ fmt(subSummary.totalQuote) }}</div>
+            </div>
+            <div class="bg-green-50/70 p-3 rounded-xl border border-green-100">
+              <div class="text-[10px] text-green-500 uppercase font-bold tracking-wider mb-0.5">Tổng Đã TT</div>
+              <div class="text-base font-bold text-green-600">{{ fmt(subSummary.totalPaid) }}</div>
+            </div>
+            <div class="bg-amber-50/70 p-3 rounded-xl border border-amber-100">
+              <div class="text-[10px] text-amber-500 uppercase font-bold tracking-wider mb-0.5">Còn Lại</div>
+              <div class="text-base font-bold text-amber-600">{{ fmt(subSummary.totalRemaining) }}</div>
+            </div>
+            <div class="flex justify-end">
+              <a-button v-if="can('subcontractor.create')" type="primary" size="small" @click="openSubModal(null)">
+                <template #icon><PlusOutlined /></template>Thêm NTP
+              </a-button>
+            </div>
           </div>
           <a-table :columns="subInfoCols" :data-source="project.subcontractors || []" :pagination="{ pageSize: 10 }" row-key="id" size="small" class="crm-table" :custom-row="(r) => ({ onClick: () => openSubDetail(r), style: 'cursor: pointer' })">
             <template #bodyCell="{ column, record }">
@@ -775,6 +790,13 @@
                 <div class="flex items-center gap-2">
                   <span class="font-semibold text-gray-800">{{ record.name }}</span>
                   <a-tag v-if="record.approved_at" color="green" class="rounded-full text-[10px]">Đã duyệt</a-tag>
+                </div>
+              </template>
+              <template v-else-if="column.key === 'financials'">
+                <div class="text-xs whitespace-nowrap">
+                  <span class="font-semibold text-blue-600">{{ fmt(record.total_quote || 0) }}</span>
+                  <span class="text-gray-400 mx-1">/</span>
+                  <span class="font-semibold text-green-600">{{ fmt(record.total_paid || 0) }}</span>
                 </div>
               </template>
               <template v-else-if="column.key === 'progress'">
@@ -2631,6 +2653,16 @@
             <div class="flex justify-between items-end mb-1.5">
               <span class="text-xs text-gray-400">Giá trị hợp đồng</span>
               <span class="text-sm font-bold text-gray-800">{{ fmt(project.contract?.contract_value) }}</span>
+            </div>
+          </div>
+          <div v-if="totalAdditionalCosts > 0">
+            <div class="flex justify-between items-end mb-1.5">
+              <span class="text-xs text-gray-400">Phát sinh hợp đồng</span>
+              <span class="text-sm font-bold text-blue-600">+{{ fmt(totalAdditionalCosts) }}</span>
+            </div>
+            <div class="flex justify-between items-end mb-1.5">
+              <span class="text-xs text-gray-400">Tổng doanh thu</span>
+              <span class="text-sm font-bold text-gray-800">{{ fmt(totalProjectRevenue) }}</span>
             </div>
           </div>
           <div>
@@ -8967,7 +8999,7 @@ const project = computed(() => {
       // Dynamic financial properties for summary cards
       if (prop === 'total_value') {
         const contractVal = Number(contract.value?.contract_value || 0)
-        const additionalVal = additionalCosts.value.filter(ac => ['approved', 'confirmed'].includes(ac.status)).reduce((s, c) => s + Number(c.amount || 0), 0)
+        const additionalVal = additionalCosts.value.filter(ac => ['approved', 'confirmed', 'customer_paid'].includes(ac.status)).reduce((s, c) => s + Number(c.amount || 0), 0)
         return contractVal + additionalVal
       }
       if (prop === 'total_paid_receivable') {
@@ -9113,12 +9145,12 @@ const getStatusLabel = (s) => {
 const totalCosts = computed(() => costs.value.filter(c => c.status === 'approved' && !c.additional_cost_id).reduce((s, c) => s + Number(c.amount || 0), 0))
 
 // ============ OVERVIEW COMPUTED ============
-const totalAdditionalCosts = computed(() => (props.project.additional_costs || []).filter(ac => ['approved', 'confirmed', 'customer_paid'].includes(ac.status)).reduce((s, c) => s + Number(c.amount || 0), 0))
+const totalAdditionalCosts = computed(() => (additionalCosts.value || []).filter(ac => ['approved', 'confirmed', 'customer_paid'].includes(ac.status)).reduce((s, c) => s + Number(c.amount || 0), 0))
 const totalSubPayments = computed(() => {
   const subs = subcontractors.value || []
   return subs.reduce((sum, s) => sum + (s.payments || []).filter(p => p.status === 'paid').reduce((ps, p) => ps + Number(p.amount || 0), 0), 0)
 })
-const contractValue = computed(() => Number(props.project.contract?.contract_value || 0))
+const contractValue = computed(() => Number(contract.value?.contract_value || props.project.contract?.contract_value || 0))
 // Tổng doanh thu dự án = Hợp đồng gốc + Phát sinh hợp đồng đã duyệt
 const totalProjectRevenue = computed(() => contractValue.value + totalAdditionalCosts.value)
 const profitMargin = computed(() => {
@@ -10480,10 +10512,18 @@ const subCols = [
   { title: 'Thời gian', key: 'dates', width: 120 },
 ]
 
+// Tổng hợp tài chính các nhà thầu phụ trong dự án để hiển thị ở phần đầu tab Thông tin chung
+const subSummary = computed(() => {
+  const list = subcontractors.value || []
+  const totalQuote = list.reduce((sum, s) => sum + Number(s.total_quote || 0), 0)
+  const totalPaid = list.reduce((sum, s) => sum + Number(s.total_paid || 0), 0)
+  return { totalQuote, totalPaid, totalRemaining: totalQuote - totalPaid }
+})
+
 const subInfoCols = [
   { title: 'Tên NTP', key: 'name', ellipsis: true },
   { title: 'Danh mục', dataIndex: 'category', width: 120 },
-  { title: 'Ngân hàng', dataIndex: 'bank_name', width: 150 },
+  { title: 'Tiền HĐ / Tiền đã TT', key: 'financials', width: 200 },
   { title: 'Tiến độ', key: 'progress', width: 120 },
   { title: 'Thời gian', key: 'dates', width: 150 },
 ]
