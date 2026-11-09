@@ -14,18 +14,24 @@ class AiChatService
 
     public function __construct()
     {
-        // Get the selected model
-        $this->model = Setting::where('key', 'gemini_model')->first()?->value
-            ?: config('services.gemini.model', 'gemini-2.0-flash');
+        try {
+            // Get the selected model
+            $this->model = Setting::where('key', 'gemini_model')->first()?->value
+                ?: config('services.gemini.model', 'gemini-2.0-flash');
 
-        // Choose API Key based on model
-        if (str_starts_with($this->model, 'gpt-') || str_starts_with($this->model, 'o1-') || str_starts_with($this->model, 'o3-')) {
-            $this->apiKey = Setting::where('key', 'openai_api_key')->first()?->value
-                ?: config('services.openai.api_key', '');
-            $this->baseUrl = 'https://api.openai.com/v1';
-        } else {
-            $this->apiKey = Setting::where('key', 'gemini_api_key')->first()?->value
-                ?: config('services.gemini.api_key', '');
+            // Choose API Key based on model
+            if (str_starts_with($this->model, 'gpt-') || str_starts_with($this->model, 'o1-') || str_starts_with($this->model, 'o3-')) {
+                $this->apiKey = Setting::where('key', 'openai_api_key')->first()?->value
+                    ?: config('services.openai.api_key', '');
+                $this->baseUrl = 'https://api.openai.com/v1';
+            } else {
+                $this->apiKey = Setting::where('key', 'gemini_api_key')->first()?->value
+                    ?: config('services.gemini.api_key', '');
+                $this->baseUrl = 'https://generativelanguage.googleapis.com/v1beta';
+            }
+        } catch (\Throwable $e) {
+            $this->model = config('services.gemini.model', 'gemini-2.0-flash');
+            $this->apiKey = config('services.gemini.api_key', '');
             $this->baseUrl = 'https://generativelanguage.googleapis.com/v1beta';
         }
     }

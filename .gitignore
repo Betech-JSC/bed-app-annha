@@ -49,5 +49,14 @@ Thumbs.db
 .claude/
 .gemini/
 
+# OpenSpec & AI Tools
+openspec/
+.openspec/
+openspect/
+.openspect/
+.agents/
+.cursor/
+
 # Documentation / Scratch
 huong_dan_test.md
+

@@ -217,7 +217,7 @@ class CrmApprovalController extends Controller
                 $cost->update(['budget_item_id' => $request->budget_item_id]);
             }
 
-            $result = $this->approvalActionService->approve($user, 'accountant', $id);
+            $result = $this->approvalActionService->approve($user, 'accountant', $id, $request->all());
 
             if ($result['success']) {
                 return back()->with('success', $result['message']);

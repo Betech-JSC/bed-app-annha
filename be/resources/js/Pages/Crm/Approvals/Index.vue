@@ -937,6 +937,18 @@
           </div>
         </div>
       </div>
+
+      <!-- Accountant Notes (Optional) -->
+      <div class="border-t border-dashed pt-4">
+        <div class="text-[11px] font-bold text-gray-500 uppercase tracking-wider mb-2 flex items-center gap-1">
+          <CommentOutlined class="text-blue-500" /> Ghi chú xác nhận (tùy chọn)
+        </div>
+        <a-textarea
+          v-model:value="confirmApprovalNotes"
+          placeholder="Nhập ghi chú hoặc lý do xác nhận (nếu có)..."
+          :rows="3"
+        />
+      </div>
     </div>
   </a-modal>
 </template>
@@ -1094,6 +1106,7 @@ const showConfirmApprovalModal = ref(false)
 const confirmApprovalTarget = ref(null)
 const confirmApprovalType = ref('')
 const confirmApprovalFiles = ref([])
+const confirmApprovalNotes = ref('')
 const confirmApprovalLoading = ref(false)
 
 const hasConfirmApprovalTargetAttachments = computed(() => {
@@ -1564,6 +1577,7 @@ const handleApproveByType = (record) => {
     confirmApprovalTarget.value = record
     confirmApprovalType.value = type
     confirmApprovalFiles.value = []
+    confirmApprovalNotes.value = ''
     showConfirmApprovalModal.value = true
     return
   }
@@ -1706,6 +1720,9 @@ const confirmApproveAccountant = () => {
   confirmApprovalLoading.value = true
   const fd = new FormData()
   confirmApprovalFiles.value.forEach(f => fd.append('files[]', f))
+  if (confirmApprovalNotes.value && confirmApprovalNotes.value.trim()) {
+    fd.append('notes', confirmApprovalNotes.value.trim())
+  }
 
   const urlFn = approveUrlMap[confirmApprovalType.value]
   if (!urlFn) {
@@ -1719,6 +1736,7 @@ const confirmApproveAccountant = () => {
     onSuccess: () => {
       showConfirmApprovalModal.value = false
       confirmApprovalFiles.value = []
+      confirmApprovalNotes.value = ''
       detailItem.value = null
       message.success(`Đã xác nhận thành công`)
     },

@@ -94,8 +94,9 @@ class ApprovalActionService
 
                 case 'accountant':
                     $cost = Cost::findOrFail($id);
-                    if (request()->filled('notes')) {
-                        $cost->description = ($cost->description ? $cost->description . "\n" : '') . "Kế toán: " . request('notes');
+                    $notes = $params['notes'] ?? $params['note'] ?? request('notes') ?? request('note');
+                    if (!empty($notes)) {
+                        $cost->description = ($cost->description ? $cost->description . "\n" : '') . "Kế toán: " . $notes;
                         $cost->save();
                     }
                     $this->financialService->approveCostByAccountant($cost, [], $user);
@@ -178,8 +179,9 @@ class ApprovalActionService
 
                 case 'material_bill':
                     $b = MaterialBill::findOrFail($id);
-                    if ($b->status === 'pending_accountant' && request()->filled('notes')) {
-                        $b->notes = ($b->notes ? $b->notes . "\n" : '') . "Kế toán: " . request('notes');
+                    $mbNotes = $params['notes'] ?? $params['note'] ?? request('notes') ?? request('note');
+                    if ($b->status === 'pending_accountant' && !empty($mbNotes)) {
+                        $b->notes = ($b->notes ? $b->notes . "\n" : '') . "Kế toán: " . $mbNotes;
                         $b->save();
                     }
                     $this->materialBillService->approve($b, $user, $params);
@@ -189,8 +191,9 @@ class ApprovalActionService
 
                 case 'payroll':
                     $p = Payroll::findOrFail($id);
-                    if ($p->status === 'pending_accountant' && request()->filled('notes')) {
-                        $p->notes = ($p->notes ? $p->notes . "\n" : '') . "Kế toán: " . request('notes');
+                    $prNotes = $params['notes'] ?? $params['note'] ?? request('notes') ?? request('note');
+                    if ($p->status === 'pending_accountant' && !empty($prNotes)) {
+                        $p->notes = ($p->notes ? $p->notes . "\n" : '') . "Kế toán: " . $prNotes;
                         $p->save();
                     }
                     $this->payrollService->approve($p, $user, $params);

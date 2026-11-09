@@ -1373,6 +1373,7 @@
               <a-button size="small" :type="financeView === 'pnl' ? 'primary' : 'default'" @click="financeView = 'pnl'">Lãi / Lỗ</a-button>
               <a-button size="small" :type="financeView === 'bva' ? 'primary' : 'default'" @click="financeView = 'bva'">NS vs Thực chi</a-button>
               <a-button size="small" :type="financeView === 'debt' ? 'primary' : 'default'" @click="financeView = 'debt'">Công nợ NTP</a-button>
+              <a-button size="small" :type="financeView === 'supplier_debt' ? 'primary' : 'default'" @click="financeView = 'supplier_debt'">Công nợ NCC</a-button>
               <a-button size="small" :type="financeView === 'materials_summary' ? 'primary' : 'default'" @click="financeView = 'materials_summary'">Vật tư</a-button>
               <a-button size="small" :type="financeView === 'warranty' ? 'primary' : 'default'" @click="financeView = 'warranty'">Bảo hành</a-button>
               <a-button size="small" type="primary" ghost @click="loadFinanceData()" :loading="financeLoading"><template #icon><CalendarOutlined /></template>Refresh</a-button>
@@ -1690,6 +1691,38 @@
                   <div class="flex justify-between text-xs text-gray-500 mt-1">
                     <span>Đã TT: {{ fmtMoney(sub.total_paid) }}</span>
                     <span>Còn: {{ fmtMoney(sub.remaining) }}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Supplier Debt (Công nợ Nhà cung cấp) -->
+          <div v-else-if="financeView === 'supplier_debt'">
+            <div v-if="financeLoading" class="py-8 text-center"><a-spin /></div>
+            <div v-else-if="!supplierDebtData.suppliers?.length" class="py-8 text-center"><a-empty description="Chưa có nhà cung cấp" /></div>
+            <div v-else>
+              <div class="grid grid-cols-3 gap-3 mb-4">
+                <div class="bg-blue-50 border border-blue-200 rounded-xl p-4 text-center">
+                  <div class="text-lg font-bold text-blue-600">{{ fmtMoney(supplierDebtData.summary?.total_ordered) }}</div><div class="text-xs text-blue-500">Tổng tiền hàng</div>
+                </div>
+                <div class="bg-green-50 border border-green-200 rounded-xl p-4 text-center">
+                  <div class="text-lg font-bold text-green-600">{{ fmtMoney(supplierDebtData.summary?.total_paid) }}</div><div class="text-xs text-green-500">Đã TT</div>
+                </div>
+                <div class="bg-amber-50 border border-amber-200 rounded-xl p-4 text-center">
+                  <div class="text-lg font-bold text-amber-600">{{ fmtMoney(supplierDebtData.summary?.total_remaining) }}</div><div class="text-xs text-amber-500">Còn lại</div>
+                </div>
+              </div>
+              <div class="space-y-2">
+                <div v-for="sup in supplierDebtData.suppliers" :key="sup.id" class="bg-white border rounded-xl p-3">
+                  <div class="flex justify-between items-center mb-2">
+                    <span class="font-medium text-sm">{{ sup.name }} <span v-if="sup.phone" class="text-xs text-gray-400 font-normal">({{ sup.phone }})</span></span>
+                    <a-tag :color="sup.payment_status === 'completed' ? 'green' : sup.payment_status === 'partial' ? 'blue' : 'default'" class="text-[10px] rounded-full">{{ sup.paid_pct }}%</a-tag>
+                  </div>
+                  <a-progress :percent="sup.paid_pct" size="small" :stroke-color="sup.paid_pct >= 100 ? '#10B981' : '#3B82F6'" />
+                  <div class="flex justify-between text-xs text-gray-500 mt-1">
+                    <span>Đã TT: {{ fmtMoney(sup.total_paid) }}</span>
+                    <span>Còn: {{ fmtMoney(sup.remaining) }}</span>
                   </div>
                 </div>
               </div>
@@ -9847,6 +9880,7 @@ const cashFlowData = ref({})
 const pnlData = ref({})
 const bvaData = ref({})
 const debtData = ref({})
+const supplierDebtData = ref({})
 const warrantyData = ref({})
 const financeError = ref('')
 
@@ -10024,10 +10058,11 @@ const loadFinanceData = async () => {
       axios.get(`/projects/${props.project.id}/finance/profit-loss`),
       axios.get(`/projects/${props.project.id}/finance/budget-vs-actual`),
       axios.get(`/projects/${props.project.id}/finance/subcontractor-debt`),
+      axios.get(`/projects/${props.project.id}/finance/supplier-debt`),
       axios.get(`/projects/${props.project.id}/finance/warranty-retentions`),
     ])
-    const labels = ['Dòng tiền', 'Lãi/Lỗ', 'NS vs Thực chi', 'Công nợ NTP', 'Bảo hành']
-    const refs = [cashFlowData, pnlData, bvaData, debtData, warrantyData]
+    const labels = ['Dòng tiền', 'Lãi/Lỗ', 'NS vs Thực chi', 'Công nợ NTP', 'Công nợ NCC', 'Bảo hành']
+    const refs = [cashFlowData, pnlData, bvaData, debtData, supplierDebtData, warrantyData]
     results.forEach((r, i) => {
       if (r.status === 'fulfilled') {
         refs[i].value = r.value.data?.data || r.value.data || {}
