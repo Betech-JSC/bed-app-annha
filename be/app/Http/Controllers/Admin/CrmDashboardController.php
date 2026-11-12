@@ -349,22 +349,25 @@ class CrmDashboardController extends Controller
     }
 
     // ══════════════════════════════════════════════════════════════
-    // PAYABLES (NPP + THẦU PHỤ CHỜ KẾ TOÁN THANH TOÁN)
+    // PAYABLES (CÔNG NỢ CÒN LẠI CHƯA THANH TOÁN: SỐ TẠO - SỐ ĐÃ TRẢ)
     // ══════════════════════════════════════════════════════════════
 
     private function getSupplierPayablesSummary($projectId = null): array
     {
-        // Gom các phiếu vật tư & chi phí NPP đã gửi lên nhưng Kế toán chưa xác nhận TT
+        // Công nợ NPP = Tổng số tiền đã tạo (phiếu vật tư + nghiệm thu + chi phí) - Số đã thanh toán
+        $excluded = ['draft', 'rejected', 'cancelled'];
         $scopeProject = fn($q) => ($projectId && $projectId !== 'all')
             ? $q->where('project_id', $projectId)
             : $q->where(fn($sq) => $sq->whereNull('project_id')->orWhereHas('project', fn($pq) => $pq->where('status', '!=', 'cancelled')));
 
-        $billDebts = $scopeProject(\App\Models\MaterialBill::whereNotNull('supplier_id')->whereIn('status', ['pending_management', 'pending_accountant']))
+        $bills = $scopeProject(\App\Models\MaterialBill::whereNotNull('supplier_id')->whereNotIn('status', $excluded))
             ->selectRaw('supplier_id, SUM(total_amount) as total')->groupBy('supplier_id')->pluck('total', 'supplier_id');
-        $costDebts = $scopeProject(Cost::whereNotNull('supplier_id')->whereNull('material_bill_id')->whereIn('status', ['pending_management_approval', 'pending_accountant_approval']))
+        $accepts = $scopeProject(\App\Models\SupplierAcceptance::whereNotNull('supplier_id')->whereNotIn('status', $excluded))
+            ->selectRaw('supplier_id, SUM(accepted_amount) as total')->groupBy('supplier_id')->pluck('total', 'supplier_id');
+        $costs = $scopeProject(Cost::whereNotNull('supplier_id')->whereNull('material_bill_id')->whereNotIn('status', $excluded))
             ->selectRaw('supplier_id, SUM(amount) as total')->groupBy('supplier_id')->pluck('total', 'supplier_id');
 
-        $supplierIds = $billDebts->keys()->merge($costDebts->keys())->unique();
+        $supplierIds = $bills->keys()->merge($accepts->keys())->merge($costs->keys())->unique();
         if ($supplierIds->isEmpty()) {
             return ['total' => 0.0, 'details' => []];
         }
@@ -375,17 +378,15 @@ class CrmDashboardController extends Controller
             ->selectRaw('supplier_id, SUM(amount) as total')->groupBy('supplier_id')->pluck('total', 'supplier_id');
         $names = Supplier::whereIn('id', $supplierIds)->pluck('name', 'id');
 
-        $details = $supplierIds->map(function ($id) use ($billDebts, $costDebts, $paidBills, $paidCosts, $names) {
-            $debt = (float) ($billDebts[$id] ?? 0) + (float) ($costDebts[$id] ?? 0);
+        $details = $supplierIds->map(function ($id) use ($bills, $accepts, $costs, $paidBills, $paidCosts, $names) {
+            $created = (float) ($bills[$id] ?? 0) + (float) ($accepts[$id] ?? 0) + (float) ($costs[$id] ?? 0);
             $paid = (float) ($paidBills[$id] ?? 0) + (float) ($paidCosts[$id] ?? 0);
+            $totalQuote = max($created, $paid);
+            $debt = max(0.0, $totalQuote - $paid);
             $name = $names[$id] ?? ('NCC #' . $id);
             return [
-                'id' => 'ncc-' . $id,
-                'name' => mb_strlen($name) > 25 ? mb_substr($name, 0, 25) . '...' : $name,
-                'type' => 'NCC',
-                'debt' => $debt,
-                'paid' => $paid,
-                'total_quote' => $debt + $paid,
+                'id' => 'ncc-' . $id, 'name' => mb_strlen($name) > 25 ? mb_substr($name, 0, 25) . '...' : $name,
+                'type' => 'NCC', 'debt' => $debt, 'paid' => $paid, 'total_quote' => $totalQuote,
             ];
         })->filter(fn($item) => $item['debt'] > 0)->sortByDesc('debt')->values();
 
@@ -394,39 +395,34 @@ class CrmDashboardController extends Controller
 
     private function getSubcontractorDebtSummary($projectId = null): array
     {
-        // Gom các phiếu thanh toán thầu phụ & chi phí NTP đã gửi lên nhưng Kế toán chưa TT
-        $scopeProject = fn($q) => ($projectId && $projectId !== 'all')
-            ? $q->where('project_id', $projectId)
-            : $q->whereHas('project', fn($pq) => $pq->where('status', '!=', 'cancelled'));
+        // Công nợ NTP = Số tạo (hoặc số quyết toán nếu lớn hơn) - Số đã trả
+        $excluded = ['draft', 'rejected', 'cancelled'];
+        $query = Subcontractor::select('id', 'name', 'project_id', 'total_quote', 'total_paid')
+            ->withSum(['payments as paid_sum' => fn($q) => $q->whereIn('status', ['paid', 'accountant_confirmed'])], 'amount')
+            ->withSum(['payments as valid_pay_sum' => fn($q) => $q->whereNotIn('status', $excluded)], 'amount')
+            ->withSum(['acceptances as accepted_sum' => fn($q) => $q->whereNotIn('status', $excluded)], 'accepted_amount');
 
-        $payDebts = $scopeProject(SubcontractorPayment::whereNotNull('subcontractor_id')->whereIn('status', ['pending_management_approval', 'pending_accountant_confirmation']))
-            ->selectRaw('subcontractor_id, SUM(amount) as total')->groupBy('subcontractor_id')->pluck('total', 'subcontractor_id');
-        $costDebts = $scopeProject(Cost::whereNotNull('subcontractor_id')->whereNull('subcontractor_payment_id')->whereIn('status', ['pending_management_approval', 'pending_accountant_approval']))
-            ->selectRaw('subcontractor_id, SUM(amount) as total')->groupBy('subcontractor_id')->pluck('total', 'subcontractor_id');
-
-        $subIds = $payDebts->keys()->merge($costDebts->keys())->unique();
-        if ($subIds->isEmpty()) {
-            return ['total' => 0.0, 'details' => []];
+        if ($projectId && $projectId !== 'all') {
+            $query->where('project_id', $projectId);
+        } else {
+            $query->whereHas('project', fn($q) => $q->where('status', '!=', 'cancelled'));
         }
 
-        $paidSubs = $scopeProject(SubcontractorPayment::whereIn('subcontractor_id', $subIds)->where('status', 'paid'))
-            ->selectRaw('subcontractor_id, SUM(amount) as total')->groupBy('subcontractor_id')->pluck('total', 'subcontractor_id');
-        $paidCosts = $scopeProject(Cost::whereIn('subcontractor_id', $subIds)->whereNull('subcontractor_payment_id')->where('status', 'approved'))
-            ->selectRaw('subcontractor_id, SUM(amount) as total')->groupBy('subcontractor_id')->pluck('total', 'subcontractor_id');
-        $subs = Subcontractor::whereIn('id', $subIds)->get(['id', 'name', 'total_quote'])->keyBy('id');
-
-        $details = $subIds->map(function ($id) use ($payDebts, $costDebts, $paidSubs, $paidCosts, $subs) {
-            $debt = (float) ($payDebts[$id] ?? 0) + (float) ($costDebts[$id] ?? 0);
-            $paid = (float) ($paidSubs[$id] ?? 0) + (float) ($paidCosts[$id] ?? 0);
-            $sub = $subs->get($id);
-            $name = $sub?->name ?? ('NTP #' . $id);
+        $details = $query->get()->map(function ($s) {
+            $paid = (float) ($s->paid_sum ?? 0);
+            // Nếu quyết toán/nghiệm thu hoặc tổng phiếu hợp lệ lớn hơn số tạo ban đầu thì cập nhật theo số quyết toán
+            $effectiveQuote = max((float) $s->total_quote, (float) ($s->valid_pay_sum ?? 0), (float) ($s->accepted_sum ?? 0), $paid);
+            if ($effectiveQuote > (float) $s->total_quote) {
+                $s->update(['total_quote' => $effectiveQuote]);
+            }
+            $debt = max(0.0, $effectiveQuote - $paid);
             return [
-                'id' => 'ntp-' . $id,
-                'name' => mb_strlen($name) > 25 ? mb_substr($name, 0, 25) . '...' : $name,
+                'id' => 'ntp-' . $s->id,
+                'name' => mb_strlen($s->name) > 25 ? mb_substr($s->name, 0, 25) . '...' : $s->name,
                 'type' => 'NTP',
                 'debt' => $debt,
                 'paid' => $paid,
-                'total_quote' => max((float) ($sub?->total_quote ?? 0), $debt + $paid),
+                'total_quote' => $effectiveQuote,
             ];
         })->filter(fn($item) => $item['debt'] > 0)->sortByDesc('debt')->values();
 
