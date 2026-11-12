@@ -80,66 +80,44 @@ class CrmDashboardController extends Controller
                 $q->where('status', '!=', 'cancelled');
             });
         }
-        $paidPayments = $paidPaymentsQuery->sum('amount');
+        $paidPayments = (float) ($paidPaymentsQuery->sum(DB::raw('COALESCE(actual_amount, amount)')) ?: 0);
 
-
-        // Actual Cash Out (Thực chi)
+        // Actual Cash Out (Thực chi) & Dòng tiền ròng tích lũy
         $totalApprovedCosts = (float) ($metrics['stats']['totalCosts'] ?? 0);
-        // Net Cash Flow (Dòng tiền ròng tích lũy)
         $netCashFlow = (float) ($paidPayments - $totalApprovedCosts);
-        // Liquidity Index (Hệ số thanh khoản)
         $liquidityRatio = $totalApprovedCosts > 0 ? (float) ($paidPayments / $totalApprovedCosts) : 0;
 
-        // Receivables (Khách nợ)
-        $totalReceivables = max(0.0, (float) ($metrics['stats']['totalRevenue'] ?? 0) - (float) $paidPayments);
-
-        // Supplier debt
-        $supplierQuery = \App\Models\Supplier::query();
+        // Nợ phải thu (Khách) = Hợp đồng hợp lệ (loại trừ từ chối/đã hủy) + Phát sinh đã duyệt - Đã thực thu
+        $validContractsQuery = Contract::whereNotIn('status', ['rejected', 'cancelled']);
+        $validAdditionalQuery = \App\Models\AdditionalCost::whereIn('status', ['approved', 'confirmed', 'customer_paid']);
         if ($projectId && $projectId !== 'all') {
-            $supplierQuery->whereHas('acceptances', function($q) use ($projectId) {
-                $q->where('project_id', $projectId)->where('status', 'approved');
-            })->orWhereHas('contracts', function($q) use ($projectId) {
-                $q->where('project_id', $projectId);
-            });
+            $validContractsQuery->where('project_id', $projectId);
+            $validAdditionalQuery->where('project_id', $projectId);
+        } else {
+            $validContractsQuery->whereHas('project', fn($q) => $q->where('status', '!=', 'cancelled'));
+            $validAdditionalQuery->whereHas('project', fn($q) => $q->where('status', '!=', 'cancelled'));
         }
-        $totalSupplierDebt = max(0.0, (float) $supplierQuery->get()->sum(fn($s) => $s->remaining_debt));
+        $validContractTotal = (float) ($validContractsQuery->sum('contract_value') ?: 0)
+            + (float) ($validAdditionalQuery->sum('amount') ?: 0);
+        $totalReceivables = max(0.0, $validContractTotal - $paidPayments);
 
-        // Subcontractor debt
+        // Tồn quỹ tiền mặt thực tế từ sổ quỹ (Phiếu thu hoàn tất - Phiếu chi hoàn tất)
+        $pettyCashQuery = \App\Models\PettyCashTransaction::where('status', 'completed');
+        if ($projectId && $projectId !== 'all') {
+            $pettyCashQuery->where('project_id', $projectId);
+        }
+        $cashBalance = (float) ((clone $pettyCashQuery)->where('type', 'inflow')->sum('amount') ?: 0)
+            - (float) ((clone $pettyCashQuery)->where('type', 'outflow')->sum('amount') ?: 0);
+
+        // Nợ phải trả (NPP + Thầu phụ): chỉ tính các phiếu đã up lên nhưng Kế toán chưa xác nhận TT
+        $supplierDebtData = $this->getSupplierPayablesSummary($projectId);
         $subDebtData = $this->getSubcontractorDebtSummary($projectId);
-        
-        // Payables (Thợ & NCC nợ)
+        $totalSupplierDebt = (float) $supplierDebtData['total'];
         $totalPayables = (float) $subDebtData['total'] + $totalSupplierDebt;
 
-        // Combine subcontractor and supplier debts into partnerDebts list
-        $supplierDebtsList = \App\Models\Supplier::query();
-        if ($projectId && $projectId !== 'all') {
-            $supplierDebtsList->whereHas('acceptances', function($q) use ($projectId) {
-                $q->where('project_id', $projectId)->where('status', 'approved');
-            })->orWhereHas('contracts', function($q) use ($projectId) {
-                $q->where('project_id', $projectId);
-            });
-        }
-        $supplierDebtsList = $supplierDebtsList->get()
-            ->map(fn($s) => [
-                'id' => $s->id,
-                'name' => mb_strlen($s->name) > 25 ? mb_substr($s->name, 0, 25) . '...' : $s->name,
-                'type' => 'NCC',
-                'debt' => (float) $s->remaining_debt,
-                'total_quote' => (float) $s->total_debt,
-                'paid' => (float) $s->total_paid,
-            ])
-            ->filter(fn($s) => $s['debt'] > 0);
-
-        $subcontractorDebtsList = collect($subDebtData['details'])->map(fn($s) => [
-            'id' => $s['id'],
-            'name' => $s['name'],
-            'type' => 'NTP',
-            'debt' => (float) $s['debt'],
-            'total_quote' => (float) $s['total_quote'],
-            'paid' => (float) $s['paid'],
-        ]);
-
-        $partnerDebts = $supplierDebtsList->concat($subcontractorDebtsList)
+        // Gộp danh sách công nợ đối tác (NPP + Thầu phụ) từ các phiếu chờ Kế toán TT
+        $partnerDebts = collect($supplierDebtData['details'])
+            ->concat($subDebtData['details'])
             ->sortByDesc('debt')
             ->take(8)
             ->values()
@@ -213,6 +191,7 @@ class CrmDashboardController extends Controller
                 'totalSupplierDebt' => $totalSupplierDebt,
                 'totalReceivables' => $totalReceivables,
                 'totalPayables' => $totalPayables,
+                'cashBalance' => $cashBalance,
             ]),
             'charts' => array_merge($metrics['charts'], [
                 'revenueChart' => $revenueChart,
@@ -370,39 +349,88 @@ class CrmDashboardController extends Controller
     }
 
     // ══════════════════════════════════════════════════════════════
-    // SUBCONTRACTOR DEBT
+    // PAYABLES (NPP + THẦU PHỤ CHỜ KẾ TOÁN THANH TOÁN)
     // ══════════════════════════════════════════════════════════════
+
+    private function getSupplierPayablesSummary($projectId = null): array
+    {
+        // Gom các phiếu vật tư & chi phí NPP đã gửi lên nhưng Kế toán chưa xác nhận TT
+        $scopeProject = fn($q) => ($projectId && $projectId !== 'all')
+            ? $q->where('project_id', $projectId)
+            : $q->where(fn($sq) => $sq->whereNull('project_id')->orWhereHas('project', fn($pq) => $pq->where('status', '!=', 'cancelled')));
+
+        $billDebts = $scopeProject(\App\Models\MaterialBill::whereNotNull('supplier_id')->whereIn('status', ['pending_management', 'pending_accountant']))
+            ->selectRaw('supplier_id, SUM(total_amount) as total')->groupBy('supplier_id')->pluck('total', 'supplier_id');
+        $costDebts = $scopeProject(Cost::whereNotNull('supplier_id')->whereNull('material_bill_id')->whereIn('status', ['pending_management_approval', 'pending_accountant_approval']))
+            ->selectRaw('supplier_id, SUM(amount) as total')->groupBy('supplier_id')->pluck('total', 'supplier_id');
+
+        $supplierIds = $billDebts->keys()->merge($costDebts->keys())->unique();
+        if ($supplierIds->isEmpty()) {
+            return ['total' => 0.0, 'details' => []];
+        }
+
+        $paidBills = $scopeProject(\App\Models\MaterialBill::whereIn('supplier_id', $supplierIds)->where('status', 'approved'))
+            ->selectRaw('supplier_id, SUM(total_amount) as total')->groupBy('supplier_id')->pluck('total', 'supplier_id');
+        $paidCosts = $scopeProject(Cost::whereIn('supplier_id', $supplierIds)->whereNull('material_bill_id')->where('status', 'approved'))
+            ->selectRaw('supplier_id, SUM(amount) as total')->groupBy('supplier_id')->pluck('total', 'supplier_id');
+        $names = Supplier::whereIn('id', $supplierIds)->pluck('name', 'id');
+
+        $details = $supplierIds->map(function ($id) use ($billDebts, $costDebts, $paidBills, $paidCosts, $names) {
+            $debt = (float) ($billDebts[$id] ?? 0) + (float) ($costDebts[$id] ?? 0);
+            $paid = (float) ($paidBills[$id] ?? 0) + (float) ($paidCosts[$id] ?? 0);
+            $name = $names[$id] ?? ('NCC #' . $id);
+            return [
+                'id' => 'ncc-' . $id,
+                'name' => mb_strlen($name) > 25 ? mb_substr($name, 0, 25) . '...' : $name,
+                'type' => 'NCC',
+                'debt' => $debt,
+                'paid' => $paid,
+                'total_quote' => $debt + $paid,
+            ];
+        })->filter(fn($item) => $item['debt'] > 0)->sortByDesc('debt')->values();
+
+        return ['total' => (float) $details->sum('debt'), 'details' => $details->toArray()];
+    }
 
     private function getSubcontractorDebtSummary($projectId = null): array
     {
-        $query = Subcontractor::select('id', 'name', 'project_id', 'total_quote')
-            ->withSum(['payments' => fn($q) => $q->whereIn('status', ['paid', 'accountant_confirmed'])], 'amount');
+        // Gom các phiếu thanh toán thầu phụ & chi phí NTP đã gửi lên nhưng Kế toán chưa TT
+        $scopeProject = fn($q) => ($projectId && $projectId !== 'all')
+            ? $q->where('project_id', $projectId)
+            : $q->whereHas('project', fn($pq) => $pq->where('status', '!=', 'cancelled'));
 
-        if ($projectId && $projectId !== 'all') {
-            $query->where('project_id', $projectId);
+        $payDebts = $scopeProject(SubcontractorPayment::whereNotNull('subcontractor_id')->whereIn('status', ['pending_management_approval', 'pending_accountant_confirmation']))
+            ->selectRaw('subcontractor_id, SUM(amount) as total')->groupBy('subcontractor_id')->pluck('total', 'subcontractor_id');
+        $costDebts = $scopeProject(Cost::whereNotNull('subcontractor_id')->whereNull('subcontractor_payment_id')->whereIn('status', ['pending_management_approval', 'pending_accountant_approval']))
+            ->selectRaw('subcontractor_id, SUM(amount) as total')->groupBy('subcontractor_id')->pluck('total', 'subcontractor_id');
+
+        $subIds = $payDebts->keys()->merge($costDebts->keys())->unique();
+        if ($subIds->isEmpty()) {
+            return ['total' => 0.0, 'details' => []];
         }
 
-        $subs = $query->get()
-            ->map(function ($s) {
-                $s->debt = (float) ($s->total_quote - ($s->payments_sum_amount ?? 0));
-                return $s;
-            })
-            ->filter(fn($s) => $s->debt > 0)
-            ->sortByDesc('debt')
-            ->take(8);
+        $paidSubs = $scopeProject(SubcontractorPayment::whereIn('subcontractor_id', $subIds)->where('status', 'paid'))
+            ->selectRaw('subcontractor_id, SUM(amount) as total')->groupBy('subcontractor_id')->pluck('total', 'subcontractor_id');
+        $paidCosts = $scopeProject(Cost::whereIn('subcontractor_id', $subIds)->whereNull('subcontractor_payment_id')->where('status', 'approved'))
+            ->selectRaw('subcontractor_id, SUM(amount) as total')->groupBy('subcontractor_id')->pluck('total', 'subcontractor_id');
+        $subs = Subcontractor::whereIn('id', $subIds)->get(['id', 'name', 'total_quote'])->keyBy('id');
 
-        $details = $subs->map(fn($s) => [
-            'id' => $s->id,
-            'name' => mb_strlen($s->name) > 25 ? mb_substr($s->name, 0, 25) . '...' : $s->name,
-            'total_quote' => (float) $s->total_quote,
-            'paid' => (float) ($s->payments_sum_amount ?? 0),
-            'debt' => $s->debt,
-        ]);
+        $details = $subIds->map(function ($id) use ($payDebts, $costDebts, $paidSubs, $paidCosts, $subs) {
+            $debt = (float) ($payDebts[$id] ?? 0) + (float) ($costDebts[$id] ?? 0);
+            $paid = (float) ($paidSubs[$id] ?? 0) + (float) ($paidCosts[$id] ?? 0);
+            $sub = $subs->get($id);
+            $name = $sub?->name ?? ('NTP #' . $id);
+            return [
+                'id' => 'ntp-' . $id,
+                'name' => mb_strlen($name) > 25 ? mb_substr($name, 0, 25) . '...' : $name,
+                'type' => 'NTP',
+                'debt' => $debt,
+                'paid' => $paid,
+                'total_quote' => max((float) ($sub?->total_quote ?? 0), $debt + $paid),
+            ];
+        })->filter(fn($item) => $item['debt'] > 0)->sortByDesc('debt')->values();
 
-        return [
-            'total' => $details->sum('debt'),
-            'details' => $details->values()->toArray(),
-        ];
+        return ['total' => (float) $details->sum('debt'), 'details' => $details->toArray()];
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -459,32 +487,37 @@ class CrmDashboardController extends Controller
         $cost = [];
         $profit = [];
 
+        $scopeProject = fn($q) => ($projectId && $projectId !== 'all')
+            ? $q->where('project_id', $projectId)
+            : $q->whereHas('project', fn($pq) => $pq->where('status', '!=', 'cancelled'));
+
+        // Tính số dư dòng tiền ròng lũy kế trước kỳ 12 tháng để cộng dồn sang các tháng sau
+        $firstMonthStart = $now->copy()->subMonths($months - 1)->startOfMonth();
+        $openingRev = (float) ($scopeProject(ProjectPayment::whereIn('status', ['paid', 'confirmed']))
+            ->where(fn($q) => $q->where('paid_date', '<', $firstMonthStart)->orWhereNull('paid_date'))
+            ->sum(DB::raw('COALESCE(actual_amount, amount)')) ?: 0);
+        $openingCost = (float) ($scopeProject(Cost::where('status', 'approved'))
+            ->where(fn($q) => $q->where('cost_date', '<', $firstMonthStart)->orWhereNull('cost_date'))
+            ->sum('amount') ?: 0);
+        $runningNet = $openingRev - $openingCost;
+
         for ($i = $months - 1; $i >= 0; $i--) {
             $m = $now->copy()->subMonths($i);
             $labels[] = 'T' . $m->format('m/y');
             $monthStart = $m->copy()->startOfMonth();
             $monthEnd = $m->copy()->endOfMonth();
 
-            $revenueQuery = ProjectPayment::whereIn('status', ['paid', 'confirmed'])
-                ->whereBetween('paid_date', [$monthStart, $monthEnd]);
-            
-            $costQuery = Cost::where('status', 'approved')
-                ->whereBetween('cost_date', [$monthStart, $monthEnd]);
+            $revVal = (float) ($scopeProject(ProjectPayment::whereIn('status', ['paid', 'confirmed'])
+                ->whereBetween('paid_date', [$monthStart, $monthEnd]))
+                ->sum(DB::raw('COALESCE(actual_amount, amount)')) ?: 0);
+            $costVal = (float) ($scopeProject(Cost::where('status', 'approved')
+                ->whereBetween('cost_date', [$monthStart, $monthEnd]))
+                ->sum('amount') ?: 0);
 
-            if ($projectId && $projectId !== 'all') {
-                $revenueQuery->where('project_id', $projectId);
-                $costQuery->where('project_id', $projectId);
-            } else {
-                $revenueQuery->whereHas('project', fn($q) => $q->where('status', '!=', 'cancelled'));
-                $costQuery->whereHas('project', fn($q) => $q->where('status', '!=', 'cancelled'));
-            }
-
-            $revVal = (float) ($revenueQuery->sum('amount') ?: 0);
-            $costVal = (float) ($costQuery->sum('amount') ?: 0);
-
+            $runningNet += ($revVal - $costVal);
             $revenue[] = $revVal;
             $cost[] = $costVal;
-            $profit[] = $revVal - $costVal; // Net Cash Flow
+            $profit[] = $runningNet; // Cộng dồn lũy kế riêng đường Dòng tiền ròng
         }
 
         return compact('labels', 'revenue', 'cost', 'profit');

@@ -80,67 +80,26 @@
     </div>
   </div>
 
-  <!-- QUICK ACTIONS ROW -->
+  <!-- FINANCIAL SUMMARY CARDS: ROW 1 (HIỂN THỊ SỐ ĐẦY ĐỦ) -->
   <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
-    <div class="quick-action-card hover-lift cursor-pointer" @click="router.visit('/projects')">
-      <div class="quick-action-card__icon icon-badge--primary">
-        <PlusCircleOutlined />
-      </div>
-      <div class="quick-action-card__info">
-        <h4 class="quick-action-card__title">Khởi tạo dự án</h4>
-        <p class="quick-action-card__desc">Tạo dự án thi công mới & khai báo thông tin ban đầu</p>
-      </div>
-    </div>
-
-    <div class="quick-action-card hover-lift cursor-pointer" @click="router.visit('/finance/company-costs')">
-      <div class="quick-action-card__icon icon-badge--warning">
-        <DollarOutlined />
-      </div>
-      <div class="quick-action-card__info">
-        <h4 class="quick-action-card__title">Khai báo chi phí</h4>
-        <p class="quick-action-card__desc">Ghi nhận chi phí công ty hoặc chi phí dự án mới</p>
-      </div>
-    </div>
-
-    <div class="quick-action-card hover-lift cursor-pointer" @click="router.visit('/files')">
-      <div class="quick-action-card__icon icon-badge--success">
-        <FileTextOutlined />
-      </div>
-      <div class="quick-action-card__info">
-        <h4 class="quick-action-card__title">Tài liệu & Hóa đơn</h4>
-        <p class="quick-action-card__desc">Quản lý hóa đơn chứng từ đầu vào đầu ra của hệ thống</p>
-      </div>
-    </div>
+    <StatCard :value="fmt(stats.totalPayables || 0)" label="Nợ phải trả (NPP + Thầu Phụ)" icon="DollarOutlined" variant="danger" format="text" />
+    <StatCard :value="fmt(stats.totalReceivables || 0)" label="Nợ phải thu (Khách)" icon="DollarOutlined" variant="warning" format="text" />
+    <StatCard :value="fmt(stats.cashBalance || 0)" label="Tiền mặt" icon="BankOutlined" variant="success" format="text" />
   </div>
 
-  <!-- STAT CARDS: ROW 1 -->
-  <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
+  <!-- STAT CARDS: PROJECT STATUS ROW -->
+  <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
     <StatCard :value="stats.totalProjects" label="Tổng dự án" :icon="ProjectOutlined" variant="primary" />
     <StatCard :value="stats.activeProjects" label="Đang thi công" :icon="ThunderboltOutlined" variant="warning" />
     <StatCard :value="stats.completedProjects" label="Hoàn thành" :icon="CheckCircleOutlined" variant="success" />
-    <StatCard :value="stats.planningProjects" label="Lập kế hoạch" :icon="ClockCircleOutlined" variant="accent" />
+    <StatCard :value="stats.planningProjects" label="Chờ thi công" :icon="ClockCircleOutlined" variant="accent" />
   </div>
 
-  <!-- STAT CARDS: ROW 2 -->
-  <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
-    <StatCard :value="stats.totalEmployees" label="Nhân viên" :icon="TeamOutlined" variant="primary" />
-    <StatCard :value="stats.pendingCosts" label="Chi phí chờ duyệt" :icon="ExclamationCircleOutlined" variant="danger" :suffix="` (${fmtCompact(stats.pendingCostsAmount)})`" />
-    <StatCard :value="fmtCompact(stats.totalPayables)" label="Nợ phải trả (NTP+NCC)" icon="DollarOutlined" variant="danger" format="text" />
-    <StatCard :value="fmtCompact(stats.totalReceivables)" label="Nợ phải thu (Khách)" icon="DollarOutlined" variant="warning" format="text" />
-  </div>
-
-  <!-- CHARTS ROW 1: Revenue Line (2/3) + Project Status Donut (1/3) -->
-  <div class="grid grid-cols-1 xl:grid-cols-3 gap-6 mb-8">
-    <div class="xl:col-span-2">
-      <ChartCard title="Doanh thu — Chi phí — Lợi nhuận" subtitle="12 tháng gần nhất" :height="340">
-        <Line :data="revenueChartData" :options="lineOpts" />
-      </ChartCard>
-    </div>
-    <div>
-      <ChartCard title="Trạng thái dự án" :subtitle="`${stats.totalProjects} dự án`" :height="340">
-        <Doughnut :data="statusChartData" :options="doughnutOpts" />
-      </ChartCard>
-    </div>
+  <!-- CHARTS ROW 1: Revenue Line (Full Width) -->
+  <div class="mb-8">
+    <ChartCard title="Doanh thu — Chi phí — Lợi nhuận" subtitle="12 tháng gần nhất (Dòng tiền ròng cộng dồn)" :height="340">
+      <Line :data="revenueChartData" :options="lineOpts" />
+    </ChartCard>
   </div>
 
   <!-- CHARTS ROW 2: Cost by Group (1/2) + Monthly Revenue vs Cost (1/2) -->
@@ -416,9 +375,9 @@ import { message, Modal } from 'ant-design-vue'
 import dayjs from 'dayjs'
 import {
   ProjectOutlined, ThunderboltOutlined, CheckCircleOutlined, ClockCircleOutlined,
-  TeamOutlined, ExclamationCircleOutlined, DollarOutlined, ToolOutlined,
-  BarChartOutlined, RocketOutlined, HistoryOutlined, PlusCircleOutlined,
-  FileTextOutlined, CloseOutlined, CheckOutlined, PrinterOutlined
+  ExclamationCircleOutlined, DollarOutlined, ToolOutlined,
+  BarChartOutlined, RocketOutlined, HistoryOutlined,
+  CloseOutlined, CheckOutlined, PrinterOutlined
 } from '@ant-design/icons-vue'
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, BarElement, ArcElement, Title, Tooltip, Legend, Filler)
@@ -628,13 +587,6 @@ const revenueChartData = computed(() => ({
   ]
 }))
 
-// ── CHART: Project Status Donut ──
-const doughnutOpts = computed(() => ({ ...doughnutOptions }))
-const statusChartData = computed(() => ({
-  labels: props.charts?.projectStatus?.labels || [],
-  datasets: [{ data: props.charts?.projectStatus?.data || [], backgroundColor: CHART_COLORS.primary.slice(0, (props.charts?.projectStatus?.data || []).length), hoverOffset: 8 }]
-}))
-
 // ── CHART: Cost by Group ──
 const hBarOpts = computed(() => ({
   ...barOptions,
@@ -815,54 +767,6 @@ const statusClass = (s) => ({ planning: 'crm-tag--pending', in_progress: 'crm-ta
 .kpi-delta--down {
   background: rgba(239, 68, 68, 0.2);
   color: #FCA5A5;
-}
-
-/* ─── Quick Actions & Hovers ─── */
-.quick-action-card {
-  background: #ffffff;
-  border: 1px solid #f1f5f9;
-  border-radius: 16px;
-  padding: 16px 20px;
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.03), 0 2px 4px -1px rgba(0, 0, 0, 0.02);
-  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-}
-.quick-action-card:hover {
-  transform: translateY(-4px);
-  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.08), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
-  border-color: #e2e8f0;
-}
-.quick-action-card__icon {
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 20px;
-  flex-shrink: 0;
-  transition: transform 0.3s ease;
-}
-.quick-action-card:hover .quick-action-card__icon {
-  transform: scale(1.1) rotate(3deg);
-}
-.quick-action-card__info {
-  flex: 1;
-  min-w: 0;
-}
-.quick-action-card__title {
-  font-size: 14px;
-  font-weight: 700;
-  color: #1e293b;
-  margin-bottom: 2px;
-}
-.quick-action-card__desc {
-  font-size: 11px;
-  color: #64748b;
-  line-height: 1.4;
-  margin: 0;
 }
 
 /* ─── Misc ─── */
