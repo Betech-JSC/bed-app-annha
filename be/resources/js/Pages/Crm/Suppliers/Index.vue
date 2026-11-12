@@ -767,7 +767,7 @@ const showSupplierHistory = (supplier) => {
 const filteredHistoryCosts = computed(() => {
   const list = historyData.value?.costs || []
   if (historyFilterTab.value === 'unpaid') {
-    return list.filter(c => c.status !== 'approved' && c.status !== 'rejected')
+    return list.filter(c => !['approved', 'rejected', 'draft', 'cancelled'].includes(c.status))
   }
   if (historyFilterTab.value === 'paid') {
     return list.filter(c => c.status === 'approved')
@@ -776,7 +776,7 @@ const filteredHistoryCosts = computed(() => {
 })
 
 const historyUnpaidCount = computed(() => {
-  return (historyData.value?.costs || []).filter(c => c.status !== 'approved' && c.status !== 'rejected').length
+  return (historyData.value?.costs || []).filter(c => !['approved', 'rejected', 'draft', 'cancelled'].includes(c.status)).length
 })
 
 const historyPaidCount = computed(() => {
@@ -799,6 +799,7 @@ const statusLabel = (s) => ({
   draft: 'Nháp (Còn nợ)',
   pending_management_approval: 'Chờ BĐH (Còn nợ)',
   pending_accountant_approval: 'Chờ KT (Còn nợ)',
+  pending_management_revert: 'Chờ BĐH hiệu chỉnh',
   approved: 'Đã thanh toán',
   rejected: 'Từ chối',
   cancelled: 'Đã hủy',
@@ -808,6 +809,7 @@ const statusClass = (s) => ({
   draft: 'crm-tag--pending',
   pending_management_approval: 'crm-tag--pending',
   pending_accountant_approval: 'crm-tag--active',
+  pending_management_revert: 'crm-tag--pending',
   approved: 'crm-tag--completed',
   rejected: 'crm-tag--overdue',
   cancelled: 'crm-tag--overdue',

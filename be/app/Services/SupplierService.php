@@ -130,7 +130,11 @@ class SupplierService
             });
         }
 
-        return $query->orderBy('name')->paginate($filters['per_page'] ?? 20);
+        // Tự động đồng bộ công nợ cho các NCC trên trang hiện tại (tránh hiển thị số cũ trên Mobile App)
+        $paginator = $query->orderBy('name')->paginate($filters['per_page'] ?? 20);
+        $paginator->getCollection()->each(fn (Supplier $s) => $s->recalculateFinancials());
+
+        return $paginator;
     }
 
     // =========================================================================

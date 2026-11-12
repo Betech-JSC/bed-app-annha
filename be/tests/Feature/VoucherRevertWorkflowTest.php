@@ -365,4 +365,65 @@ class VoucherRevertWorkflowTest extends TestCase
         $this->assertFalse($res2['success']);
         $this->assertSame('pending_management_revert', $warranty->fresh()->status);
     }
+
+    public function test_warehouse_material_bill_approval_updates_supplier_paid_and_clears_remaining_debt(): void
+    {
+        $admin = User::first() ?? User::factory()->create();
+        $supplier = \App\Models\Supplier::create(['name' => 'Cửa Hàng Tân Châu ' . uniqid(), 'status' => 'active']);
+        $bill = \App\Models\MaterialBill::create([
+            'project_id' => null, 'supplier_id' => $supplier->id,
+            'bill_number' => 'PVT-KHO-' . uniqid(), 'bill_date' => '2026-11-03',
+            'total_amount' => 1650000, 'status' => 'pending_accountant', 'created_by' => $admin->id,
+        ]);
+
+        // Khi đang chờ kế toán duyệt: công nợ 1.650.000đ, đã thanh toán 0đ, còn nợ 1.650.000đ
+        $this->assertEquals(1650000.0, (float) $supplier->fresh()->total_debt);
+        $this->assertEquals(0.0, (float) $supplier->fresh()->total_paid);
+        $this->assertEquals(1650000.0, (float) $supplier->fresh()->remaining_debt);
+
+        // Khi kế toán duyệt chi thành công: đã thanh toán = 1.650.000đ, còn nợ = 0đ
+        $bill->approveByAccountant($admin);
+        $bill->triggerApprovalSideEffects();
+        $this->assertEquals(1650000.0, (float) $supplier->fresh()->total_debt);
+        $this->assertEquals(1650000.0, (float) $supplier->fresh()->total_paid);
+        $this->assertEquals(0.0, (float) $supplier->fresh()->remaining_debt);
+    }
+
+    public function test_supplier_history_and_mobile_apis_sync_warehouse_and_draft_debts_accurately(): void
+    {
+        $admin = User::first() ?? User::factory()->create(['owner' => true]);
+        \Illuminate\Support\Facades\Auth::guard('admin')->setUser($admin);
+        \Illuminate\Support\Facades\Auth::setUser($admin);
+        $project = \App\Models\Project::firstOrFail();
+        $supplier = \App\Models\Supplier::create(['name' => 'NCC Kiểm Thử QA ' . uniqid(), 'status' => 'active']);
+
+        // Tạo 1 phiếu kho đã duyệt (1.650.000đ) + 1 chi phí nháp (500.000đ) + 1 phiếu dự án nháp (300.000đ)
+        $whBill = \App\Models\MaterialBill::create([
+            'project_id' => null, 'supplier_id' => $supplier->id, 'bill_number' => 'PVT-KHO-QA-' . uniqid(),
+            'bill_date' => '2026-11-03', 'total_amount' => 1650000, 'status' => 'approved', 'created_by' => $admin->id,
+        ]);
+        Cost::create(['supplier_id' => $supplier->id, 'name' => 'Chi nháp', 'amount' => 500000, 'cost_date' => '2026-11-03', 'status' => 'draft', 'created_by' => $admin->id]);
+        \App\Models\MaterialBill::create([
+            'project_id' => $project->id, 'supplier_id' => $supplier->id, 'bill_number' => 'PVT-DA-QA-' . uniqid(),
+            'bill_date' => '2026-11-03', 'total_amount' => 300000, 'status' => 'draft', 'created_by' => $admin->id,
+        ]);
+
+        // 1) Web History phải giữ nguyên chuỗi 'mb_...' (không ép về 0) và loại bỏ bản ghi nháp
+        $history = app(\App\Http\Controllers\Admin\CrmSupplierController::class)->history($supplier->id)->getData(true);
+        $this->assertCount(1, $history['costs']);
+        $this->assertSame('mb_' . $whBill->id, $history['costs'][0]['id']);
+
+        // 2) Giả lập dữ liệu cũ bị lệch trong DB (như NCC-018) rồi gọi API Mobile danh sách & chi tiết
+        \Illuminate\Support\Facades\DB::table('suppliers')->where('id', $supplier->id)->update(['total_paid' => 0]);
+        $paged = app(\App\Services\SupplierService::class)->getSuppliers(['search' => $supplier->name]);
+        $this->assertEquals(0.0, (float) $paged->items()[0]->remaining_debt);
+        \Illuminate\Support\Facades\DB::table('suppliers')->where('id', $supplier->id)->update(['total_paid' => 0]);
+        $stats = app(\App\Http\Controllers\Api\SupplierController::class)->debtStatistics((string) $supplier->id)->getData(true)['data']['statistics'];
+        $this->assertEquals(1650000.0, (float) $stats['total_debt']);
+        $this->assertEquals(0.0, (float) $stats['remaining_debt']);
+
+        // 3) Báo cáo công nợ cấp Dự án không được tính phiếu vật tư nháp
+        $projDebts = collect(app(\App\Services\FinanceService::class)->getSupplierDebt($project->id)['suppliers']);
+        $this->assertEquals(0.0, (float) ($projDebts->firstWhere('id', $supplier->id)['remaining'] ?? 0));
+    }
 }

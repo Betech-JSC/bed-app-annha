@@ -850,6 +850,12 @@ onMounted(() => {
   if (tab) {
     activeTab.value = tab
   }
+  // Tự động mở chi tiết phiếu nhập kho khi điều hướng từ Lịch sử Nhà cung cấp (?tab=bills&id=...)
+  const billId = Number(urlParams.get('id'))
+  if (billId) {
+    const found = (props.bills || []).find(b => Number(b.id) === billId)
+    if (found) viewBillDetails(found)
+  }
 })
 
 // Yêu cầu xuất kho chờ duyệt

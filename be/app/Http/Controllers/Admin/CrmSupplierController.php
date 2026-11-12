@@ -188,12 +188,34 @@ class CrmSupplierController extends Controller
 
         $supplier->recalculateFinancials();
 
-        // Fetch all costs linked to this supplier
+        // Fetch all valid debt/payment costs linked to this supplier
         $costs = \App\Models\Cost::where('supplier_id', $id)
+            ->whereNotIn('status', ['draft', 'rejected', 'cancelled'])
             ->with(['project:id,name,code', 'creator:id,name', 'attachments'])
             ->orderByDesc('cost_date')
             ->orderByDesc('created_at')
             ->get();
+
+        // Gộp thêm các phiếu vật tư nhập kho tổng (project_id = null) vào lịch sử chi trả
+        $warehouseBills = \App\Models\MaterialBill::where('supplier_id', $id)
+            ->whereNull('project_id')
+            ->whereNotIn('status', ['draft', 'rejected', 'cancelled'])
+            ->with(['creator:id,name', 'attachments'])
+            ->get()
+            ->map(function ($b) {
+                // Tắt incrementing để Eloquent không ép kiểu khóa 'mb_...' thành số nguyên 0
+                $c = new \App\Models\Cost();
+                $c->incrementing = false;
+                $c->forceFill([
+                    'id' => 'mb_' . $b->id, 'material_bill_id' => $b->id, 'project_id' => null,
+                    'name' => 'Phiếu vật tư kho #' . ($b->bill_number ?? $b->id), 'amount' => $b->total_amount,
+                    'cost_date' => $b->bill_date, 'created_at' => $b->created_at, 'description' => $b->notes,
+                    'status' => $b->status === 'pending_management' ? 'pending_management_approval' : ($b->status === 'pending_accountant' ? 'pending_accountant_approval' : $b->status),
+                ]);
+                return $c->setRelation('project', null)->setRelation('creator', $b->creator)
+                    ->setRelation('attachments', $b->attachments)->setRelation('materialBill', $b);
+            });
+        $costs = $costs->concat($warehouseBills)->sortByDesc('cost_date')->values();
 
         // Project summary calculation (group costs per project)
         $projectGroups = $costs->groupBy(function ($cost) {
@@ -209,7 +231,7 @@ class CrmSupplierController extends Controller
                 'count' => $groupCosts->count(),
                 'total_amount' => (float) $groupCosts->sum('amount'),
                 'approved_amount' => (float) $groupCosts->where('status', 'approved')->sum('amount'),
-                'pending_amount' => (float) $groupCosts->whereIn('status', ['pending_management_approval', 'pending_accountant_approval'])->sum('amount'),
+                'pending_amount' => (float) $groupCosts->whereIn('status', ['pending_management_approval', 'pending_accountant_approval', 'pending_management_revert'])->sum('amount'),
             ];
         }
 
@@ -241,6 +263,8 @@ class CrmSupplierController extends Controller
                 $navUrl = null;
                 if ($c->material_bill_id && $c->project_id) {
                     $navUrl = "/projects/{$c->project_id}?tab=materials&type=material_bill&id={$c->material_bill_id}";
+                } elseif ($c->material_bill_id) {
+                    $navUrl = "/warehouse-inventory?tab=bills&id={$c->material_bill_id}";
                 } elseif ($c->project_id) {
                     $navUrl = "/projects/{$c->project_id}?tab=costs&type=project_cost&id={$c->id}";
                 } else {

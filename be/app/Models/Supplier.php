@@ -99,8 +99,11 @@ class Supplier extends Model
         $acceptances = (float) (\App\Models\SupplierAcceptance::where('supplier_id', $this->id)->whereNotIn('status', $excluded)->sum('accepted_amount') ?: 0);
         $directCosts = (float) (\App\Models\Cost::where('supplier_id', $this->id)->whereNull('material_bill_id')->whereNotIn('status', $excluded)->sum('amount') ?: 0);
 
-        $this->total_paid = 
-            (float) (\App\Models\Cost::where('supplier_id', $this->id)->where('status', 'approved')->sum('amount') ?: 0);
+        // Cộng cả phiếu vật tư đã duyệt (bao gồm phiếu nhập kho tổng project_id = null) và chi phí trực tiếp đã duyệt
+        $paidBills = (float) (\App\Models\MaterialBill::where('supplier_id', $this->id)->where('status', 'approved')->sum('total_amount') ?: 0);
+        $paidDirectCosts = (float) (\App\Models\Cost::where('supplier_id', $this->id)->whereNull('material_bill_id')->where('status', 'approved')->sum('amount') ?: 0);
+
+        $this->total_paid = $paidBills + $paidDirectCosts;
 
         $this->total_debt = max($bills + $acceptances + $directCosts, $this->total_paid);
 

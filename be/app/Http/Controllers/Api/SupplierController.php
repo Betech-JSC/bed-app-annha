@@ -201,8 +201,9 @@ class SupplierController extends Controller
         }
 
         $supplier = Supplier::findOrFail($id);
+        // Tự động đồng bộ lại công nợ thực tế (gồm phiếu vật tư kho, dự án, chi phí trực tiếp và nghiệm thu)
+        $supplier->recalculateFinancials();
 
-        // Logic moves to service ideally, but for now we keep the calculation here if it's strictly presentation
         // Calculating metrics based on relationships
         $totalContractValue = $supplier->contracts()
             ->where('status', 'active')
@@ -212,9 +213,9 @@ class SupplierController extends Controller
             ->where('status', 'approved')
             ->sum('accepted_amount');
 
-        $totalPaid = (float)$supplier->total_paid;
-        $totalDebt = max(0, (float)$totalAccepted - $totalPaid);
-        $remainingContractCommitment = max(0, (float)$totalContractValue - $totalPaid);
+        $totalPaid = (float) $supplier->total_paid;
+        $totalDebt = (float) $supplier->total_debt;
+        $remainingDebt = (float) $supplier->remaining_debt;
 
         return response()->json([
             'success' => true,
@@ -228,9 +229,9 @@ class SupplierController extends Controller
                     'total_accepted' => (float) $totalAccepted,
                     'total_paid' => (float) $totalPaid,
                     'total_debt' => (float) $totalDebt,
-                    'remaining_debt' => (float) $remainingContractCommitment,
-                    'payment_percentage' => $totalAccepted > 0 
-                        ? round(($totalPaid / $totalAccepted) * 100, 2) 
+                    'remaining_debt' => (float) $remainingDebt,
+                    'payment_percentage' => $totalDebt > 0
+                        ? round(($totalPaid / $totalDebt) * 100, 2)
                         : 0,
                 ],
             ],

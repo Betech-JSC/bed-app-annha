@@ -346,7 +346,8 @@ class FinanceService
         $debts = [];
 
         foreach ($suppliers as $sup) {
-            $billsTotal = (float) \App\Models\MaterialBill::where('project_id', $projectId)->where('supplier_id', $sup->id)->where('status', '!=', 'rejected')->sum('total_amount');
+            // Không tính phiếu nháp, bị từ chối hoặc đã hủy vào công nợ nhà cung cấp của dự án
+            $billsTotal = (float) \App\Models\MaterialBill::where('project_id', $projectId)->where('supplier_id', $sup->id)->whereNotIn('status', ['draft', 'rejected', 'cancelled'])->sum('total_amount');
             $contractTotal = (float) \App\Models\SupplierContract::where('project_id', $projectId)->where('supplier_id', $sup->id)->sum('contract_value');
             $totalPaid = (float) Cost::where('project_id', $projectId)->where('supplier_id', $sup->id)->where('status', 'approved')->sum('amount');
             $totalOrder = max($contractTotal, $billsTotal);
