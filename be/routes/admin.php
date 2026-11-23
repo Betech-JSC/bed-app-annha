@@ -627,6 +627,7 @@ Route::name('crm.')->middleware(['auth:admin'])->group(function () {
     // Subcontractors
     Route::prefix('subcontractors')->name('subcontractors.')->group(function () {
         Route::get('/', [CrmSubcontractorController::class, 'index'])->name('index');
+        Route::get('/detail', [CrmSubcontractorController::class, 'detail'])->name('detail');
         Route::post('/', [CrmSubcontractorController::class, 'store'])->name('store');
         Route::put('/{id}', [CrmSubcontractorController::class, 'update'])->name('update');
         Route::delete('/{id}', [CrmSubcontractorController::class, 'destroy'])->name('destroy');

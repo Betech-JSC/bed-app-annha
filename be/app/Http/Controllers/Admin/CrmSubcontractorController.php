@@ -20,34 +20,50 @@ class CrmSubcontractorController extends Controller
     {
         $user = Auth::guard('admin')->user();
         $this->crmRequire($user, Permissions::SUBCONTRACTOR_VIEW);
-        $query = Subcontractor::with([
-            'project:id,name,code',
-            'approver:id,name',
-            'attachments',
-            'costs',
-            'payments' => function ($q) {
-                $q->with('attachments')->orderByDesc('created_at');
-            }
-        ])->withCount('payments')->orderByDesc('created_at');
+        // Gom nhóm theo từng nhà thầu (tránh trùng dòng khi làm nhiều công trình và không gọi N+1 accessor)
+        $groupQuery = DB::table('subcontractors')
+            ->selectRaw('LOWER(TRIM(name)) as group_key, MAX(name) as name, MAX(category) as category, MAX(global_subcontractor_id) as global_subcontractor_id, COUNT(*) as projects_count, COALESCE(SUM(total_quote), 0) as total_quote, COALESCE(SUM(total_paid), 0) as total_paid, COALESCE(SUM(advance_payment), 0) as advance_payment, MAX(created_at) as latest_created_at')
+            ->groupByRaw('LOWER(TRIM(name))');
 
-        // Filters
         if ($projectId = $request->get('project_id')) {
-            $query->where('project_id', $projectId);
+            $groupQuery->where('project_id', $projectId);
         }
         if ($progressStatus = $request->get('progress_status')) {
-            $query->where('progress_status', $progressStatus);
-        }
-        if ($paymentStatus = $request->get('payment_status')) {
-            $query->where('payment_status', $paymentStatus);
+            $groupQuery->where('progress_status', $progressStatus);
         }
         if ($search = $request->get('search')) {
-            $query->where(function ($q) use ($search) {
-                $q->where('name', 'like', "%{$search}%")
-                  ->orWhere('category', 'like', "%{$search}%");
+            $groupQuery->where(function ($q) use ($search) {
+                $q->where('name', 'like', "%{$search}%")->orWhere('category', 'like', "%{$search}%");
             });
         }
+        if ($paymentStatus = $request->get('payment_status')) {
+            match ($paymentStatus) {
+                'completed' => $groupQuery->havingRaw('COALESCE(SUM(total_quote), 0) > 0 AND COALESCE(SUM(total_paid), 0) >= COALESCE(SUM(total_quote), 0)'),
+                'partial' => $groupQuery->havingRaw('COALESCE(SUM(total_paid), 0) > 0 AND (COALESCE(SUM(total_quote), 0) <= 0 OR COALESCE(SUM(total_paid), 0) < COALESCE(SUM(total_quote), 0))'),
+                'pending' => $groupQuery->havingRaw('COALESCE(SUM(total_paid), 0) <= 0'),
+                default => null,
+            };
+        }
 
-        $subcontractors = $query->paginate(20)->withQueryString();
+        // Bọc fromSub để Laravel đếm tổng số dòng phân trang chính xác khi có GROUP BY + HAVING
+        $subcontractors = DB::query()->fromSub($groupQuery, 'grouped')
+            ->orderByDesc('total_quote')
+            ->orderByDesc('latest_created_at')
+            ->paginate(20)->withQueryString()->through(function ($row) {
+                $totalQuote = (float) $row->total_quote;
+                $totalPaid = (float) $row->total_paid;
+                return [
+                    'group_key' => $row->group_key,
+                    'name' => $row->name,
+                    'category' => $row->category,
+                    'projects_count' => (int) $row->projects_count,
+                    'total_quote' => $totalQuote,
+                    'total_paid' => $totalPaid,
+                    'advance_payment' => (float) $row->advance_payment,
+                    'remaining_amount' => max(0.0, $totalQuote - $totalPaid),
+                    'payment_status' => ($totalQuote > 0 && $totalPaid >= $totalQuote) ? 'completed' : ($totalPaid > 0 ? 'partial' : 'pending'),
+                ];
+            });
 
         // Stats (unique subcontractor count across projects)
         $totalSubs = (int) Subcontractor::selectRaw('COUNT(DISTINCT LOWER(TRIM(name))) as cnt')->value('cnt');
@@ -156,6 +172,84 @@ class CrmSubcontractorController extends Controller
                 'payment_status' => $request->get('payment_status', ''),
             ],
         ]);
+    }
+
+    public function detail(Request $request)
+    {
+        $user = Auth::guard('admin')->user();
+        $this->crmRequire($user, Permissions::SUBCONTRACTOR_VIEW);
+        $validated = $request->validate(['name' => 'required|string|max:255']);
+        $key = mb_strtolower(trim($validated['name']));
+
+        // Eager-load công trình và phiếu chi; map array thủ công để tránh N+1 từ $appends của model
+        $rows = Subcontractor::with([
+            'project:id,name,code,status',
+            'globalSubcontractor:id,name,category,contact_person,phone,bank_name,bank_account_number,bank_account_name',
+            'attachments',
+            'costs:id,subcontractor_id,cost_group_id',
+            'payments' => fn($q) => $q->with('attachments')->orderByDesc('payment_date')->orderByDesc('created_at'),
+        ])->whereRaw('LOWER(TRIM(name)) = ?', [$key])->orderByDesc('created_at')->get();
+
+        if ($rows->isEmpty()) {
+            return response()->json(['subcontractor' => null, 'projects' => []]);
+        }
+
+        $projects = $rows->map(fn($sub) => $this->formatProjectDetail($sub))->values();
+        $first = $rows->first();
+        $gs = $first->globalSubcontractor;
+        $totalQuote = (float) $projects->sum('total_quote');
+        $totalPaid = (float) $projects->sum('total_paid');
+
+        return response()->json([
+            'subcontractor' => [
+                'name' => $first->name, 'category' => $first->category ?: $gs?->category,
+                'bank_name' => $first->bank_name ?: $gs?->bank_name,
+                'bank_account_number' => $first->bank_account_number ?: $gs?->bank_account_number,
+                'bank_account_name' => $first->bank_account_name ?: $gs?->bank_account_name,
+                'contact_person' => $gs?->contact_person, 'phone' => $gs?->phone,
+                'projects_count' => $projects->count(),
+                'total_quote' => $totalQuote, 'total_paid' => $totalPaid,
+                'total_advance' => (float) $projects->sum('advance_amount'),
+                'remaining_amount' => max(0.0, $totalQuote - $totalPaid),
+                'pending_amount' => (float) $projects->sum('pending_amount'),
+                'payment_status' => ($totalQuote > 0 && $totalPaid >= $totalQuote) ? 'completed' : ($totalPaid > 0 ? 'partial' : 'pending'),
+            ],
+            'projects' => $projects,
+        ]);
+    }
+
+    private function formatProjectDetail(Subcontractor $sub): array
+    {
+        $paidPayments = $sub->payments->whereIn('status', ['paid', 'accountant_confirmed']);
+        $pendingAmount = (float) $sub->payments->whereIn('status', ['pending_management_approval', 'pending_accountant_confirmation'])->sum('amount');
+        // Nếu DB chưa ghi advance_payment riêng, tự cộng các phiếu đã chi có nhãn "tạm ứng"
+        $advanceFromPayments = (float) $paidPayments->filter(function ($p) {
+            $stage = mb_strtolower($p->payment_stage ?? '');
+            return str_contains($stage, 'tạm ứng') || str_contains($stage, 'tam ung');
+        })->sum('amount');
+        $totalQuote = (float) $sub->total_quote;
+        $totalPaid = (float) $sub->total_paid;
+
+        return [
+            'id' => $sub->id, 'project_id' => $sub->project_id, 'global_subcontractor_id' => $sub->global_subcontractor_id,
+            'name' => $sub->name, 'category' => $sub->category, 'total_quote' => $totalQuote, 'total_paid' => $totalPaid,
+            'advance_amount' => (float) $sub->advance_payment > 0 ? (float) $sub->advance_payment : $advanceFromPayments,
+            'remaining_amount' => max(0.0, $totalQuote - $totalPaid), 'pending_amount' => $pendingAmount,
+            'payment_status' => $sub->payment_status, 'progress_status' => $sub->progress_status,
+            'progress_start_date' => $sub->progress_start_date?->format('Y-m-d'),
+            'progress_end_date' => $sub->progress_end_date?->format('Y-m-d'),
+            'bank_name' => $sub->bank_name, 'bank_account_number' => $sub->bank_account_number, 'bank_account_name' => $sub->bank_account_name,
+            'project' => $sub->project ? ['id' => $sub->project->id, 'name' => $sub->project->name, 'code' => $sub->project->code, 'status' => $sub->project->status] : null,
+            'costs' => $sub->costs->map(fn($c) => ['id' => $c->id, 'cost_group_id' => $c->cost_group_id])->values(),
+            'attachments' => $sub->attachments->map(fn($a) => ['id' => $a->id, 'original_name' => $a->original_name, 'file_name' => $a->file_name, 'file_url' => $a->file_url, 'file_path' => $a->file_path, 'file_size' => $a->file_size, 'mime_type' => $a->mime_type])->values(),
+            'payments' => $sub->payments->map(fn($p) => [
+                'id' => $p->id, 'payment_number' => $p->payment_number, 'payment_stage' => $p->payment_stage,
+                'amount' => (float) $p->amount, 'payment_date' => $p->payment_date?->format('Y-m-d'),
+                'payment_method_label' => $p->payment_method_label, 'description' => $p->description,
+                'status' => $p->status, 'status_label' => $p->status_label,
+                'attachments' => $p->attachments->map(fn($a) => ['id' => $a->id, 'original_name' => $a->original_name, 'file_name' => $a->file_name, 'file_url' => $a->file_url, 'file_path' => $a->file_path])->values(),
+            ])->values(),
+        ];
     }
 
     public function store(Request $request)

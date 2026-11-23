@@ -23,11 +23,11 @@
     <ChartCard title="Tiến độ thi công" :subtitle="`${stats.totalSubs} nhà thầu`" :height="260">
       <Doughnut :data="progressChartData" :options="donutOpts" />
     </ChartCard>
-    <ChartCard title="Giá trị theo dự án" subtitle="Tổng giá trị NTP / Đã thanh toán" :height="260">
-      <Bar :data="byProjectData" :options="stackedBarOpts" />
+    <ChartCard title="Giá trị theo dự án" subtitle="Tổng giá trị NTP / Đã thanh toán (click để lọc)" :height="260">
+      <Bar :data="byProjectData" :options="projectBarOpts" />
     </ChartCard>
-    <ChartCard title="Top nhà thầu" subtitle="Tổng giá trị NTP / Đã thanh toán" :height="260">
-      <Bar :data="topByValueData" :options="stackedBarOpts" />
+    <ChartCard title="Top nhà thầu" subtitle="Tổng giá trị NTP / Đã thanh toán (click để lọc)" :height="260">
+      <Bar :data="topByValueData" :options="subBarOpts" />
     </ChartCard>
   </div>
 
@@ -70,82 +70,44 @@
   <div class="crm-content-card">
     <a-table
       :columns="columns" :data-source="subcontractors.data" :pagination="false"
-      row-key="id" class="crm-table" :scroll="{ x: 1300 }"
+      row-key="group_key" class="crm-table" :scroll="{ x: 820 }"
+      :custom-row="(record) => ({ onClick: () => openSubDetail(record), class: 'cursor-pointer hover:bg-blue-50/40 transition-colors' })"
     >
       <template #bodyCell="{ column, record }">
-        <!-- Name -->
         <template v-if="column.dataIndex === 'name'">
-          <div class="cursor-pointer hover:text-blue-600 transition-colors flex flex-col gap-0.5" @click="openSubDetail(record)">
+          <div class="flex flex-col gap-0.5">
             <div class="font-semibold text-gray-800 text-sm hover:text-blue-600">{{ record.name }}</div>
-            <div v-if="record.category" class="text-xs text-gray-400 mt-0.5">{{ record.category }}</div>
+            <div class="flex items-center gap-1.5 flex-wrap text-xs text-gray-400">
+              <span v-if="record.category">{{ record.category }}</span>
+              <span v-if="record.category">•</span>
+              <span class="text-blue-600 font-medium">{{ record.projects_count }} công trình</span>
+            </div>
           </div>
         </template>
 
-        <!-- Project -->
-        <template v-if="column.dataIndex === 'project'">
-          <a-tag v-if="record.project" color="blue" class="rounded-lg text-xs whitespace-normal">{{ record.project.name || record.project.code }}</a-tag>
-          <span v-else class="text-gray-400 text-xs">—</span>
-        </template>
-
-        <!-- Contract Value -->
         <template v-if="column.dataIndex === 'total_quote'">
-          <div class="text-right">
-            <div class="font-semibold text-gray-800 text-sm">{{ formatMoney(record.total_quote) }}</div>
-          </div>
+          <div class="text-right font-semibold text-gray-800 text-sm">{{ formatMoney(record.total_quote) }}</div>
         </template>
 
-        <!-- Payment -->
         <template v-if="column.dataIndex === 'payment'">
           <div style="min-width: 150px;">
             <div class="flex items-center gap-2 mb-1">
-              <a-progress
-                :percent="paymentPct(record)" :size="5" :show-info="false"
-                :stroke-color="paymentColor(record)"
-                style="flex: 1;"
-              />
+              <a-progress :percent="paymentPct(record)" :size="5" :show-info="false" :stroke-color="paymentColor(record)" style="flex: 1;" />
               <span class="text-xs font-bold" :style="{ color: paymentColor(record) }">{{ paymentPct(record) }}%</span>
             </div>
-            <div class="text-xs text-gray-400">
-              {{ formatMoney(record.total_paid) }} / {{ formatMoney(record.total_quote) }}
-            </div>
+            <div class="text-xs text-gray-400">{{ formatMoney(record.total_paid) }} / {{ formatMoney(record.total_quote) }}</div>
           </div>
         </template>
 
-        <!-- Payment Status -->
+        <template v-if="column.dataIndex === 'remaining_amount'">
+          <div class="text-right font-semibold text-sm" :class="record.remaining_amount > 0 ? 'text-red-500' : 'text-emerald-600'">
+            {{ record.remaining_amount > 0 ? formatMoney(record.remaining_amount) : '0đ' }}
+          </div>
+        </template>
+
         <template v-if="column.dataIndex === 'payment_status'">
-          <span class="crm-tag" :class="paymentStatusTag(record.payment_status)">
-            {{ paymentStatusLabel(record.payment_status) }}
-          </span>
-        </template>
-
-        <!-- Progress Status -->
-        <template v-if="column.dataIndex === 'progress_status'">
-          <span class="crm-tag" :class="progressStatusTag(record.progress_status)">
-            {{ progressStatusLabel(record.progress_status) }}
-          </span>
-        </template>
-
-        <!-- Period -->
-        <template v-if="column.dataIndex === 'period'">
-          <div class="text-xs text-gray-500">
-            <div v-if="record.progress_start_date">{{ formatDate(record.progress_start_date) }}</div>
-            <div v-if="record.progress_end_date" class="text-gray-400">→ {{ formatDate(record.progress_end_date) }}</div>
-            <span v-if="!record.progress_start_date && !record.progress_end_date" class="text-gray-400">—</span>
-          </div>
-        </template>
-
-        <!-- Actions -->
-        <template v-if="column.dataIndex === 'actions'">
-          <div class="flex gap-1">
-            <a-tooltip title="Chi tiết">
-              <a-button type="text" size="small" @click="openSubDetail(record)"><EyeOutlined /></a-button>
-            </a-tooltip>
-            <a-tooltip title="Sửa">
-              <a-button type="text" size="small" @click="showEditModal(record)"><EditOutlined /></a-button>
-            </a-tooltip>
-            <a-popconfirm title="Xóa nhà thầu phụ này?" ok-text="Xóa" cancel-text="Hủy" @confirm="deleteSub(record.id)">
-              <a-button type="text" size="small" danger><DeleteOutlined /></a-button>
-            </a-popconfirm>
+          <div class="text-center">
+            <span class="crm-tag" :class="paymentStatusTag(record.payment_status)">{{ paymentStatusLabel(record.payment_status) }}</span>
           </div>
         </template>
       </template>
@@ -314,148 +276,19 @@
   </a-modal>
 
   <!-- ==================== SUBCONTRACTOR DETAIL DRAWER ==================== -->
-  <a-drawer v-model:open="showSubDetailDrawer" title="Chi tiết Nhà thầu phụ" :width="560" @close="subDetail = null" destroy-on-close class="crm-drawer">
-    <div v-if="subDetail" class="space-y-6 pb-24">
-      <!-- Subcontractor Info -->
-      <div class="bg-gray-50 p-4 rounded-2xl border border-gray-100 flex items-center gap-4">
-        <div class="w-12 h-12 rounded-xl bg-blue-600 flex items-center justify-center text-white font-bold text-lg">{{ (subDetail.name || '?').charAt(0) }}</div>
-        <div class="flex-1">
-          <div class="text-xs text-gray-400 uppercase font-bold tracking-wider mb-0.5">Nhà thầu phụ</div>
-          <div class="text-lg font-bold text-gray-800">{{ subDetail.name }}</div>
-          <div class="flex items-center gap-2 mt-1">
-             <a-tag class="rounded-full text-[10px]">{{ subDetail.category || 'N/A' }}</a-tag>
-             <a-tag :color="progressStatusTagColor(subDetail.progress_status)" class="rounded-full text-[10px]">{{ progressStatusLabel(subDetail.progress_status) }}</a-tag>
-          </div>
-        </div>
-      </div>
-
-      <!-- Financial Status -->
-      <div class="grid grid-cols-3 gap-3">
-        <div class="bg-blue-50 p-3 rounded-2xl border border-blue-100 text-center">
-          <div class="text-[10px] text-blue-400 font-bold uppercase tracking-wider mb-1">Báo giá</div>
-          <div class="text-sm font-bold text-blue-600">{{ fmtVal(subDetail.total_quote) }}</div>
-        </div>
-        <div class="bg-green-50 p-3 rounded-2xl border border-green-100 text-center">
-          <div class="text-[10px] text-green-400 font-bold uppercase tracking-wider mb-1">Đã trả</div>
-          <div class="text-sm font-bold text-green-600">{{ fmtVal(subDetail.total_paid || 0) }}</div>
-        </div>
-        <div class="bg-amber-50 p-3 rounded-2xl border border-amber-100 text-center">
-          <div class="text-[10px] text-amber-400 font-bold uppercase tracking-wider mb-1">Còn lại</div>
-          <div class="text-sm font-bold text-amber-600">{{ fmtVal((subDetail.total_quote || 0) - (subDetail.total_paid || 0)) }}</div>
-        </div>
-      </div>
-
-      <!-- Payment Progress Bar -->
-      <div class="px-1">
-        <div class="text-xs text-gray-400 mb-1 flex justify-between font-medium">
-          <span>Tiến độ thanh toán</span>
-          <span>{{ Math.round(((subDetail.total_paid || 0) / (subDetail.total_quote || 1)) * 100) }}%</span>
-        </div>
-        <a-progress :percent="Math.round(((subDetail.total_paid || 0) / (subDetail.total_quote || 1)) * 100)" :stroke-width="8" stroke-color="#10b981" trail-color="#f3f4f6" :show-info="false" />
-      </div>
-
-      <!-- Project & Bank Info -->
-      <div class="p-4 bg-white rounded-2xl border border-gray-100 shadow-sm">
-        <div class="text-xs font-bold text-gray-500 uppercase tracking-wider mb-3 flex items-center gap-2 text-blue-500"><BankOutlined /> Thông tin chung & Thanh toán</div>
-        <div class="grid grid-cols-1 gap-1 text-sm">
-          <div class="flex justify-between items-center py-2 border-b border-gray-50">
-            <span class="text-gray-400">Dự án thi công</span>
-            <span class="font-semibold text-gray-800" v-if="subDetail.project">
-              <a-tag color="blue" class="rounded-lg text-xs">{{ subDetail.project.code }}</a-tag> {{ subDetail.project.name }}
-            </span>
-            <span class="font-medium text-gray-700" v-else>—</span>
-          </div>
-          <div class="flex justify-between items-center py-2 border-b border-gray-50">
-            <span class="text-gray-400">Ngân hàng</span>
-            <span class="font-medium text-gray-700">{{ subDetail.bank_name || '—' }}</span>
-          </div>
-          <div class="flex justify-between items-center py-2 border-b border-gray-50">
-            <span class="text-gray-400">Số tài khoản</span>
-            <span class="font-bold text-blue-600">{{ subDetail.bank_account_number || '—' }}</span>
-          </div>
-          <div class="flex justify-between items-center py-2">
-            <span class="text-gray-400">Chủ tài khoản</span>
-            <span class="font-medium text-gray-700 uppercase">{{ subDetail.bank_account_name || '—' }}</span>
-          </div>
-        </div>
-      </div>
-
-      <!-- Payment History -->
-      <div class="p-4 bg-white rounded-2xl border border-gray-100 shadow-sm">
-        <div class="text-xs font-bold uppercase tracking-wider mb-4 flex items-center gap-2 text-emerald-600">💳 Lịch sử thanh toán ({{ subDetail.payments?.length || 0 }})</div>
-        <div v-if="!subDetail.payments || subDetail.payments.length === 0" class="text-center py-8 text-gray-400 text-xs">
-          Chưa có giao dịch thanh toán nào
-        </div>
-        <div v-else class="space-y-3">
-          <div v-for="p in subDetail.payments" :key="p.id" class="p-3 bg-gray-50 rounded-xl border border-gray-100">
-            <div class="flex justify-between items-start mb-1">
-              <div>
-                <span class="text-xs font-bold text-gray-700">{{ p.payment_stage || 'Thanh toán' }}</span>
-                <span class="text-[10px] text-gray-400 ml-2">{{ formatDate(p.payment_date) }}</span>
-              </div>
-              <span class="text-xs font-bold text-emerald-600">+{{ fmtVal(p.amount) }}</span>
-            </div>
-            <div class="text-[11px] text-gray-500">{{ p.description || 'Không có mô tả' }}</div>
-            <div class="flex justify-between items-center mt-2 pt-2 border-t border-gray-200/50">
-              <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full" :class="paymentStatusTag(p.status)">
-                {{ paymentStatusLabel(p.status) }}
-              </span>
-              <div v-if="p.attachments?.length" class="flex gap-1">
-                <a v-for="att in p.attachments" :key="att.id" :href="att.file_path" target="_blank" class="text-[10px] text-blue-500 hover:underline">
-                  📄 Đính kèm
-                </a>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Date Information -->
-      <div class="p-4 bg-white rounded-2xl border border-gray-100 shadow-sm">
-        <div class="text-xs font-bold text-gray-500 uppercase tracking-wider mb-3 flex items-center gap-2 text-blue-500"><CalendarOutlined /> Thời gian dự kiến</div>
-        <div class="grid grid-cols-2 gap-4">
-          <div>
-            <div class="text-[10px] text-gray-400 font-bold uppercase tracking-wider mb-1">Ngày bắt đầu</div>
-            <div class="text-sm font-medium text-gray-700">{{ formatDate(subDetail.progress_start_date) || '—' }}</div>
-          </div>
-          <div>
-            <div class="text-[10px] text-gray-400 font-bold uppercase tracking-wider mb-1">Ngày hoàn thành</div>
-            <div class="text-sm font-medium text-gray-700">{{ formatDate(subDetail.progress_end_date) || '—' }}</div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Attachments -->
-      <div class="p-4 bg-white rounded-2xl border border-gray-100 shadow-sm">
-        <div class="flex items-center justify-between mb-3">
-          <div class="text-xs font-bold text-gray-500 uppercase tracking-wider flex items-center gap-2 text-blue-500">
-            <PaperClipOutlined /> Hình ảnh / Tài liệu ({{ subDetail.attachments?.length || 0 }})
-          </div>
-          <a-button v-if="can('subcontractor.update')" type="link" size="small" @click="openAttachModal('subcontractor', subDetail)" class="p-0">
-            <PlusOutlined /> Thêm file
-          </a-button>
-        </div>
-        <div v-if="subDetail.attachments?.length" class="flex flex-wrap gap-2">
-          <div v-for="att in subDetail.attachments" :key="att.id"
-               class="relative group cursor-pointer">
-            <a :href="att.file_url || att.file_path" target="_blank" class="block">
-              <img v-if="att.mime_type?.startsWith('image/')"
-                   :src="att.file_url || att.file_path"
-                   class="w-20 h-20 object-cover rounded-xl border border-gray-200 shadow-sm group-hover:opacity-80 transition" />
-              <div v-else class="w-20 h-20 rounded-xl border border-gray-200 bg-gray-50 flex flex-col items-center justify-center gap-1 group-hover:bg-gray-100 transition">
-                <FileOutlined class="text-2xl text-gray-400" />
-                <span class="text-[9px] text-gray-400 uppercase font-bold">{{ (att.original_name || att.file_name || '').split('.').pop() }}</span>
-              </div>
-            </a>
-            <a-popconfirm title="Xóa tệp đính kèm này?" ok-text="Xóa" cancel-text="Hủy" @confirm="deleteUploadedFileDirectly(att.id)">
-              <button class="absolute -top-1 -right-1 w-5 h-5 bg-red-500 text-white rounded-full flex items-center justify-center text-[10px] opacity-0 group-hover:opacity-100 transition-opacity">×</button>
-            </a-popconfirm>
-          </div>
-        </div>
-        <div v-else class="text-xs text-gray-400 italic">Chưa có tài liệu đính kèm.</div>
-      </div>
-    </div>
-  </a-drawer>
+  <SubcontractorDetailDrawer
+    :open="showSubDetailDrawer"
+    :loading="subDetailLoading"
+    :error="subDetailError"
+    :data="subDetail"
+    :can-update="can('subcontractor.update')"
+    @update:open="val => { showSubDetailDrawer = val; if (!val) subDetail = null }"
+    @retry="activeSubName && loadSubDetail(activeSubName)"
+    @edit="showEditModal"
+    @attach="item => openAttachModal('subcontractor', item)"
+    @delete="deleteSub"
+    @delete-file="deleteUploadedFileDirectly"
+  />
 
   <!-- Shared File Upload Modal -->
   <a-modal v-model:open="showAttachModal" :title="attachModalTitle" :width="540" @ok="submitAttachFiles" ok-text="Upload" cancel-text="Đóng" centered destroy-on-close class="crm-modal" :ok-button-props="{ disabled: !attachFiles.length }">
@@ -480,13 +313,13 @@ import CrmLayout from '@/Layouts/CrmLayout.vue'
 import PageHeader from '@/Components/Crm/PageHeader.vue'
 import StatCard from '@/Components/Crm/StatCard.vue'
 import ChartCard from '@/Components/Crm/ChartCard.vue'
+import SubcontractorDetailDrawer from './SubcontractorDetailDrawer.vue'
 import { useChart, CHART_COLORS } from '@/Composables/useChart'
 import { useStatusFormat } from '@/Composables/useStatusFormat'
 import { message } from 'ant-design-vue'
 import {
-  PlusOutlined, TeamOutlined, DollarOutlined, CheckCircleOutlined, WarningOutlined,
-  EditOutlined, DeleteOutlined, EyeOutlined, BankOutlined,
-  CalendarOutlined, PaperClipOutlined, FileOutlined, UndoOutlined,
+  PlusOutlined, TeamOutlined, DollarOutlined, CheckCircleOutlined,
+  WarningOutlined, DeleteOutlined, FileOutlined, UndoOutlined,
 } from '@ant-design/icons-vue'
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, ArcElement, Title, Tooltip, Legend)
@@ -504,24 +337,14 @@ const props = defineProps({
   costGroups: Array,
 })
 
-const { defaultOptions, doughnutOptions } = useChart()
+const { defaultOptions, doughnutOptions, barOptions } = useChart()
 const { paymentStatusLabel, paymentStatusTag } = useStatusFormat()
 
 const filterOption = (input, option) => option.label?.toLowerCase().includes(input.toLowerCase())
-const formatDate = (d) => d ? dayjs(d).format('DD/MM/YYYY') : '—'
 
 // ============================================================
-// STATUS HELPERS
+// FORMAT HELPERS
 // ============================================================
-const PROGRESS_STATUS = {
-  not_started: { label: 'Chưa bắt đầu', tag: 'crm-tag--cancelled' },
-  in_progress: { label: 'Đang thi công', tag: 'crm-tag--active' },
-  completed: { label: 'Hoàn thành', tag: 'crm-tag--completed' },
-  delayed: { label: 'Chậm tiến độ', tag: 'crm-tag--overdue' },
-}
-
-const progressStatusLabel = (s) => PROGRESS_STATUS[s]?.label || s || '—'
-const progressStatusTag = (s) => PROGRESS_STATUS[s]?.tag || ''
 
 const formatMoney = (v) => {
   if (!v && v !== 0) return '0đ'
@@ -588,29 +411,61 @@ const byProjectData = computed(() => ({
   ]
 }))
 
-const stackedBarOpts = computed(() => ({
-  ...defaultOptions,
-  indexAxis: 'y',
+// Helper cục bộ cho biểu đồ thanh ngang xếp chồng (bám đúng trục Y và hỗ trợ click lọc)
+const buildStackedBarOpts = (onBarClick) => ({
+  ...barOptions,
+  onHover: (e, els) => { if (e?.native?.target) e.native.target.style.cursor = els?.length ? 'pointer' : 'default' },
+  onClick: (_e, els) => { if (els?.length) onBarClick(els[0].index) },
   plugins: {
     ...defaultOptions.plugins,
     legend: { display: true, position: 'top', labels: { boxWidth: 12, padding: 8, font: { size: 11 } } },
     tooltip: {
+      ...defaultOptions.plugins.tooltip,
+      mode: 'index',
+      axis: 'y',
+      intersect: false,
       callbacks: {
         label: (ctx) => `${ctx.dataset.label}: ${formatMoney(ctx.raw)}`,
         footer: (items) => {
-          const idx = items[0]?.dataIndex ?? 0
-          const ds = items[0]?.chart?.data?.datasets || []
+          if (!items?.length) return ''
+          const idx = items[0].dataIndex ?? 0
+          const ds = items[0].chart?.data?.datasets || []
           const paid = Number(ds[0]?.data?.[idx] || 0)
           const total = paid + Number(ds[1]?.data?.[idx] || 0)
           return `Đã TT / Tổng GT: ${formatMoney(paid)} / ${formatMoney(total)}`
-        }
-      }
-    }
+        },
+      },
+    },
   },
   scales: {
-    x: { stacked: true, grid: { color: 'rgba(0,0,0,0.04)' }, ticks: { callback: (v) => formatMoney(v), font: { size: 10 } } },
-    y: { stacked: true, grid: { display: false }, ticks: { font: { size: 10 } } },
-  }
+    x: { ...barOptions.scales.x, stacked: true, grid: { color: 'rgba(0,0,0,0.04)' }, ticks: { ...barOptions.scales.x.ticks, callback: (v) => formatMoney(v), font: { size: 10 } } },
+    y: {
+      ...barOptions.scales.y, stacked: true, grid: { display: false },
+      ticks: {
+        ...barOptions.scales.y.ticks, font: { size: 10 },
+        // Rút gọn nhãn dài để không bị cắt chữ đầu; tooltip vẫn hiển thị tên gốc
+        callback(value) {
+          const label = String(this.getLabelForValue(value) ?? '')
+          return label.length > 22 ? `${label.slice(0, 22)}…` : label
+        },
+      },
+    },
+  },
+})
+
+const projectBarOpts = computed(() => buildStackedBarOpts((idx) => {
+  const label = props.charts?.byProject?.labels?.[idx]
+  const proj = (props.projects || []).find(p => (p.name || p.code) === label)
+  if (!proj) return
+  localFilters.project_id = String(localFilters.project_id) === String(proj.id) ? '' : String(proj.id)
+  applyFilters()
+}))
+
+const subBarOpts = computed(() => buildStackedBarOpts((idx) => {
+  const name = props.charts?.topByValue?.labels?.[idx]
+  if (!name) return
+  localFilters.search = localFilters.search === name ? '' : name
+  applyFilters()
 }))
 
 const topByValueData = computed(() => ({
@@ -625,14 +480,11 @@ const topByValueData = computed(() => ({
 // TABLE
 // ============================================================
 const columns = [
-  { title: 'Nhà thầu phụ', dataIndex: 'name', key: 'name', width: 220 },
-  { title: 'Dự án', dataIndex: 'project', key: 'project', width: 180 },
-  { title: 'Giá trị HĐ', dataIndex: 'total_quote', key: 'total_quote', width: 140, align: 'right' },
-  { title: 'Thanh toán', dataIndex: 'payment', key: 'payment', width: 200 },
-  { title: 'TT thanh toán', dataIndex: 'payment_status', key: 'payment_status', width: 120 },
-  { title: 'Tiến độ', dataIndex: 'progress_status', key: 'progress_status', width: 130 },
-  { title: 'Thời gian', dataIndex: 'period', key: 'period', width: 110 },
-  { title: '', dataIndex: 'actions', key: 'actions', width: 80, fixed: 'right' },
+  { title: 'Nhà thầu phụ', dataIndex: 'name', key: 'name', width: 260 },
+  { title: 'Tổng hợp đồng', dataIndex: 'total_quote', key: 'total_quote', width: 160, align: 'right' },
+  { title: 'Tổng đã thanh toán', dataIndex: 'payment', key: 'payment', width: 220 },
+  { title: 'Còn lại', dataIndex: 'remaining_amount', key: 'remaining_amount', width: 160, align: 'right' },
+  { title: 'Trạng thái', dataIndex: 'payment_status', key: 'payment_status', width: 160, align: 'center' },
 ]
 
 // ============================================================
@@ -645,24 +497,41 @@ const formEndDate = ref(null)
 
 const showSubDetailDrawer = ref(false)
 const subDetail = ref(null)
-const openSubDetail = (s) => {
-  subDetail.value = s
-  showSubDetailDrawer.value = true
-}
+const activeSubName = ref('')
+const subDetailLoading = ref(false)
+const subDetailError = ref('')
 
-const progressStatusTagColor = (s) => {
-  const map = {
-    not_started: 'gray',
-    in_progress: 'blue',
-    completed: 'green',
-    delayed: 'red',
+// Tải toàn bộ công trình, công nợ và lịch sử thanh toán của nhà thầu đang chọn
+const loadSubDetail = async (name) => {
+  subDetailLoading.value = true
+  subDetailError.value = ''
+  try {
+    const res = await fetch(`/subcontractors/detail?name=${encodeURIComponent(name)}`, {
+      headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+      credentials: 'same-origin',
+    })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const json = await res.json()
+    if (activeSubName.value !== name) return
+    if (!json.subcontractor) {
+      showSubDetailDrawer.value = false
+      subDetail.value = null
+      return
+    }
+    subDetail.value = json
+  } catch {
+    if (activeSubName.value === name) subDetailError.value = 'Không thể tải dữ liệu chi tiết nhà thầu phụ. Vui lòng thử lại.'
+  } finally {
+    if (activeSubName.value === name) subDetailLoading.value = false
   }
-  return map[s] || 'blue'
 }
 
-const fmtVal = (val) => {
-  if (!val && val !== 0) return '0 đ'
-  return new Intl.NumberFormat('vi-VN').format(val) + ' đ'
+const openSubDetail = (record) => {
+  if (!record?.name) return
+  activeSubName.value = record.name
+  subDetail.value = null
+  showSubDetailDrawer.value = true
+  loadSubDetail(record.name)
 }
 
 const onGlobalSubChange = (id) => {
@@ -728,16 +597,8 @@ const submitAttachFiles = () => {
     onSuccess: () => {
       showAttachModal.value = false
       attachFiles.value = []
-      if (subDetail.value && subDetail.value.id === attachTarget.value.id) {
-        router.reload({
-          only: ['subcontractors'],
-          onSuccess: (page) => {
-            const updated = page.props.subcontractors.data.find(s => s.id === subDetail.value.id)
-            if (updated) {
-              subDetail.value = updated
-            }
-          }
-        })
+      if (showSubDetailDrawer.value && activeSubName.value) {
+        loadSubDetail(activeSubName.value)
       }
       message.success('Tải lên tài liệu thành công.')
     },
@@ -749,8 +610,8 @@ const deleteUploadedFileDirectly = (fileId) => {
     preserveScroll: true,
     onSuccess: () => {
       message.success('Đã xóa tệp đính kèm thành công.')
-      if (subDetail.value && subDetail.value.attachments) {
-        subDetail.value.attachments = subDetail.value.attachments.filter(a => a.id !== fileId)
+      if (showSubDetailDrawer.value && activeSubName.value) {
+        loadSubDetail(activeSubName.value)
       }
     }
   })
@@ -858,11 +719,24 @@ const saveForm = () => {
       formModalVisible.value = false
       subFiles.value = []
       deletedAttachmentIds.value = []
+      if (showSubDetailDrawer.value && activeSubName.value) {
+        if (editingSub.value && form.name?.trim()) {
+          activeSubName.value = form.name.trim()
+        }
+        loadSubDetail(activeSubName.value)
+      }
     }
   })
 }
 
 const deleteSub = (id) => {
-  router.delete(`/subcontractors/${id}`, { preserveScroll: true })
+  router.delete(`/subcontractors/${id}`, {
+    preserveScroll: true,
+    onSuccess: () => {
+      if (showSubDetailDrawer.value && activeSubName.value) {
+        loadSubDetail(activeSubName.value)
+      }
+    }
+  })
 }
 </script>

@@ -132,6 +132,11 @@ export function useChart() {
   const barOptions = {
     ...defaultOptions,
     indexAxis: 'y',
+    // Biểu đồ thanh ngang cần interaction theo trục Y để tooltip/click bám đúng hàng
+    interaction: {
+      ...defaultOptions.interaction,
+      axis: 'y',
+    },
     scales: {
       x: {
         ...defaultOptions.scales.x,
