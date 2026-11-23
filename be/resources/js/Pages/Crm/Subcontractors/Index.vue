@@ -136,7 +136,7 @@
     @ok="saveForm"
     ok-text="Lưu"
     cancel-text="Hủy"
-    :confirm-loading="form.processing"
+    :confirm-loading="saving"
     centered
   >
     <div class="space-y-4 mt-4">
@@ -680,7 +680,11 @@ const showEditModal = (record) => {
   formModalVisible.value = true
 }
 
+// router.post với FormData không bật form.processing, nên tự giữ cờ để chặn bấm Lưu nhiều lần
+const saving = ref(false)
+
 const saveForm = () => {
+  if (saving.value) return
   const startDateStr = formStartDate.value ? formStartDate.value.format('YYYY-MM-DD') : ''
   const endDateStr = formEndDate.value ? formEndDate.value.format('YYYY-MM-DD') : ''
 
@@ -712,9 +716,12 @@ const saveForm = () => {
 
   const url = editingSub.value ? `/subcontractors/${editingSub.value.id}` : '/subcontractors'
   
+  saving.value = true
   router.post(url, fd, {
     forceFormData: true,
     preserveScroll: true,
+    // Luôn mở khóa nút Lưu khi request kết thúc (thành công, lỗi validate hay lỗi mạng)
+    onFinish: () => { saving.value = false },
     onSuccess: () => {
       formModalVisible.value = false
       subFiles.value = []
