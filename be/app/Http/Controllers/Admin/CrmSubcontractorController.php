@@ -296,10 +296,50 @@ class CrmSubcontractorController extends Controller
             // Subcontractor payment vouchers (Phiếu chi) are synced automatically via SubcontractorPayment models (đợt thanh toán thực tế).
 
 
-            // Handle file deletions
-            app(\App\Services\AttachmentService::class)->handleDeletedRequest($request, $sub);
+            // Tạo mới chưa có file cũ nên chỉ cần upload file đính kèm cho bản ghi vừa tạo
+            app(\App\Services\AttachmentService::class)->handleCrmUpload(
+                $request,
+                $subcontractor,
+                "subcontractors/{$subcontractor->project_id}/{$subcontractor->id}",
+                false
+            );
+        });
 
-            // Handle file uploads on update
+        return redirect()->back()->with('success', 'Đã thêm nhà thầu phụ.');
+    }
+
+    public function update(Request $request, $id)
+    {
+        $user = Auth::guard('admin')->user();
+        $this->crmRequire($user, Permissions::SUBCONTRACTOR_UPDATE);
+        $sub = Subcontractor::findOrFail($id);
+
+        $validated = $request->validate([
+            'global_subcontractor_id' => 'nullable|exists:global_subcontractors,id',
+            'name' => 'required_without:global_subcontractor_id|string|max:255',
+            'category' => 'nullable|string|max:255',
+            'total_quote' => 'required|numeric|min:0',
+            'bank_name' => 'nullable|string|max:255',
+            'bank_account_number' => 'nullable|string|max:255',
+            'bank_account_name' => 'nullable|string|max:255',
+            'progress_start_date' => 'nullable|date',
+            'progress_end_date' => 'nullable|date|after_or_equal:progress_start_date',
+            'progress_status' => 'nullable|in:not_started,in_progress,completed,delayed',
+        ]);
+
+        if (!empty($validated['global_subcontractor_id'])) {
+            $gs = GlobalSubcontractor::findOrFail($validated['global_subcontractor_id']);
+            $validated['name'] = $gs->name;
+            $validated['bank_name'] = $validated['bank_name'] ?? $gs->bank_name;
+            $validated['bank_account_number'] = $validated['bank_account_number'] ?? $gs->bank_account_number;
+            $validated['bank_account_name'] = $validated['bank_account_name'] ?? $gs->bank_account_name;
+        }
+
+        DB::transaction(function () use ($sub, $validated, $request, $user) {
+            $sub->update([...$validated, 'updated_by' => $user->id]);
+
+            // Xóa các file người dùng đã đánh dấu, rồi upload file mới
+            app(\App\Services\AttachmentService::class)->handleDeletedRequest($request, $sub);
             app(\App\Services\AttachmentService::class)->handleCrmUpload(
                 $request,
                 $sub,
