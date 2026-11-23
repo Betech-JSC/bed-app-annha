@@ -70,6 +70,51 @@ class ProjectReportingService
             'total_costs' => (float) Cost::where('status', 'approved')
                 ->whereIn('project_id', $projectIds)
                 ->sum('amount'),
+            'charts' => $this->buildIndexCharts($query),
+        ];
+    }
+
+    /**
+     * Dữ liệu 3 biểu đồ trang danh sách dự án (đã lọc theo quyền xem qua $query).
+     * Mỗi chỉ số dùng 1 truy vấn GROUP BY project_id để tránh N+1.
+     */
+    private function buildIndexCharts($query): array
+    {
+        $projects = (clone $query)->get(['id', 'name', 'code', 'status']);
+        $ids = $projects->pluck('id');
+
+        $statusLabels = ['planning' => 'Lên kế hoạch', 'in_progress' => 'Đang thi công', 'completed' => 'Hoàn thành', 'cancelled' => 'Đã hủy'];
+        $statusColors = ['planning' => '#F59E0B', 'in_progress' => '#3B82F6', 'completed' => '#10B981', 'cancelled' => '#9CA3AF'];
+        $byStatus = $projects->countBy('status')->filter(fn($c, $s) => isset($statusLabels[$s]));
+
+        // Giá trị HĐ = hợp đồng đã duyệt + phát sinh đã duyệt (cùng công thức với thẻ tổng giá trị)
+        $contracts = \App\Models\Contract::where('status', 'approved')->whereIn('project_id', $ids)
+            ->groupBy('project_id')->selectRaw('project_id, SUM(contract_value) as total')->pluck('total', 'project_id');
+        $additional = \App\Models\AdditionalCost::whereIn('status', ['approved', 'confirmed', 'customer_paid'])->whereIn('project_id', $ids)
+            ->groupBy('project_id')->selectRaw('project_id, SUM(amount) as total')->pluck('total', 'project_id');
+        $paid = ProjectPayment::where('status', 'paid')->whereIn('project_id', $ids)
+            ->groupBy('project_id')->selectRaw('project_id, SUM(amount) as total')->pluck('total', 'project_id');
+        $progress = \App\Models\ProjectProgress::whereIn('project_id', $ids)->pluck('overall_percentage', 'project_id');
+
+        $label = fn($p) => $p->name ?: $p->code;
+        $byValue = $projects->map(fn($p) => [
+            'id' => $p->id, 'label' => $label($p),
+            'quote' => (float) ($contracts[$p->id] ?? 0) + (float) ($additional[$p->id] ?? 0),
+            'paid' => (float) ($paid[$p->id] ?? 0),
+        ])->filter(fn($r) => $r['quote'] > 0 || $r['paid'] > 0)->sortByDesc('quote')->take(8)->values();
+        $byProgress = $projects->where('status', 'in_progress')->map(fn($p) => [
+            'id' => $p->id, 'label' => $label($p), 'percent' => round((float) ($progress[$p->id] ?? 0), 1),
+        ])->sortByDesc('percent')->take(8)->values();
+
+        return [
+            'byStatus' => [
+                'keys' => $byStatus->keys()->values(),
+                'labels' => $byStatus->keys()->map(fn($s) => $statusLabels[$s])->values(),
+                'data' => $byStatus->values(),
+                'colors' => $byStatus->keys()->map(fn($s) => $statusColors[$s])->values(),
+            ],
+            'byValue' => $byValue,
+            'byProgress' => $byProgress,
         ];
     }
 

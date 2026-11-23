@@ -18,6 +18,14 @@
     <StatCard label="Hoàn thành" :value="stats.completed" icon="CheckCircleOutlined" variant="primary" />
   </div>
 
+  <!-- Charts (Hidden for Client) -->
+  <ProjectOverviewCharts
+    v-if="!isClient"
+    :charts="stats.charts"
+    @filter-status="toggleStatusFilter"
+    @open-project="goToDetail"
+  />
+
   <!-- Filters + Table -->
   <div v-if="!singleProject" class="crm-content-card">
     <div class="p-4 border-b border-gray-100 flex items-center gap-4 flex-wrap">
@@ -349,6 +357,7 @@ import { Head, useForm, router, usePage } from '@inertiajs/vue3'
 import CrmLayout from '@/Layouts/CrmLayout.vue'
 import PageHeader from '@/Components/Crm/PageHeader.vue'
 import StatCard from '@/Components/Crm/StatCard.vue'
+import ProjectOverviewCharts from './ProjectOverviewCharts.vue'
 import {
   PlusOutlined, EyeOutlined, EditOutlined, DeleteOutlined,
   ProjectOutlined, CalendarOutlined, UserOutlined, WalletOutlined,
@@ -540,6 +549,12 @@ const deleteProject = (project) => {
 
 const goToDetail = (project) => {
   router.visit(`/projects/${project.id}`)
+}
+
+// Click lát trạng thái trên biểu đồ: lọc theo trạng thái đó, click lần nữa thì bỏ lọc
+const toggleStatusFilter = (status) => {
+  filters.value.status = filters.value.status === status ? undefined : status
+  applyFilters()
 }
 
 // Helpers
