@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "bed-crm-local": {
+      "command": "php",
+      "args": ["be/artisan", "mcp:start", "bed-crm"],
+      "env": {
+        "APP_ENV": "local",
+        "MCP_ENABLED": "true",
+        "MCP_ALLOW_WRITE": "false",
+        "MCP_ACTOR_USER_ID": "${BED_CRM_LOCAL_USER_ID}"
+      }
+    },
+    "bed-crm-remote": {
+      "type": "http",
+      "url": "${BED_CRM_MCP_URL}",
+      "headers": {
+        "Authorization": "Bearer ${BED_CRM_MCP_TOKEN}",
+        "Accept": "application/json, text/event-stream"
+      }
+    }
+  }
+}

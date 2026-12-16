@@ -14,20 +14,22 @@ class SupplierService
      */
     public function upsert(array $data, ?Supplier $supplier = null, ?User $user = null): Supplier
     {
-        return DB::transaction(function () use ($data, $supplier, $user) {
+        return DB::transaction(function () use ($data, $supplier) {
             if (!$supplier) {
                 $supplier = new Supplier();
                 $supplier->uuid = (string) Str::uuid();
-                $supplier->created_by = $user ? $user->id : null;
-            } else {
-                $supplier->updated_by = $user ? $user->id : null;
+            }
+
+            if (array_key_exists('bank_account_number', $data) && !array_key_exists('bank_account', $data)) {
+                $data['bank_account'] = $data['bank_account_number'];
             }
 
             $fillable = [
-                'name', 'tax_code', 'address', 'phone', 'email', 
-                'contact_person', 'bank_name', 'bank_account_number'
+                'name', 'category', 'tax_code', 'address', 'phone', 'email',
+                'contact_person', 'bank_name', 'bank_account', 'bank_account_holder',
+                'description', 'status',
             ];
-            
+
             foreach ($fillable as $field) {
                 if (array_key_exists($field, $data)) {
                     $supplier->{$field} = $data[$field];

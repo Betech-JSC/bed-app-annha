@@ -60,5 +60,11 @@ class AppServiceProvider extends ServiceProvider
             // Unauthenticated: 600 requests per minute per IP
             return Limit::perMinute(600)->by($request->ip());
         });
+
+        RateLimiter::for('mcp', function (Request $request) {
+            $limit = (int) config('mcp.rate_limit', 60);
+
+            return Limit::perMinute($limit)->by((string) ($request->user()?->id ?: $request->ip()));
+        });
     }
 }

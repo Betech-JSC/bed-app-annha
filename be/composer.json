@@ -16,6 +16,7 @@
         "inertiajs/inertia-laravel": "^1.0",
         "kreait/laravel-firebase": "^6.1",
         "laravel/framework": "^11.1",
+        "laravel/mcp": "^0.4.1",
         "laravel/reverb": "^1.5",
         "laravel/sanctum": "^4.0",
         "laravel/socialite": "^5.23",
@@ -39,7 +40,8 @@
             "Database\\Seeders\\": "database/seeders/"
         },
         "files": [
-            "app/Helpers/helpers.php"
+            "app/Helpers/helpers.php",
+            "app/Mcp/Polyfills/JsonSchemaContractPolyfill.php"
         ]
     },
     "autoload-dev": {
