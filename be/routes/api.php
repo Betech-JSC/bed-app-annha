@@ -79,6 +79,10 @@ Route::middleware('throttle:10,1')->group(function () {
 });
 Route::post('/users/save-token', [UserController::class, 'savePushToken']);
 
+Route::post('/telegram/webhook', [\App\Http\Controllers\Api\TelegramWebhookController::class, 'handle'])
+    ->middleware([\App\Http\Middleware\VerifyTelegramWebhookSecret::class, 'throttle:telegram'])
+    ->name('telegram.webhook');
+
 Route::middleware(['auth:sanctum', 'throttle:api'])->group(function () {
 
     Route::post('logout', [AuthController::class, 'logout']);

@@ -1,0 +1,338 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services\Telegram;
+
+use App\Mcp\Servers\ErpMcpServer;
+use App\Models\TelegramMessage;
+use App\Models\TelegramPendingAction;
+use App\Models\User;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+use Throwable;
+
+class ClaudeTelegramAgentService
+{
+    private const API_URL = 'https://api.anthropic.com/v1/messages';
+
+    private const TIMEOUT_SECONDS = 60;
+
+    public function __construct(
+        private readonly McpToolBridgeService $toolBridge
+    ) {
+    }
+
+    /**
+     * Process an incoming Telegram message through Claude + MCP tools.
+     *
+     * @return array{reply: string, pending_actions: array<int, TelegramPendingAction>}
+     */
+    public function handleMessage(
+        User $user,
+        string $chatId,
+        ?string $threadId,
+        string $telegramUserId,
+        string $senderName,
+        string $text,
+        ?int $telegramMessageId = null
+    ): array {
+        $apiKey = trim((string) config('telegram.anthropic_api_key', ''));
+
+        if ($apiKey === '') {
+            return [
+                'reply' => '⚠️ Hệ thống chưa cấu hình ANTHROPIC_API_KEY. Vui lòng liên hệ quản trị viên.',
+                'pending_actions' => [],
+            ];
+        }
+
+        $historyLimit = max(0, (int) config('telegram.history_limit', 16));
+        $history = $this->loadConversationHistory($chatId, $threadId, $historyLimit);
+
+        // Persist incoming user message.
+        TelegramMessage::query()->create([
+            'chat_id' => $chatId,
+            'thread_id' => $threadId,
+            'telegram_message_id' => $telegramMessageId !== null ? (string) $telegramMessageId : null,
+            'telegram_user_id' => $telegramUserId,
+            'user_id' => $user->id,
+            'role' => 'user',
+            'sender_name' => $senderName,
+            'content' => $text,
+            'meta' => null,
+        ]);
+
+        $messages = $this->buildAnthropicMessages($history, $senderName, $text);
+        $tools = $this->toolBridge->anthropicToolsForUser($user);
+        $systemPrompt = $this->buildSystemPrompt($user);
+
+        $model = (string) config('telegram.anthropic_model', 'claude-sonnet-4-20250514');
+        $version = (string) config('telegram.anthropic_version', '2023-06-01');
+        $maxTokens = max(256, (int) config('telegram.anthropic_max_tokens', 2048));
+        $maxToolRounds = max(1, (int) config('telegram.max_tool_rounds', 6));
+
+        /** @var array<int, TelegramPendingAction> $pendingActions */
+        $pendingActions = [];
+        $usedTools = [];
+        $replyText = '';
+
+        for ($round = 0; $round <= $maxToolRounds; $round++) {
+            $payload = [
+                'model' => $model,
+                'max_tokens' => $maxTokens,
+                'system' => $systemPrompt,
+                'messages' => $messages,
+            ];
+
+            if ($tools !== []) {
+                $payload['tools'] = $tools;
+            }
+
+            try {
+                $response = Http::timeout(self::TIMEOUT_SECONDS)
+                    ->withHeaders([
+                        'x-api-key' => $apiKey,
+                        'anthropic-version' => $version,
+                        'content-type' => 'application/json',
+                    ])
+                    ->post(self::API_URL, $payload);
+            } catch (Throwable $e) {
+                Log::error('Anthropic API request failed', [
+                    'chat_id' => $chatId,
+                    'user_id' => $user->id,
+                    'error' => $e->getMessage(),
+                ]);
+
+                $replyText = '⚠️ Không thể kết nối tới AI lúc này. Vui lòng thử lại sau ít phút.';
+                break;
+            }
+
+            if (! $response->successful()) {
+                Log::error('Anthropic API returned error response', [
+                    'chat_id' => $chatId,
+                    'user_id' => $user->id,
+                    'status' => $response->status(),
+                    'body' => $response->body(),
+                ]);
+
+                $replyText = '⚠️ AI trả về lỗi (HTTP '.$response->status().'). Vui lòng thử lại sau.';
+                break;
+            }
+
+            /** @var array<string, mixed> $data */
+            $data = $response->json() ?? [];
+            /** @var array<int, array<string, mixed>> $contentBlocks */
+            $contentBlocks = is_array($data['content'] ?? null) ? $data['content'] : [];
+            $stopReason = (string) ($data['stop_reason'] ?? '');
+
+            $textParts = $this->extractTextBlocks($contentBlocks);
+            if ($textParts !== '') {
+                $replyText = $textParts;
+            }
+
+            if ($stopReason !== 'tool_use') {
+                break;
+            }
+
+            if ($round >= $maxToolRounds) {
+                $replyText = $replyText !== ''
+                    ? $replyText."\n\n(Đã đạt giới hạn vòng gọi công cụ cho một lượt hỏi.)"
+                    : '⚠️ Đã đạt giới hạn số vòng tra cứu công cụ. Vui lòng thu hẹp câu hỏi và thử lại.';
+                break;
+            }
+
+            $messages[] = [
+                'role' => 'assistant',
+                'content' => $contentBlocks,
+            ];
+
+            $toolResults = [];
+            foreach ($contentBlocks as $block) {
+                if (($block['type'] ?? null) !== 'tool_use') {
+                    continue;
+                }
+
+                $toolUseId = (string) ($block['id'] ?? '');
+                $toolName = (string) ($block['name'] ?? '');
+                /** @var array<string, mixed> $toolInput */
+                $toolInput = is_array($block['input'] ?? null) ? $block['input'] : [];
+
+                $usedTools[] = $toolName;
+
+                $execution = $this->toolBridge->executeTool(
+                    user: $user,
+                    toolName: $toolName,
+                    input: $toolInput,
+                    chatId: $chatId,
+                    threadId: $threadId,
+                    telegramUserId: $telegramUserId,
+                    confirmedByHuman: false
+                );
+
+                if ($execution['pending_action'] instanceof TelegramPendingAction) {
+                    $pendingActions[] = $execution['pending_action'];
+                }
+
+                $toolResults[] = [
+                    'type' => 'tool_result',
+                    'tool_use_id' => $toolUseId,
+                    'content' => $execution['content'],
+                    'is_error' => $execution['is_error'],
+                ];
+            }
+
+            if ($toolResults === []) {
+                break;
+            }
+
+            $messages[] = [
+                'role' => 'user',
+                'content' => $toolResults,
+            ];
+        }
+
+        $replyText = trim($replyText);
+        if ($replyText === '') {
+            $replyText = $pendingActions !== []
+                ? 'Đã chuẩn bị bản xem trước thao tác. Vui lòng bấm nút ✅ Xác nhận bên dưới để thực thi hoặc ❌ Hủy để bỏ qua.'
+                : 'Xin lỗi, tôi chưa có câu trả lời phù hợp cho yêu cầu này.';
+        }
+
+        // Persist assistant reply.
+        TelegramMessage::query()->create([
+            'chat_id' => $chatId,
+            'thread_id' => $threadId,
+            'telegram_message_id' => null,
+            'telegram_user_id' => null,
+            'user_id' => $user->id,
+            'role' => 'assistant',
+            'sender_name' => 'Bot',
+            'content' => $replyText,
+            'meta' => [
+                'tools' => array_values(array_unique($usedTools)),
+                'pending_action_ids' => array_map(
+                    static fn (TelegramPendingAction $action): string => (string) $action->id,
+                    $pendingActions
+                ),
+            ],
+        ]);
+
+        return [
+            'reply' => $replyText,
+            'pending_actions' => $pendingActions,
+        ];
+    }
+
+    /**
+     * @return \Illuminate\Database\Eloquent\Collection<int, TelegramMessage>
+     */
+    private function loadConversationHistory(string $chatId, ?string $threadId, int $limit)
+    {
+        if ($limit <= 0) {
+            return TelegramMessage::query()->whereRaw('1 = 0')->get();
+        }
+
+        $query = TelegramMessage::query()
+            ->where('chat_id', $chatId)
+            ->orderByDesc('id')
+            ->limit($limit);
+
+        if ($threadId === null || $threadId === '') {
+            $query->whereNull('thread_id');
+        } else {
+            $query->where('thread_id', $threadId);
+        }
+
+        return $query->get()->reverse()->values();
+    }
+
+    /**
+     * Build valid alternating user/assistant messages array for Anthropic Messages API.
+     *
+     * @param  \Illuminate\Support\Collection<int, TelegramMessage>  $history
+     * @return array<int, array{role: string, content: string}>
+     */
+    private function buildAnthropicMessages($history, string $senderName, string $currentText): array
+    {
+        $messages = [];
+
+        foreach ($history as $row) {
+            $role = $row->role === 'assistant' ? 'assistant' : 'user';
+            $content = trim((string) $row->content);
+            if ($content === '') {
+                continue;
+            }
+
+            if ($role === 'user' && is_string($row->sender_name) && trim($row->sender_name) !== '') {
+                $content = "[{$row->sender_name}]: {$content}";
+            }
+
+            // Anthropic requires the first message to have role "user".
+            if ($messages === [] && $role !== 'user') {
+                continue;
+            }
+
+            $lastIndex = count($messages) - 1;
+            if ($lastIndex >= 0 && $messages[$lastIndex]['role'] === $role) {
+                $messages[$lastIndex]['content'] .= "\n\n".$content;
+            } else {
+                $messages[] = [
+                    'role' => $role,
+                    'content' => $content,
+                ];
+            }
+        }
+
+        $incomingContent = $senderName !== '' ? "[{$senderName}]: {$currentText}" : $currentText;
+        $lastIndex = count($messages) - 1;
+
+        if ($lastIndex >= 0 && $messages[$lastIndex]['role'] === 'user') {
+            $messages[$lastIndex]['content'] .= "\n\n".$incomingContent;
+        } else {
+            $messages[] = [
+                'role' => 'user',
+                'content' => $incomingContent,
+            ];
+        }
+
+        return $messages;
+    }
+
+    private function buildSystemPrompt(User $user): string
+    {
+        $baseInstructions = trim(ErpMcpServer::instructionsText());
+        $today = now()->format('Y-m-d H:i');
+
+        return <<<PROMPT
+{$baseInstructions}
+
+---
+NGỮ CẢNH TELEGRAM BOT:
+- Thời gian hiện tại: {$today}
+- Người dùng ERP hiện tại: {$user->name} (ID: {$user->id}, Email: {$user->email})
+
+QUY TẮC TRẢ LỜI TRÊN TELEGRAM:
+1. Luôn trả lời bằng tiếng Việt ngắn gọn, rõ ràng, dễ đọc trên điện thoại.
+2. KHÔNG dùng bảng Markdown (| col | col |) vì Telegram không hiển thị bảng; hãy dùng danh sách gạch đầu dòng (• hoặc -) và xuống dòng rõ ràng.
+3. Định dạng số tiền theo chuẩn Việt Nam (VD: 120.000.000 đ) và nêu rõ mã/ID dự án, hồ sơ khi trả lời.
+4. Không bịa đặt số liệu. Luôn gọi công cụ MCP để tra cứu dữ liệu thật trước khi kết luận.
+5. Khi gọi công cụ thay đổi dữ liệu hoặc phê duyệt và nhận kết quả `awaiting_human_confirmation`, hệ thống sẽ tự đính kèm nút bấm ✅ Xác nhận / ❌ Hủy ngay dưới tin nhắn của bạn — hãy tóm tắt rõ nội dung chạy thử (dry-run) và nhắc người dùng bấm nút ✅ Xác nhận để thực thi.
+PROMPT;
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $blocks
+     */
+    private function extractTextBlocks(array $blocks): string
+    {
+        $parts = [];
+
+        foreach ($blocks as $block) {
+            if (($block['type'] ?? null) === 'text' && is_string($block['text'] ?? null)) {
+                $parts[] = $block['text'];
+            }
+        }
+
+        return trim(implode("\n", $parts));
+    }
+}

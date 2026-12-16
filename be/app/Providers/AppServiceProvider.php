@@ -66,5 +66,7 @@ class AppServiceProvider extends ServiceProvider
 
             return Limit::perMinute($limit)->by((string) ($request->user()?->id ?: $request->ip()));
         });
+
+        RateLimiter::for('telegram', fn (Request $request) => Limit::perMinute(120)->by($request->ip()));
     }
 }

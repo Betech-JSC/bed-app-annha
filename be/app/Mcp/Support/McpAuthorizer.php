@@ -33,20 +33,38 @@ class McpAuthorizer
         ?string $permission = null,
         Project|int|null $project = null
     ): void {
-        if (! config('mcp.enabled', false)) {
-            throw new McpForbiddenException('MCP server đang bị tắt (MCP_ENABLED=false).');
-        }
+        if ($ctx->transport === 'telegram') {
+            if (! config('telegram.enabled', false)) {
+                throw new McpForbiddenException('Telegram Bot đang bị tắt (TELEGRAM_BOT_ENABLED=false).');
+            }
 
-        if ($ability === 'mcp:write' && ! config('mcp.allow_write', false)) {
-            throw new McpForbiddenException('Quyền ghi MCP đang bị tắt (MCP_ALLOW_WRITE=false).');
-        }
+            if ($ability === 'mcp:write' && ! config('telegram.allow_write', false)) {
+                throw new McpForbiddenException('Quyền ghi qua Telegram Bot đang bị tắt (TELEGRAM_ALLOW_WRITE=false).');
+            }
 
-        if ($ability === 'mcp:approve' && ! config('mcp.allow_approve', false)) {
-            throw new McpForbiddenException('Quyền phê duyệt MCP đang bị tắt (MCP_ALLOW_APPROVE=false).');
-        }
+            if ($ability === 'mcp:approve' && ! config('telegram.allow_approve', false)) {
+                throw new McpForbiddenException('Quyền phê duyệt qua Telegram Bot đang bị tắt (TELEGRAM_ALLOW_APPROVE=false).');
+            }
 
-        if ($ctx->transport === 'http' && ! self::hasExplicitTokenAbility($ctx->user, $ability)) {
-            throw new McpForbiddenException("Sanctum token không có ability '{$ability}'.");
+            if (! in_array($ability, $ctx->abilities, true)) {
+                throw new McpForbiddenException("Phiên Telegram không có ability '{$ability}'.");
+            }
+        } else {
+            if (! config('mcp.enabled', false)) {
+                throw new McpForbiddenException('MCP server đang bị tắt (MCP_ENABLED=false).');
+            }
+
+            if ($ability === 'mcp:write' && ! config('mcp.allow_write', false)) {
+                throw new McpForbiddenException('Quyền ghi MCP đang bị tắt (MCP_ALLOW_WRITE=false).');
+            }
+
+            if ($ability === 'mcp:approve' && ! config('mcp.allow_approve', false)) {
+                throw new McpForbiddenException('Quyền phê duyệt MCP đang bị tắt (MCP_ALLOW_APPROVE=false).');
+            }
+
+            if ($ctx->transport === 'http' && ! self::hasExplicitTokenAbility($ctx->user, $ability)) {
+                throw new McpForbiddenException("Sanctum token không có ability '{$ability}'.");
+            }
         }
 
         if ($permission !== null) {

@@ -29,6 +29,15 @@ class McpContext
      */
     public static function resolve(?string $transport = null): self
     {
+        if (app()->bound('mcp.context_override')) {
+            $override = app('mcp.context_override');
+            if ($override instanceof self) {
+                Auth::setUser($override->user);
+
+                return $override;
+            }
+        }
+
         $resolvedTransport = $transport ?? (app()->bound('mcp.transport') ? (string) app('mcp.transport') : 'http');
 
         if ($resolvedTransport === 'http') {

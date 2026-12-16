@@ -65,7 +65,7 @@ class ErpMcpServer extends Server
 
     public int $defaultPaginationLength = 100;
 
-    protected string $instructions = <<<'MARKDOWN'
+    private const INSTRUCTIONS = <<<'MARKDOWN'
         BED CRM Construction ERP MCP Server.
         Always inspect state before mutating, run dry_run=true before high-impact financial/approval mutations,
         and respect project-scoped RBAC (AuthorizationService) and redaction policies.
@@ -74,7 +74,7 @@ class ErpMcpServer extends Server
     /**
      * @var array<int, class-string<\Laravel\Mcp\Server\Tool>>
      */
-    protected array $tools = [
+    private const TOOL_CLASSES = [
         WhoAmITool::class,
         ProjectsListTool::class,
         ProjectGetTool::class,
@@ -111,6 +111,26 @@ class ErpMcpServer extends Server
         ChangeRequestTransitionTool::class,
         AttachmentLinkExistingTool::class,
     ];
+
+    protected string $instructions = self::INSTRUCTIONS;
+
+    /**
+     * @var array<int, class-string<\Laravel\Mcp\Server\Tool>>
+     */
+    protected array $tools = self::TOOL_CLASSES;
+
+    /**
+     * @return array<int, class-string<\Laravel\Mcp\Server\Tool>>
+     */
+    public static function toolClasses(): array
+    {
+        return self::TOOL_CLASSES;
+    }
+
+    public static function instructionsText(): string
+    {
+        return self::INSTRUCTIONS;
+    }
 
     /**
      * @var array<int, class-string<\Laravel\Mcp\Server\Resource>>
