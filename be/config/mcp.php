@@ -38,6 +38,18 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Native MCP OAuth 2.1 + PKCE + Dynamic Client Registration (RFC 7591)
+    |--------------------------------------------------------------------------
+    */
+    'oauth' => [
+        'enabled' => (bool) env('MCP_OAUTH_ENABLED', true),
+        'access_token_ttl_minutes' => (int) env('MCP_OAUTH_ACCESS_TOKEN_TTL_MINUTES', 10080),
+        'refresh_token_ttl_days' => (int) env('MCP_OAUTH_REFRESH_TOKEN_TTL_DAYS', 180),
+        'auth_code_ttl_minutes' => (int) env('MCP_OAUTH_AUTH_CODE_TTL_MINUTES', 10),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Redaction & Allowlist Policies
     |--------------------------------------------------------------------------
     */

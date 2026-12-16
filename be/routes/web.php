@@ -1,6 +1,9 @@
 <?php
 
 use App\Http\Controllers\ImagesController;
+use App\Http\Controllers\Mcp\McpOAuthController;
+use Illuminate\Foundation\Http\Middleware\ValidateCsrfToken;
+use Illuminate\Foundation\Http\Middleware\VerifyCsrfToken;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -44,6 +47,30 @@ Route::get('/img/{path}', [ImagesController::class, 'show'])
 Route::get('/privacy-policy', function () {
     return view('privacy');
 })->name('privacy-policy');
+
+// Native MCP OAuth 2.1 + PKCE + RFC 7591 / RFC 8414 / RFC 9728 Discovery
+Route::get('/.well-known/oauth-protected-resource/{path?}', [McpOAuthController::class, 'protectedResourceMetadata'])
+    ->where('path', '.*')
+    ->withoutMiddleware([VerifyCsrfToken::class, ValidateCsrfToken::class])
+    ->name('mcp.oauth.protected-resource');
+
+Route::get('/.well-known/oauth-authorization-server', [McpOAuthController::class, 'authorizationServerMetadata'])
+    ->withoutMiddleware([VerifyCsrfToken::class, ValidateCsrfToken::class])
+    ->name('mcp.oauth.authorization-server');
+
+Route::middleware('throttle:mcp-oauth')->group(function () {
+    Route::get('/oauth/authorize', [McpOAuthController::class, 'showAuthorize'])
+        ->name('mcp.oauth.authorize');
+    Route::post('/oauth/authorize', [McpOAuthController::class, 'approveAuthorize'])
+        ->name('mcp.oauth.authorize.approve');
+
+    Route::post('/oauth/register', [McpOAuthController::class, 'registerClient'])
+        ->withoutMiddleware([VerifyCsrfToken::class, ValidateCsrfToken::class])
+        ->name('mcp.oauth.register');
+    Route::post('/oauth/token', [McpOAuthController::class, 'issueToken'])
+        ->withoutMiddleware([VerifyCsrfToken::class, ValidateCsrfToken::class])
+        ->name('mcp.oauth.token');
+});
 
 // Admin routes
 require __DIR__ . '/admin.php';
