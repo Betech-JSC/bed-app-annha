@@ -2,14 +2,14 @@
 
 declare(strict_types=1);
 
-namespace App\Services\Telegram;
+namespace App\Services\ZaloBot;
 
 use App\Mcp\Exceptions\McpForbiddenException;
 use App\Mcp\Exceptions\McpUnauthorizedException;
 use App\Mcp\Servers\ErpMcpServer;
 use App\Mcp\Support\McpContext;
-use App\Models\TelegramPendingAction;
 use App\Models\User;
+use App\Models\ZaloPendingAction;
 use Illuminate\Support\Str;
 use Laravel\Mcp\Request as McpRequest;
 use Laravel\Mcp\Response as McpResponse;
@@ -17,7 +17,7 @@ use Laravel\Mcp\ResponseFactory as McpResponseFactory;
 use Laravel\Mcp\Server\Tool;
 use Throwable;
 
-class McpToolBridgeService
+class ZaloMcpToolBridgeService
 {
     /**
      * Build Anthropic Messages API `tools` definitions available for the given user.
@@ -26,8 +26,8 @@ class McpToolBridgeService
      */
     public function anthropicToolsForUser(User $user): array
     {
-        $allowWrite = (bool) config('telegram.allow_write', false);
-        $allowApprove = (bool) config('telegram.allow_approve', false);
+        $allowWrite = (bool) config('zalo_bot.allow_write', false);
+        $allowApprove = (bool) config('zalo_bot.allow_approve', false);
 
         $tools = [];
 
@@ -81,18 +81,17 @@ class McpToolBridgeService
     }
 
     /**
-     * Execute an MCP tool on behalf of a Telegram-linked ERP user.
+     * Execute an MCP tool on behalf of a Zalo-linked ERP user.
      *
      * @param  array<string, mixed>  $input
-     * @return array{is_error: bool, content: string, pending_action: ?TelegramPendingAction}
+     * @return array{is_error: bool, content: string, pending_action: ?ZaloPendingAction}
      */
     public function executeTool(
         User $user,
         string $toolName,
         array $input,
         string $chatId,
-        ?string $threadId,
-        string $telegramUserId,
+        string $zaloUserId,
         bool $confirmedByHuman = false
     ): array {
         $tool = $this->resolveToolByName($toolName);
@@ -105,7 +104,7 @@ class McpToolBridgeService
             ];
         }
 
-        $abilities = $this->telegramAbilities();
+        $abilities = $this->zaloAbilities();
         $toolArray = $tool->toArray();
         $annotations = $tool->annotations();
         $properties = $this->schemaPropertyNames($toolArray);
@@ -115,7 +114,7 @@ class McpToolBridgeService
         $supportsConfirmedByHuman = in_array('confirmed_by_human', $properties, true);
         $isMutating = ! $isReadOnly || $supportsDryRun || $supportsConfirmedByHuman;
 
-        // First phase for mutating tools: preview via dry_run and create a pending confirmation action.
+        // First phase for mutating/approval tools: preview via dry_run and create a pending confirmation action.
         if ($isMutating && ! $confirmedByHuman) {
             $previewText = '';
 
@@ -150,12 +149,13 @@ class McpToolBridgeService
                 $liveInput['confirmed_by_human'] = true;
             }
 
-            $ttlMinutes = max(1, (int) config('telegram.pending_action_ttl_minutes', 10));
+            $ttlMinutes = max(1, (int) config('zalo_bot.pending_action_ttl_minutes', 10));
+            $confirmCode = $this->generateUniqueConfirmCode($chatId);
 
-            $pendingAction = TelegramPendingAction::query()->create([
+            $pendingAction = ZaloPendingAction::query()->create([
+                'confirm_code' => $confirmCode,
                 'chat_id' => $chatId,
-                'thread_id' => $threadId,
-                'telegram_user_id' => $telegramUserId,
+                'zalo_user_id' => $zaloUserId,
                 'user_id' => $user->id,
                 'tool_name' => $toolName,
                 'arguments' => $liveInput,
@@ -167,10 +167,11 @@ class McpToolBridgeService
             $claudeContent = json_encode([
                 'status' => 'awaiting_human_confirmation',
                 'pending_action_id' => (string) $pendingAction->id,
+                'confirm_code' => $confirmCode,
                 'tool' => $toolName,
                 'expires_in_minutes' => $ttlMinutes,
                 'dry_run_preview' => $previewText,
-                'instruction' => 'Đã tạo nút bấm Xác nhận / Hủy trên Telegram cho người dùng. Hãy tóm tắt kết quả chạy thử (dry-run) ngắn gọn và nhắc người dùng bấm nút Xác nhận để thực thi.',
+                'instruction' => "Đã tạo mã xác nhận {$confirmCode} trên Zalo (hiệu lực {$ttlMinutes} phút). Hãy tóm tắt kết quả chạy thử (dry-run) ngắn gọn và nhắc người tạo lệnh nhắn 'XN {$confirmCode}' để thực thi hoặc 'HUY {$confirmCode}' để hủy.",
             ], JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
 
             return [
@@ -211,7 +212,7 @@ class McpToolBridgeService
             'mcp.context_override',
             new McpContext(
                 user: $user,
-                transport: 'telegram',
+                transport: 'zalo',
                 tokenId: null,
                 abilities: $abilities
             )
@@ -298,19 +299,41 @@ class McpToolBridgeService
     /**
      * @return array<int, string>
      */
-    private function telegramAbilities(): array
+    private function zaloAbilities(): array
     {
         $abilities = ['mcp:read'];
 
-        if ((bool) config('telegram.allow_write', false)) {
+        if ((bool) config('zalo_bot.allow_write', false)) {
             $abilities[] = 'mcp:write';
         }
 
-        if ((bool) config('telegram.allow_approve', false)) {
+        if ((bool) config('zalo_bot.allow_approve', false)) {
             $abilities[] = 'mcp:approve';
         }
 
         return $abilities;
+    }
+
+    /**
+     * Generate a 4-digit confirmation code unique among pending actions in the same chat.
+     */
+    private function generateUniqueConfirmCode(string $chatId): string
+    {
+        for ($attempt = 0; $attempt < 30; $attempt++) {
+            $code = str_pad((string) random_int(1000, 9999), 4, '0', STR_PAD_LEFT);
+
+            $exists = ZaloPendingAction::query()
+                ->where('chat_id', $chatId)
+                ->where('confirm_code', $code)
+                ->where('status', 'pending')
+                ->exists();
+
+            if (! $exists) {
+                return $code;
+            }
+        }
+
+        return str_pad((string) random_int(1000, 9999), 4, '0', STR_PAD_LEFT);
     }
 
     /**

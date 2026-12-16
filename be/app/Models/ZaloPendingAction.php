@@ -8,14 +8,14 @@ use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
-class TelegramPendingAction extends Model
+class ZaloPendingAction extends Model
 {
     use HasUuids;
 
     protected $fillable = [
+        'confirm_code',
         'chat_id',
-        'thread_id',
-        'telegram_user_id',
+        'zalo_user_id',
         'user_id',
         'tool_name',
         'arguments',

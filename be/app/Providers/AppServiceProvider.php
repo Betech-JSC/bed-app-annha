@@ -69,6 +69,6 @@ class AppServiceProvider extends ServiceProvider
 
         RateLimiter::for('mcp-oauth', fn (Request $request) => Limit::perMinute(60)->by($request->ip()));
 
-        RateLimiter::for('telegram', fn (Request $request) => Limit::perMinute(120)->by($request->ip()));
+        RateLimiter::for('zalo-bot', fn (Request $request) => Limit::perMinute(120)->by($request->ip()));
     }
 }

@@ -4,26 +4,28 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | BED CRM Native 2-Way Telegram Bot + Claude (Option A)
+    | BED CRM Zalo Bot Manager + Claude (bot.zaloplatforms.com)
     |--------------------------------------------------------------------------
     */
 
-    'enabled' => (bool) env('TELEGRAM_BOT_ENABLED', false),
+    'enabled' => (bool) env('ZALO_BOT_ENABLED', false),
 
-    'bot_token' => (string) env('TELEGRAM_BOT_TOKEN', ''),
+    'api_base_url' => rtrim((string) env('ZALO_BOT_API_BASE_URL', 'https://bot-api.zaloplatforms.com'), '/'),
 
-    'bot_username' => ltrim((string) env('TELEGRAM_BOT_USERNAME', ''), '@'),
+    'bot_token' => (string) env('ZALO_BOT_TOKEN', ''),
 
-    'webhook_secret' => (string) env('TELEGRAM_WEBHOOK_SECRET', ''),
+    'bot_name' => (string) env('ZALO_BOT_NAME', ''),
+
+    'webhook_secret' => (string) env('ZALO_BOT_WEBHOOK_SECRET', ''),
 
     'allowed_chat_ids' => array_values(array_filter(
-        array_map('trim', explode(',', (string) env('TELEGRAM_ALLOWED_CHAT_IDS', ''))),
+        array_map('trim', explode(',', (string) env('ZALO_BOT_ALLOWED_CHAT_IDS', ''))),
         static fn ($v) => $v !== ''
     )),
 
-    'allow_write' => (bool) env('TELEGRAM_ALLOW_WRITE', false),
+    'allow_write' => (bool) env('ZALO_BOT_ALLOW_WRITE', false),
 
-    'allow_approve' => (bool) env('TELEGRAM_ALLOW_APPROVE', false),
+    'allow_approve' => (bool) env('ZALO_BOT_ALLOW_APPROVE', false),
 
     /*
     |--------------------------------------------------------------------------
@@ -45,12 +47,12 @@ return [
     |--------------------------------------------------------------------------
     */
 
-    'max_tool_rounds' => (int) env('TELEGRAM_MAX_TOOL_ROUNDS', 6),
+    'max_tool_rounds' => (int) env('ZALO_BOT_MAX_TOOL_ROUNDS', 6),
 
-    'history_limit' => (int) env('TELEGRAM_HISTORY_LIMIT', 16),
+    'history_limit' => (int) env('ZALO_BOT_HISTORY_LIMIT', 16),
 
-    'pending_action_ttl_minutes' => (int) env('TELEGRAM_PENDING_ACTION_TTL_MINUTES', 10),
+    'pending_action_ttl_minutes' => (int) env('ZALO_BOT_PENDING_ACTION_TTL_MINUTES', 10),
 
-    'queue' => (string) env('TELEGRAM_QUEUE_NAME', 'default'),
+    'queue' => (string) env('ZALO_BOT_QUEUE_NAME', 'default'),
 
 ];

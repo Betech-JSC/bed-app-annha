@@ -2,42 +2,42 @@
 
 declare(strict_types=1);
 
-namespace App\Services\Telegram;
+namespace App\Services\ZaloBot;
 
 use App\Mcp\Servers\ErpMcpServer;
-use App\Models\TelegramMessage;
-use App\Models\TelegramPendingAction;
 use App\Models\User;
+use App\Models\ZaloMessage;
+use App\Models\ZaloPendingAction;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
-class ClaudeTelegramAgentService
+class ClaudeZaloAgentService
 {
     private const API_URL = 'https://api.anthropic.com/v1/messages';
 
     private const TIMEOUT_SECONDS = 60;
 
     public function __construct(
-        private readonly McpToolBridgeService $toolBridge
+        private readonly ZaloMcpToolBridgeService $toolBridge
     ) {
     }
 
     /**
-     * Process an incoming Telegram message through Claude + MCP tools.
+     * Process an incoming Zalo message through Claude + MCP tools.
      *
-     * @return array{reply: string, pending_actions: array<int, TelegramPendingAction>}
+     * @return array{reply: string, pending_actions: array<int, ZaloPendingAction>}
      */
     public function handleMessage(
         User $user,
         string $chatId,
-        ?string $threadId,
-        string $telegramUserId,
+        string $chatType,
+        string $zaloUserId,
         string $senderName,
         string $text,
-        ?int $telegramMessageId = null
+        ?string $zaloMessageId = null
     ): array {
-        $apiKey = trim((string) config('telegram.anthropic_api_key', ''));
+        $apiKey = trim((string) config('zalo_bot.anthropic_api_key', ''));
 
         if ($apiKey === '') {
             return [
@@ -46,15 +46,16 @@ class ClaudeTelegramAgentService
             ];
         }
 
-        $historyLimit = max(0, (int) config('telegram.history_limit', 16));
-        $history = $this->loadConversationHistory($chatId, $threadId, $historyLimit);
+        $normalizedChatType = strtoupper(trim($chatType)) === 'GROUP' ? 'GROUP' : 'PRIVATE';
+        $historyLimit = max(0, (int) config('zalo_bot.history_limit', 16));
+        $history = $this->loadConversationHistory($chatId, $historyLimit);
 
         // Persist incoming user message.
-        TelegramMessage::query()->create([
+        ZaloMessage::query()->create([
             'chat_id' => $chatId,
-            'thread_id' => $threadId,
-            'telegram_message_id' => $telegramMessageId !== null ? (string) $telegramMessageId : null,
-            'telegram_user_id' => $telegramUserId,
+            'chat_type' => $normalizedChatType,
+            'zalo_message_id' => $zaloMessageId !== null && $zaloMessageId !== '' ? $zaloMessageId : null,
+            'zalo_user_id' => $zaloUserId,
             'user_id' => $user->id,
             'role' => 'user',
             'sender_name' => $senderName,
@@ -66,12 +67,12 @@ class ClaudeTelegramAgentService
         $tools = $this->toolBridge->anthropicToolsForUser($user);
         $systemPrompt = $this->buildSystemPrompt($user);
 
-        $model = (string) config('telegram.anthropic_model', 'claude-sonnet-4-20250514');
-        $version = (string) config('telegram.anthropic_version', '2023-06-01');
-        $maxTokens = max(256, (int) config('telegram.anthropic_max_tokens', 2048));
-        $maxToolRounds = max(1, (int) config('telegram.max_tool_rounds', 6));
+        $model = (string) config('zalo_bot.anthropic_model', 'claude-sonnet-4-20250514');
+        $version = (string) config('zalo_bot.anthropic_version', '2023-06-01');
+        $maxTokens = max(256, (int) config('zalo_bot.anthropic_max_tokens', 2048));
+        $maxToolRounds = max(1, (int) config('zalo_bot.max_tool_rounds', 6));
 
-        /** @var array<int, TelegramPendingAction> $pendingActions */
+        /** @var array<int, ZaloPendingAction> $pendingActions */
         $pendingActions = [];
         $usedTools = [];
         $replyText = '';
@@ -97,7 +98,7 @@ class ClaudeTelegramAgentService
                     ])
                     ->post(self::API_URL, $payload);
             } catch (Throwable $e) {
-                Log::error('Anthropic API request failed', [
+                Log::error('Anthropic API request failed (Zalo Bot)', [
                     'chat_id' => $chatId,
                     'user_id' => $user->id,
                     'error' => $e->getMessage(),
@@ -108,7 +109,7 @@ class ClaudeTelegramAgentService
             }
 
             if (! $response->successful()) {
-                Log::error('Anthropic API returned error response', [
+                Log::error('Anthropic API returned error response (Zalo Bot)', [
                     'chat_id' => $chatId,
                     'user_id' => $user->id,
                     'status' => $response->status(),
@@ -164,12 +165,11 @@ class ClaudeTelegramAgentService
                     toolName: $toolName,
                     input: $toolInput,
                     chatId: $chatId,
-                    threadId: $threadId,
-                    telegramUserId: $telegramUserId,
+                    zaloUserId: $zaloUserId,
                     confirmedByHuman: false
                 );
 
-                if ($execution['pending_action'] instanceof TelegramPendingAction) {
+                if ($execution['pending_action'] instanceof ZaloPendingAction) {
                     $pendingActions[] = $execution['pending_action'];
                 }
 
@@ -194,16 +194,16 @@ class ClaudeTelegramAgentService
         $replyText = trim($replyText);
         if ($replyText === '') {
             $replyText = $pendingActions !== []
-                ? 'Đã chuẩn bị bản xem trước thao tác. Vui lòng bấm nút ✅ Xác nhận bên dưới để thực thi hoặc ❌ Hủy để bỏ qua.'
+                ? 'Đã chuẩn bị bản xem trước thao tác. Vui lòng xác nhận bằng cú pháp XN <MÃ> hoặc hủy bằng HUY <MÃ>.'
                 : 'Xin lỗi, tôi chưa có câu trả lời phù hợp cho yêu cầu này.';
         }
 
         // Persist assistant reply.
-        TelegramMessage::query()->create([
+        ZaloMessage::query()->create([
             'chat_id' => $chatId,
-            'thread_id' => $threadId,
-            'telegram_message_id' => null,
-            'telegram_user_id' => null,
+            'chat_type' => $normalizedChatType,
+            'zalo_message_id' => null,
+            'zalo_user_id' => null,
             'user_id' => $user->id,
             'role' => 'assistant',
             'sender_name' => 'Bot',
@@ -211,7 +211,7 @@ class ClaudeTelegramAgentService
             'meta' => [
                 'tools' => array_values(array_unique($usedTools)),
                 'pending_action_ids' => array_map(
-                    static fn (TelegramPendingAction $action): string => (string) $action->id,
+                    static fn (ZaloPendingAction $action): string => (string) $action->id,
                     $pendingActions
                 ),
             ],
@@ -224,32 +224,27 @@ class ClaudeTelegramAgentService
     }
 
     /**
-     * @return \Illuminate\Database\Eloquent\Collection<int, TelegramMessage>
+     * @return \Illuminate\Database\Eloquent\Collection<int, ZaloMessage>
      */
-    private function loadConversationHistory(string $chatId, ?string $threadId, int $limit)
+    private function loadConversationHistory(string $chatId, int $limit)
     {
         if ($limit <= 0) {
-            return TelegramMessage::query()->whereRaw('1 = 0')->get();
+            return ZaloMessage::query()->whereRaw('1 = 0')->get();
         }
 
-        $query = TelegramMessage::query()
+        return ZaloMessage::query()
             ->where('chat_id', $chatId)
             ->orderByDesc('id')
-            ->limit($limit);
-
-        if ($threadId === null || $threadId === '') {
-            $query->whereNull('thread_id');
-        } else {
-            $query->where('thread_id', $threadId);
-        }
-
-        return $query->get()->reverse()->values();
+            ->limit($limit)
+            ->get()
+            ->reverse()
+            ->values();
     }
 
     /**
      * Build valid alternating user/assistant messages array for Anthropic Messages API.
      *
-     * @param  \Illuminate\Support\Collection<int, TelegramMessage>  $history
+     * @param  \Illuminate\Support\Collection<int, ZaloMessage>  $history
      * @return array<int, array{role: string, content: string}>
      */
     private function buildAnthropicMessages($history, string $senderName, string $currentText): array
@@ -307,16 +302,16 @@ class ClaudeTelegramAgentService
 {$baseInstructions}
 
 ---
-NGỮ CẢNH TELEGRAM BOT:
+NGỮ CẢNH ZALO BOT:
 - Thời gian hiện tại: {$today}
 - Người dùng ERP hiện tại: {$user->name} (ID: {$user->id}, Email: {$user->email})
 
-QUY TẮC TRẢ LỜI TRÊN TELEGRAM:
-1. Luôn trả lời bằng tiếng Việt ngắn gọn, rõ ràng, dễ đọc trên điện thoại.
-2. KHÔNG dùng bảng Markdown (| col | col |) vì Telegram không hiển thị bảng; hãy dùng danh sách gạch đầu dòng (• hoặc -) và xuống dòng rõ ràng.
+QUY TẮC TRẢ LỜI TRÊN ZALO:
+1. Luôn trả lời bằng tiếng Việt ngắn gọn, rõ ràng, tổng độ dài dưới 1.800 ký tự để hiển thị trọn vẹn trong 1 tin nhắn Zalo.
+2. Dùng văn bản thuần (plain text) hoặc danh sách gạch đầu dòng đơn giản (- hoặc •) và xuống dòng rõ ràng. KHÔNG dùng bảng Markdown (| col | col |) hay định dạng Markdown phức tạp vì Zalo không hiển thị bảng.
 3. Định dạng số tiền theo chuẩn Việt Nam (VD: 120.000.000 đ) và nêu rõ mã/ID dự án, hồ sơ khi trả lời.
 4. Không bịa đặt số liệu. Luôn gọi công cụ MCP để tra cứu dữ liệu thật trước khi kết luận.
-5. Khi gọi công cụ thay đổi dữ liệu hoặc phê duyệt và nhận kết quả `awaiting_human_confirmation`, hệ thống sẽ tự đính kèm nút bấm ✅ Xác nhận / ❌ Hủy ngay dưới tin nhắn của bạn — hãy tóm tắt rõ nội dung chạy thử (dry-run) và nhắc người dùng bấm nút ✅ Xác nhận để thực thi.
+5. Khi gọi công cụ thay đổi dữ liệu hoặc phê duyệt và nhận kết quả `awaiting_human_confirmation`, hãy tóm tắt rõ nội dung chạy thử (dry-run) và nhắc người tạo lệnh nhắn `XN <MÃ>` để thực thi hoặc `HUY <MÃ>` để hủy.
 PROMPT;
     }
 

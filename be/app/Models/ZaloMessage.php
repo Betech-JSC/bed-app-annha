@@ -7,23 +7,22 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
-class TelegramLink extends Model
+class ZaloMessage extends Model
 {
     protected $fillable = [
+        'chat_id',
+        'chat_type',
+        'zalo_message_id',
+        'zalo_user_id',
         'user_id',
-        'telegram_user_id',
-        'telegram_username',
-        'telegram_display_name',
-        'link_code',
-        'link_code_expires_at',
-        'is_active',
-        'linked_at',
+        'role',
+        'sender_name',
+        'content',
+        'meta',
     ];
 
     protected $casts = [
-        'is_active' => 'boolean',
-        'link_code_expires_at' => 'datetime',
-        'linked_at' => 'datetime',
+        'meta' => 'array',
     ];
 
     public function user(): BelongsTo

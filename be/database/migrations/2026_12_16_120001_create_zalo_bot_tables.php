@@ -8,12 +8,11 @@ return new class extends Migration
 {
     public function up(): void
     {
-        Schema::create('telegram_links', function (Blueprint $table) {
+        Schema::create('zalo_links', function (Blueprint $table) {
             $table->id();
             $table->foreignId('user_id')->constrained('users')->cascadeOnDelete();
-            $table->string('telegram_user_id', 64)->nullable()->unique();
-            $table->string('telegram_username', 100)->nullable();
-            $table->string('telegram_display_name', 150)->nullable();
+            $table->string('zalo_user_id', 80)->nullable()->unique();
+            $table->string('zalo_display_name', 150)->nullable();
             $table->string('link_code', 32)->nullable()->unique();
             $table->timestamp('link_code_expires_at')->nullable();
             $table->boolean('is_active')->default(true);
@@ -23,12 +22,12 @@ return new class extends Migration
             $table->index('user_id');
         });
 
-        Schema::create('telegram_messages', function (Blueprint $table) {
+        Schema::create('zalo_messages', function (Blueprint $table) {
             $table->id();
-            $table->string('chat_id', 64);
-            $table->string('thread_id', 64)->nullable();
-            $table->string('telegram_message_id', 64)->nullable();
-            $table->string('telegram_user_id', 64)->nullable();
+            $table->string('chat_id', 80);
+            $table->string('chat_type', 20)->default('PRIVATE');
+            $table->string('zalo_message_id', 100)->nullable()->unique();
+            $table->string('zalo_user_id', 80)->nullable();
             $table->foreignId('user_id')->nullable()->constrained('users')->nullOnDelete();
             $table->string('role', 20);
             $table->string('sender_name', 150)->nullable();
@@ -36,14 +35,14 @@ return new class extends Migration
             $table->json('meta')->nullable();
             $table->timestamps();
 
-            $table->index(['chat_id', 'thread_id', 'id']);
+            $table->index(['chat_id', 'id']);
         });
 
-        Schema::create('telegram_pending_actions', function (Blueprint $table) {
+        Schema::create('zalo_pending_actions', function (Blueprint $table) {
             $table->uuid('id')->primary();
-            $table->string('chat_id', 64);
-            $table->string('thread_id', 64)->nullable();
-            $table->string('telegram_user_id', 64);
+            $table->string('confirm_code', 12);
+            $table->string('chat_id', 80);
+            $table->string('zalo_user_id', 80);
             $table->foreignId('user_id')->constrained('users')->cascadeOnDelete();
             $table->string('tool_name', 120);
             $table->json('arguments');
@@ -54,15 +53,16 @@ return new class extends Migration
             $table->longText('result_summary')->nullable();
             $table->timestamps();
 
+            $table->index(['chat_id', 'confirm_code', 'status']);
+            $table->index(['zalo_user_id', 'status']);
             $table->index(['status', 'expires_at']);
-            $table->index(['telegram_user_id', 'status']);
         });
     }
 
     public function down(): void
     {
-        Schema::dropIfExists('telegram_pending_actions');
-        Schema::dropIfExists('telegram_messages');
-        Schema::dropIfExists('telegram_links');
+        Schema::dropIfExists('zalo_pending_actions');
+        Schema::dropIfExists('zalo_messages');
+        Schema::dropIfExists('zalo_links');
     }
 };

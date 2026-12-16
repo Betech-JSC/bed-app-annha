@@ -5,29 +5,35 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
-use App\Jobs\ProcessTelegramUpdateJob;
+use App\Jobs\ProcessZaloBotUpdateJob;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
-class TelegramWebhookController extends Controller
+class ZaloBotWebhookController extends Controller
 {
     public function handle(Request $request): JsonResponse
     {
-        if (! config('telegram.enabled', false)) {
+        if (! config('zalo_bot.enabled', false)) {
             return response()->json([
                 'ok' => true,
                 'ignored' => 'disabled',
             ]);
         }
 
-        /** @var array<string, mixed> $update */
-        $update = $request->all();
+        /** @var array<string, mixed> $payload */
+        $payload = $request->all();
+        $eventName = (string) ($payload['event_name'] ?? '');
 
-        $chatId = $update['message']['chat']['id']
-            ?? $update['callback_query']['message']['chat']['id']
-            ?? null;
+        if ($eventName !== 'message.text.received') {
+            return response()->json([
+                'ok' => true,
+                'ignored' => 'unsupported_event',
+            ]);
+        }
 
-        if ($chatId === null) {
+        $chatId = $payload['message']['chat']['id'] ?? null;
+
+        if ($chatId === null || trim((string) $chatId) === '') {
             return response()->json([
                 'ok' => true,
                 'ignored' => 'no_chat',
@@ -37,7 +43,7 @@ class TelegramWebhookController extends Controller
         $allowed = array_values(array_filter(
             array_map(
                 static fn (mixed $id): string => trim((string) $id),
-                (array) config('telegram.allowed_chat_ids', [])
+                (array) config('zalo_bot.allowed_chat_ids', [])
             ),
             static fn (string $id): bool => $id !== ''
         ));
@@ -49,9 +55,9 @@ class TelegramWebhookController extends Controller
             ]);
         }
 
-        $queue = (string) config('telegram.queue', 'default');
+        $queue = trim((string) config('zalo_bot.queue', 'default'));
 
-        ProcessTelegramUpdateJob::dispatch($update)->onQueue($queue !== '' ? $queue : 'default');
+        ProcessZaloBotUpdateJob::dispatch($payload)->onQueue($queue !== '' ? $queue : 'default');
 
         return response()->json(['ok' => true]);
     }

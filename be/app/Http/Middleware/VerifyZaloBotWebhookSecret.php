@@ -8,14 +8,14 @@ use Closure;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
 
-class VerifyTelegramWebhookSecret
+class VerifyZaloBotWebhookSecret
 {
     public function handle(Request $request, Closure $next): Response
     {
-        $expected = (string) config('telegram.webhook_secret', '');
-        $provided = (string) $request->header('X-Telegram-Bot-Api-Secret-Token', '');
+        $expected = (string) config('zalo_bot.webhook_secret', '');
+        $provided = (string) $request->header('X-Bot-Api-Secret-Token', '');
 
-        if ($expected === '' || ! hash_equals($expected, $provided)) {
+        if ($expected === '' || $provided === '' || ! hash_equals($expected, $provided)) {
             return response()->json([
                 'ok' => false,
                 'error' => 'Invalid webhook secret',
