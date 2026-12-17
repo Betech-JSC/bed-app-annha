@@ -43,16 +43,10 @@ class ZaloBotLinkUserCommand extends Command
         }
 
         if ($zaloId !== '') {
-            // Deactivate any previous link using this zalo_user_id for another user.
-            ZaloLink::query()
-                ->where('zalo_user_id', $zaloId)
-                ->where('user_id', '!=', $user->id)
-                ->update(['is_active' => false]);
-
             ZaloLink::query()->updateOrCreate(
-                ['user_id' => $user->id],
+                ['zalo_user_id' => $zaloId],
                 [
-                    'zalo_user_id' => $zaloId,
+                    'user_id' => $user->id,
                     'link_code' => null,
                     'link_code_expires_at' => null,
                     'is_active' => true,
@@ -69,7 +63,10 @@ class ZaloBotLinkUserCommand extends Command
         $expiresAt = now()->addMinutes(15);
 
         ZaloLink::query()->updateOrCreate(
-            ['user_id' => $user->id],
+            [
+                'user_id' => $user->id,
+                'zalo_user_id' => null,
+            ],
             [
                 'link_code' => $code,
                 'link_code_expires_at' => $expiresAt,

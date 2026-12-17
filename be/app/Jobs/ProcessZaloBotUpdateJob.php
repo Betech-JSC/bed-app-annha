@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace App\Jobs;
 
+use App\Models\User;
+use App\Models\ZaloBotRule;
 use App\Models\ZaloLink;
 use App\Models\ZaloMessage;
 use App\Models\ZaloPendingAction;
 use App\Services\ZaloBot\ClaudeZaloAgentService;
 use App\Services\ZaloBot\ZaloBotApiService;
 use App\Services\ZaloBot\ZaloMcpToolBridgeService;
+use App\Services\ZaloBot\ZaloSkillImporterService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -41,7 +44,8 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
     public function handle(
         ZaloBotApiService $zalo,
         ClaudeZaloAgentService $agent,
-        ZaloMcpToolBridgeService $toolBridge
+        ZaloMcpToolBridgeService $toolBridge,
+        ZaloSkillImporterService $skillImporter
     ): void {
         $message = is_array($this->payload['message'] ?? null) ? $this->payload['message'] : [];
         if ($message === []) {
@@ -80,8 +84,8 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
 
         $strippedText = $this->stripLeadingBotMention($rawText);
 
-        // 1. Handle built-in commands (/chatid, /start, /help, /clear, /link <CODE>).
-        if ($this->handleBuiltInCommand($strippedText, $chatId, $chatType, $fromId, $displayName, $zalo)) {
+        // 1. Handle built-in commands (/chatid, /start, /help, /clear, /link, /rule, /skill).
+        if ($this->handleBuiltInCommand($strippedText, $chatId, $chatType, $fromId, $displayName, $zalo, $skillImporter)) {
             return;
         }
 
@@ -159,7 +163,8 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
         string $chatType,
         string $fromId,
         string $displayName,
-        ZaloBotApiService $zalo
+        ZaloBotApiService $zalo,
+        ZaloSkillImporterService $skillImporter
     ): bool {
         if (! preg_match('/^\/([a-zA-Z0-9_]+)(?:\s+(.*))?$/s', $text, $matches)) {
             return false;
@@ -192,6 +197,8 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
                 ."- /link <MÃ> : Liên kết tài khoản Zalo với ERP\n"
                 ."- /clear : Xóa lịch sử hội thoại hiện tại\n"
                 ."- /chatid : Xem Chat ID và loại hội thoại\n"
+                ."- /rule list | add <nội dung> | on/off/del <id> : Quản lý quy tắc bot\n"
+                ."- /skill list | add <Tiêu đề> | <Nội dung> | install <GitHub URL> | sync/on/off/del <id> : Quản lý kỹ năng bot\n"
                 ."- XN <MÃ> / HUY <MÃ> : Xác nhận hoặc hủy thao tác ghi/duyệt\n"
                 .'- /help : Xem hướng dẫn này';
 
@@ -240,11 +247,15 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
                 return true;
             }
 
-            // Ensure no other active link is bound to this zalo_user_id.
+            // Release this specific zalo_user_id from any other row (unique constraint) without
+            // deactivating this ERP user's other linked zalo_user_ids (1-1 + multiple groups).
             ZaloLink::query()
                 ->where('zalo_user_id', $fromId)
                 ->where('id', '!=', $link->id)
-                ->update(['is_active' => false]);
+                ->update([
+                    'zalo_user_id' => null,
+                    'is_active' => false,
+                ]);
 
             $link->update([
                 'zalo_user_id' => $fromId,
@@ -266,7 +277,385 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
             return true;
         }
 
+        if ($command === 'rule') {
+            $this->handleRuleCommand($argument, $chatId, $fromId, $zalo);
+
+            return true;
+        }
+
+        if ($command === 'skill') {
+            $this->handleSkillCommand($argument, $chatId, $fromId, $zalo, $skillImporter);
+
+            return true;
+        }
+
         return false;
+    }
+
+    private function handleRuleCommand(
+        string $argument,
+        string $chatId,
+        string $fromId,
+        ZaloBotApiService $zalo
+    ): void {
+        if ($argument === '' || ! preg_match('/^([a-zA-Z]+)(?:\s+(.*))?$/s', $argument, $m)) {
+            $zalo->sendMessage(
+                $chatId,
+                "Cú pháp /rule:\n"
+                ."- /rule list\n"
+                ."- /rule add <nội dung quy tắc>\n"
+                ."- /rule on <id> | /rule off <id> | /rule del <id>"
+            );
+
+            return;
+        }
+
+        $sub = strtolower($m[1]);
+        $rest = trim($m[2] ?? '');
+
+        if ($sub === 'list') {
+            $rules = ZaloBotRule::query()
+                ->where('type', 'rule')
+                ->orderBy('priority')
+                ->orderBy('id')
+                ->get();
+
+            if ($rules->isEmpty()) {
+                $zalo->sendMessage($chatId, '📋 Chưa có quy tắc (rule) nào được thiết lập.');
+
+                return;
+            }
+
+            $lines = ['📋 Danh sách Rules của Zalo Bot:'];
+            foreach ($rules as $rule) {
+                $badge = $rule->is_active ? '[ON]' : '[OFF]';
+                $snippet = Str::limit((string) preg_replace('/\s+/u', ' ', (string) $rule->content), 120, '...');
+                $lines[] = "#{$rule->id} {$badge} {$snippet}";
+            }
+
+            $zalo->sendMessage($chatId, implode("\n", $lines));
+
+            return;
+        }
+
+        $admin = $this->requireBotAdmin($fromId, $chatId, $zalo);
+        if (! $admin instanceof User) {
+            return;
+        }
+
+        if ($sub === 'add') {
+            if ($rest === '') {
+                $zalo->sendMessage($chatId, '⚠️ Vui lòng nhập nội dung quy tắc. Cú pháp: /rule add <nội dung>');
+
+                return;
+            }
+
+            $title = Str::limit((string) preg_replace('/\s+/u', ' ', $rest), 60, '...');
+
+            $rule = ZaloBotRule::query()->create([
+                'type' => 'rule',
+                'title' => $title,
+                'content' => $rest,
+                'source_url' => null,
+                'is_active' => true,
+                'priority' => 100,
+                'created_by' => $admin->id,
+            ]);
+
+            $zalo->sendMessage($chatId, "✅ Đã thêm Rule #{$rule->id}: {$rule->title}");
+
+            return;
+        }
+
+        if (in_array($sub, ['on', 'off', 'del'], true)) {
+            $id = ctype_digit($rest) ? (int) $rest : 0;
+            if ($id <= 0) {
+                $zalo->sendMessage($chatId, "⚠️ Vui lòng nhập ID hợp lệ. Cú pháp: /rule {$sub} <id>");
+
+                return;
+            }
+
+            /** @var ZaloBotRule|null $rule */
+            $rule = ZaloBotRule::query()->where('type', 'rule')->find($id);
+            if (! $rule instanceof ZaloBotRule) {
+                $zalo->sendMessage($chatId, "❌ Không tìm thấy Rule #{$id}.");
+
+                return;
+            }
+
+            if ($sub === 'del') {
+                $rule->delete();
+                $zalo->sendMessage($chatId, "🗑️ Đã xóa Rule #{$id}.");
+
+                return;
+            }
+
+            $active = $sub === 'on';
+            $rule->update(['is_active' => $active]);
+            $stateText = $active ? 'BẬT [ON]' : 'TẮT [OFF]';
+            $zalo->sendMessage($chatId, "✅ Đã {$stateText} Rule #{$id}: {$rule->title}");
+
+            return;
+        }
+
+        $zalo->sendMessage($chatId, '⚠️ Lệnh không hợp lệ. Dùng: /rule list | add | on | off | del');
+    }
+
+    private function handleSkillCommand(
+        string $argument,
+        string $chatId,
+        string $fromId,
+        ZaloBotApiService $zalo,
+        ZaloSkillImporterService $skillImporter
+    ): void {
+        if ($argument === '' || ! preg_match('/^([a-zA-Z]+)(?:\s+(.*))?$/s', $argument, $m)) {
+            $zalo->sendMessage(
+                $chatId,
+                "Cú pháp /skill:\n"
+                ."- /skill list\n"
+                ."- /skill add <Tiêu đề> | <Nội dung>\n"
+                ."- /skill install <GitHub URL>\n"
+                ."- /skill sync <id> | on <id> | off <id> | del <id>"
+            );
+
+            return;
+        }
+
+        $sub = strtolower($m[1]);
+        $rest = trim($m[2] ?? '');
+
+        if ($sub === 'list') {
+            $skills = ZaloBotRule::query()
+                ->where('type', 'skill')
+                ->orderBy('priority')
+                ->orderBy('id')
+                ->get();
+
+            if ($skills->isEmpty()) {
+                $zalo->sendMessage($chatId, '📚 Chưa có kỹ năng (skill) nào được cài đặt.');
+
+                return;
+            }
+
+            $lines = ['📚 Danh sách Skills của Zalo Bot:'];
+            foreach ($skills as $skill) {
+                $badge = $skill->is_active ? '[ON]' : '[OFF]';
+                $chars = mb_strlen((string) $skill->content, 'UTF-8');
+                $line = "#{$skill->id} {$badge} {$skill->title} ({$chars} ký tự)";
+                if (is_string($skill->source_url) && $skill->source_url !== '') {
+                    $line .= "\n   Nguồn: {$skill->source_url}";
+                }
+                $lines[] = $line;
+            }
+
+            $zalo->sendMessage($chatId, implode("\n", $lines));
+
+            return;
+        }
+
+        $admin = $this->requireBotAdmin($fromId, $chatId, $zalo);
+        if (! $admin instanceof User) {
+            return;
+        }
+
+        if ($sub === 'add') {
+            $parts = explode('|', $rest, 2);
+            $title = trim($parts[0] ?? '');
+            $content = trim($parts[1] ?? '');
+
+            if ($title === '' || $content === '') {
+                $zalo->sendMessage($chatId, '⚠️ Cú pháp chưa đúng. Dùng: /skill add <Tiêu đề> | <Nội dung>');
+
+                return;
+            }
+
+            $skill = ZaloBotRule::query()->create([
+                'type' => 'skill',
+                'title' => Str::limit($title, 160, ''),
+                'content' => $content,
+                'source_url' => null,
+                'is_active' => true,
+                'priority' => 100,
+                'created_by' => $admin->id,
+            ]);
+
+            $chars = mb_strlen($skill->content, 'UTF-8');
+            $zalo->sendMessage($chatId, "✅ Đã thêm Skill #{$skill->id}: {$skill->title} ({$chars} ký tự).");
+
+            return;
+        }
+
+        if ($sub === 'install') {
+            if ($rest === '') {
+                $zalo->sendMessage($chatId, '⚠️ Vui lòng nhập URL GitHub. Cú pháp: /skill install <https://github.com/...>');
+
+                return;
+            }
+
+            $zalo->sendChatAction($chatId, 'typing');
+
+            try {
+                $imported = $skillImporter->importFromGithubUrl($rest);
+            } catch (Throwable $e) {
+                $zalo->sendMessage($chatId, '❌ Không thể cài đặt skill: '.$e->getMessage());
+
+                return;
+            }
+
+            /** @var ZaloBotRule|null $existing */
+            $existing = ZaloBotRule::query()
+                ->where('type', 'skill')
+                ->where('source_url', $imported['source_url'])
+                ->first();
+
+            if ($existing instanceof ZaloBotRule) {
+                $existing->update([
+                    'title' => $imported['title'],
+                    'content' => $imported['content'],
+                    'is_active' => true,
+                ]);
+                $skill = $existing;
+                $verb = 'cập nhật';
+            } else {
+                $skill = ZaloBotRule::query()->create([
+                    'type' => 'skill',
+                    'title' => $imported['title'],
+                    'content' => $imported['content'],
+                    'source_url' => $imported['source_url'],
+                    'is_active' => true,
+                    'priority' => 100,
+                    'created_by' => $admin->id,
+                ]);
+                $verb = 'cài đặt';
+            }
+
+            $chars = mb_strlen($skill->content, 'UTF-8');
+            $zalo->sendMessage(
+                $chatId,
+                "✅ Đã {$verb} Skill #{$skill->id}: {$skill->title} ({$chars} ký tự).\nNguồn: {$imported['source_url']}"
+            );
+
+            return;
+        }
+
+        if ($sub === 'sync') {
+            $id = ctype_digit($rest) ? (int) $rest : 0;
+            if ($id <= 0) {
+                $zalo->sendMessage($chatId, '⚠️ Vui lòng nhập ID hợp lệ. Cú pháp: /skill sync <id>');
+
+                return;
+            }
+
+            /** @var ZaloBotRule|null $skill */
+            $skill = ZaloBotRule::query()->where('type', 'skill')->find($id);
+            if (! $skill instanceof ZaloBotRule) {
+                $zalo->sendMessage($chatId, "❌ Không tìm thấy Skill #{$id}.");
+
+                return;
+            }
+
+            if (! is_string($skill->source_url) || trim($skill->source_url) === '') {
+                $zalo->sendMessage($chatId, "⚠️ Skill #{$id} không có source_url GitHub để đồng bộ.");
+
+                return;
+            }
+
+            $zalo->sendChatAction($chatId, 'typing');
+
+            try {
+                $imported = $skillImporter->importFromGithubUrl($skill->source_url);
+            } catch (Throwable $e) {
+                $zalo->sendMessage($chatId, "❌ Đồng bộ Skill #{$id} thất bại: ".$e->getMessage());
+
+                return;
+            }
+
+            $skill->update([
+                'title' => $imported['title'],
+                'content' => $imported['content'],
+            ]);
+
+            $chars = mb_strlen($skill->content, 'UTF-8');
+            $zalo->sendMessage($chatId, "✅ Đã đồng bộ Skill #{$skill->id}: {$skill->title} ({$chars} ký tự).");
+
+            return;
+        }
+
+        if (in_array($sub, ['on', 'off', 'del'], true)) {
+            $id = ctype_digit($rest) ? (int) $rest : 0;
+            if ($id <= 0) {
+                $zalo->sendMessage($chatId, "⚠️ Vui lòng nhập ID hợp lệ. Cú pháp: /skill {$sub} <id>");
+
+                return;
+            }
+
+            /** @var ZaloBotRule|null $skill */
+            $skill = ZaloBotRule::query()->where('type', 'skill')->find($id);
+            if (! $skill instanceof ZaloBotRule) {
+                $zalo->sendMessage($chatId, "❌ Không tìm thấy Skill #{$id}.");
+
+                return;
+            }
+
+            if ($sub === 'del') {
+                $skill->delete();
+                $zalo->sendMessage($chatId, "🗑️ Đã xóa Skill #{$id}.");
+
+                return;
+            }
+
+            $active = $sub === 'on';
+            $skill->update(['is_active' => $active]);
+            $stateText = $active ? 'BẬT [ON]' : 'TẮT [OFF]';
+            $zalo->sendMessage($chatId, "✅ Đã {$stateText} Skill #{$id}: {$skill->title}");
+
+            return;
+        }
+
+        $zalo->sendMessage($chatId, '⚠️ Lệnh không hợp lệ. Dùng: /skill list | add | install | sync | on | off | del');
+    }
+
+    private function requireBotAdmin(string $fromId, string $chatId, ZaloBotApiService $zalo): ?User
+    {
+        /** @var ZaloLink|null $link */
+        $link = ZaloLink::query()
+            ->with('user')
+            ->where('zalo_user_id', $fromId)
+            ->where('is_active', true)
+            ->first();
+
+        if (! $link instanceof ZaloLink || $link->user === null) {
+            $zalo->sendMessage(
+                $chatId,
+                '⚠️ Tài khoản Zalo của bạn chưa liên kết ERP. Hãy dùng /link <MÃ> trước khi thực hiện lệnh quản trị.'
+            );
+
+            return null;
+        }
+
+        if (! $this->isBotAdmin($link->user)) {
+            $zalo->sendMessage(
+                $chatId,
+                '❌ Chỉ Quản trị viên / Chủ hệ thống (Admin/Owner) mới có quyền thêm, sửa, xóa Rules & Skills.'
+            );
+
+            return null;
+        }
+
+        return $link->user;
+    }
+
+    private function isBotAdmin(User $user): bool
+    {
+        if ((bool) ($user->owner ?? false)) {
+            return true;
+        }
+
+        if ($user->isSuperAdmin() || $user->isAdmin()) {
+            return true;
+        }
+
+        return $user->roles()->whereIn('name', ['super_admin', 'admin'])->exists();
     }
 
     private function handlePendingActionConfirmation(

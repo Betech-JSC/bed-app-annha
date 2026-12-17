@@ -6,6 +6,7 @@ namespace App\Services\ZaloBot;
 
 use App\Mcp\Servers\ErpMcpServer;
 use App\Models\User;
+use App\Models\ZaloBotRule;
 use App\Models\ZaloMessage;
 use App\Models\ZaloPendingAction;
 use Illuminate\Support\Facades\Http;
@@ -65,6 +66,9 @@ class ClaudeZaloAgentService
 
         $messages = $this->buildAnthropicMessages($history, $senderName, $text);
         $tools = $this->toolBridge->anthropicToolsForUser($user);
+        if ($tools !== []) {
+            $tools[count($tools) - 1]['cache_control'] = ['type' => 'ephemeral'];
+        }
         $systemPrompt = $this->buildSystemPrompt($user);
 
         $model = (string) config('zalo_bot.anthropic_model', 'claude-sonnet-4-20250514');
@@ -81,7 +85,13 @@ class ClaudeZaloAgentService
             $payload = [
                 'model' => $model,
                 'max_tokens' => $maxTokens,
-                'system' => $systemPrompt,
+                'system' => [
+                    [
+                        'type' => 'text',
+                        'text' => $systemPrompt,
+                        'cache_control' => ['type' => 'ephemeral'],
+                    ],
+                ],
                 'messages' => $messages,
             ];
 
@@ -312,7 +322,7 @@ class ClaudeZaloAgentService
         $baseInstructions = trim(ErpMcpServer::instructionsText());
         $today = now()->format('Y-m-d H:i');
 
-        return <<<PROMPT
+        $prompt = <<<PROMPT
 {$baseInstructions}
 
 ---
@@ -327,6 +337,34 @@ QUY TẮC TRẢ LỜI TRÊN ZALO:
 4. Không bịa đặt số liệu. Luôn gọi công cụ MCP để tra cứu dữ liệu thật trước khi kết luận.
 5. Khi gọi công cụ thay đổi dữ liệu hoặc phê duyệt và nhận kết quả `awaiting_human_confirmation`, hãy tóm tắt rõ nội dung chạy thử (dry-run) và nhắc người tạo lệnh nhắn `XN <MÃ>` để thực thi hoặc `HUY <MÃ>` để hủy.
 PROMPT;
+
+        $activeItems = ZaloBotRule::query()
+            ->where('is_active', true)
+            ->orderBy('priority')
+            ->orderBy('id')
+            ->get();
+
+        $rules = $activeItems->where('type', 'rule')->values();
+        $skills = $activeItems->where('type', 'skill')->values();
+
+        if ($rules->isNotEmpty()) {
+            $ruleLines = ["\n\n---\n## QUY TẮC BẮT BUỘC (RULES)"];
+            foreach ($rules as $index => $rule) {
+                $num = $index + 1;
+                $ruleLines[] = "{$num}. {$rule->content}";
+            }
+            $prompt .= implode("\n", $ruleLines);
+        }
+
+        if ($skills->isNotEmpty()) {
+            $skillBlocks = ["\n\n---\n## KỸ NĂNG CHUYÊN BIỆT (SKILLS)"];
+            foreach ($skills as $skill) {
+                $skillBlocks[] = "### {$skill->title}\n{$skill->content}";
+            }
+            $prompt .= implode("\n\n", $skillBlocks);
+        }
+
+        return $prompt;
     }
 
     /**
