@@ -11,6 +11,7 @@ use App\Mcp\Support\McpContext;
 use App\Models\User;
 use App\Models\ZaloPendingAction;
 use Illuminate\Support\Str;
+use InvalidArgumentException;
 use Laravel\Mcp\Request as McpRequest;
 use Laravel\Mcp\Response as McpResponse;
 use Laravel\Mcp\ResponseFactory as McpResponseFactory;
@@ -19,15 +20,36 @@ use Throwable;
 
 class ZaloMcpToolBridgeService
 {
+    public const VIRTUAL_TOOL_RENDER_CHART = 'zalo_render_chart';
+
+    public const VIRTUAL_TOOL_SAVE_PREFERENCE = 'zalo_save_user_preference';
+
+    public function __construct(
+        private readonly ?ZaloChartGeneratorService $chartGenerator = null,
+        private readonly ?ZaloUserPreferenceService $userPreferenceService = null
+    ) {
+    }
     /**
      * Build Anthropic Messages API `tools` definitions available for the given user.
      *
+     * @param  array<int, string>|null  $allowedToolNames  Optional tool allowlist (null = all user-authorized tools).
      * @return array<int, array<string, mixed>>
      */
-    public function anthropicToolsForUser(User $user): array
+    public function anthropicToolsForUser(User $user, ?array $allowedToolNames = null): array
     {
         $allowWrite = (bool) config('zalo_bot.allow_write', false);
         $allowApprove = (bool) config('zalo_bot.allow_approve', false);
+
+        $allowedLookup = null;
+        if ($allowedToolNames !== null) {
+            $allowedLookup = array_fill_keys(
+                array_values(array_filter(
+                    array_map(static fn (mixed $name): string => is_string($name) ? trim($name) : '', $allowedToolNames),
+                    static fn (string $name): bool => $name !== ''
+                )),
+                true
+            );
+        }
 
         $tools = [];
 
@@ -41,6 +63,10 @@ class ZaloMcpToolBridgeService
             $properties = $this->schemaPropertyNames($toolArray);
             $supportsConfirmedByHuman = in_array('confirmed_by_human', $properties, true);
             $toolName = (string) ($toolArray['name'] ?? $tool->name());
+
+            if ($allowedLookup !== null && ! isset($allowedLookup[$toolName])) {
+                continue;
+            }
 
             if (! $isReadOnly) {
                 $isApproveOnly = $toolName === 'approval_transition';
@@ -77,14 +103,26 @@ class ZaloMcpToolBridgeService
             ];
         }
 
+        if (
+            config('zalo_bot.charts_enabled', false) === true
+            && $this->shouldExposeRenderChartTool($user)
+            && ($allowedLookup === null || isset($allowedLookup[self::VIRTUAL_TOOL_RENDER_CHART]))
+        ) {
+            $tools[] = $this->renderChartToolDefinition();
+        }
+
+        if ($allowedLookup === null || isset($allowedLookup[self::VIRTUAL_TOOL_SAVE_PREFERENCE])) {
+            $tools[] = $this->saveUserPreferenceToolDefinition();
+        }
+
         return $tools;
     }
 
     /**
-     * Execute an MCP tool on behalf of a Zalo-linked ERP user.
+     * Execute an MCP tool (or Zalo virtual tool) on behalf of a Zalo-linked ERP user.
      *
      * @param  array<string, mixed>  $input
-     * @return array{is_error: bool, content: string, pending_action: ?ZaloPendingAction}
+     * @return array{is_error: bool, content: string, pending_action: ?ZaloPendingAction, attachment?: ?array<string, mixed>}
      */
     public function executeTool(
         User $user,
@@ -94,6 +132,14 @@ class ZaloMcpToolBridgeService
         string $zaloUserId,
         bool $confirmedByHuman = false
     ): array {
+        if ($toolName === self::VIRTUAL_TOOL_RENDER_CHART) {
+            return $this->executeRenderChartTool($input);
+        }
+
+        if ($toolName === self::VIRTUAL_TOOL_SAVE_PREFERENCE) {
+            return $this->executeSaveUserPreferenceTool($user, $input);
+        }
+
         $tool = $this->resolveToolByName($toolName);
 
         if (! $tool instanceof Tool) {
@@ -101,6 +147,7 @@ class ZaloMcpToolBridgeService
                 'is_error' => true,
                 'content' => "Không tìm thấy công cụ MCP '{$toolName}'.",
                 'pending_action' => null,
+                'attachment' => null,
             ];
         }
 
@@ -198,7 +245,286 @@ class ZaloMcpToolBridgeService
             'is_error' => $result['is_error'],
             'content' => $result['content'],
             'pending_action' => null,
+            'attachment' => null,
         ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function renderChartToolDefinition(): array
+    {
+        return [
+            'name' => self::VIRTUAL_TOOL_RENDER_CHART,
+            'description' => 'Tạo ảnh biểu đồ PNG (bar, grouped_bar, pie, line) cục bộ để gửi trực tiếp qua Zalo. Chỉ dùng sau khi đã tra cứu số liệu thật từ công cụ ERP.',
+            'input_schema' => [
+                'type' => 'object',
+                'properties' => [
+                    'chart_type' => [
+                        'type' => 'string',
+                        'enum' => ZaloChartGeneratorService::SUPPORTED_TYPES,
+                        'description' => 'Loại biểu đồ: bar, grouped_bar, pie hoặc line.',
+                    ],
+                    'title' => [
+                        'type' => 'string',
+                        'description' => 'Tiêu đề biểu đồ tiếng Việt ngắn gọn.',
+                    ],
+                    'subtitle' => [
+                        'type' => 'string',
+                        'description' => 'Phụ đề bổ sung (tùy chọn).',
+                    ],
+                    'unit' => [
+                        'type' => 'string',
+                        'description' => 'Đơn vị hiển thị (VD: tỷ đ, tr đ, %).',
+                    ],
+                    'labels' => [
+                        'type' => 'array',
+                        'items' => ['type' => 'string'],
+                        'description' => 'Danh sách nhãn trục X hoặc từng phần (tối đa 16 nhãn).',
+                    ],
+                    'series' => [
+                        'type' => 'array',
+                        'items' => [
+                            'type' => 'object',
+                            'properties' => [
+                                'name' => ['type' => 'string'],
+                                'values' => [
+                                    'type' => 'array',
+                                    'items' => ['type' => 'number'],
+                                ],
+                            ],
+                            'required' => ['name', 'values'],
+                        ],
+                        'description' => 'Danh sách chuỗi dữ liệu (mỗi chuỗi gồm name và mảng values khớp theo labels).',
+                    ],
+                    'caption' => [
+                        'type' => 'string',
+                        'description' => 'Chú thích ngắn đi kèm ảnh gửi Zalo (tùy chọn).',
+                    ],
+                ],
+                'required' => ['chart_type', 'title', 'labels', 'series'],
+            ],
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function saveUserPreferenceToolDefinition(): array
+    {
+        return [
+            'name' => self::VIRTUAL_TOOL_SAVE_PREFERENCE,
+            'description' => 'Lưu tùy chọn cá nhân dài hạn cho chính người dùng Zalo hiện tại (đơn vị tiền tệ, phong cách trả lời, phạm vi mặc định, ưu tiên biểu đồ, dự án mặc định, model AI ưu tiên, ghi chú cá nhân). Thực thi ngay không cần mã xác nhận XN.',
+            'input_schema' => [
+                'type' => 'object',
+                'properties' => [
+                    'default_scope' => [
+                        'type' => 'string',
+                        'description' => 'Phạm vi mặc định: all_projects, my_projects, hoặc project:<id>.',
+                    ],
+                    'response_style' => [
+                        'type' => 'string',
+                        'enum' => ZaloUserPreferenceService::ALLOWED_RESPONSE_STYLES,
+                        'description' => 'Phong cách trả lời: concise, detailed, hoặc executive.',
+                    ],
+                    'currency_unit' => [
+                        'type' => 'string',
+                        'enum' => ZaloUserPreferenceService::ALLOWED_CURRENCY_UNITS,
+                        'description' => 'Đơn vị tiền tệ ưu tiên: vnd, million, hoặc billion.',
+                    ],
+                    'chart_preference' => [
+                        'type' => 'string',
+                        'enum' => ZaloUserPreferenceService::ALLOWED_CHART_PREFERENCES,
+                        'description' => 'Ưu tiên biểu đồ: auto, image, text, hoặc none.',
+                    ],
+                    'default_project_id' => [
+                        'type' => ['integer', 'null'],
+                        'description' => 'ID dự án mặc định (số nguyên dương hoặc null để bỏ).',
+                    ],
+                    'preferred_model' => [
+                        'type' => 'string',
+                        'description' => 'Model AI ưu tiên cho người dùng: auto (tự động chọn theo ngữ cảnh), haiku, sonnet, opus, hoặc mã model nằm trong danh sách hỗ trợ.',
+                    ],
+                    'add_note' => [
+                        'type' => 'string',
+                        'description' => 'Thêm 1 ghi chú cá nhân (tối đa 5 ghi chú, mỗi ghi chú <= 160 ký tự).',
+                    ],
+                    'delete_note_index' => [
+                        'type' => 'integer',
+                        'description' => 'Xóa ghi chú cá nhân theo số thứ tự 1..5.',
+                    ],
+                    'reset' => [
+                        'type' => 'boolean',
+                        'description' => 'Đặt lại toàn bộ tùy chọn cá nhân về mặc định nếu true.',
+                    ],
+                ],
+            ],
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $input
+     * @return array{is_error: bool, content: string, pending_action: null, attachment: ?array<string, mixed>}
+     */
+    private function executeRenderChartTool(array $input): array
+    {
+        if (config('zalo_bot.charts_enabled', false) !== true) {
+            return [
+                'is_error' => true,
+                'content' => 'Tính năng vẽ ảnh biểu đồ hiện đang tắt (ZALO_BOT_CHARTS_ENABLED=false). Hãy sử dụng biểu đồ cột ngang Unicode.',
+                'pending_action' => null,
+                'attachment' => null,
+            ];
+        }
+
+        try {
+            $spec = [
+                'type' => (string) ($input['chart_type'] ?? $input['type'] ?? 'bar'),
+                'title' => (string) ($input['title'] ?? ''),
+                'subtitle' => (string) ($input['subtitle'] ?? ''),
+                'unit' => (string) ($input['unit'] ?? ''),
+                'labels' => is_array($input['labels'] ?? null) ? $input['labels'] : [],
+                'series' => is_array($input['series'] ?? null) ? $input['series'] : [],
+            ];
+
+            if (is_array($input['values'] ?? null)) {
+                $spec['values'] = $input['values'];
+            }
+
+            $chart = $this->chartGenerator()->generate($spec);
+            $caption = trim((string) ($input['caption'] ?? ''));
+            if ($caption === '' && trim($spec['title']) !== '') {
+                $caption = trim($spec['title']);
+            }
+
+            $attachment = [
+                'type' => 'photo',
+                'uuid' => $chart['uuid'],
+                'url' => $chart['url'],
+                'path' => $chart['path'],
+                'caption' => $caption !== '' ? $caption : null,
+            ];
+
+            $publicAttachment = [
+                'type' => $attachment['type'],
+                'uuid' => $attachment['uuid'],
+                'url' => $attachment['url'],
+                'caption' => $attachment['caption'],
+            ];
+
+            $payload = [
+                'ok' => true,
+                'attachment' => $publicAttachment,
+                'width' => $chart['width'],
+                'height' => $chart['height'],
+                'note' => 'Ảnh biểu đồ đã được tạo và sẽ tự động gửi qua Zalo. Hãy viết thêm 2-3 dòng nhận xét ngắn gọn từ số liệu thật.',
+            ];
+
+            $encoded = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
+
+            return [
+                'is_error' => false,
+                'content' => is_string($encoded) ? $encoded : '{"ok":true}',
+                'pending_action' => null,
+                'attachment' => $attachment,
+            ];
+        } catch (InvalidArgumentException|Throwable $e) {
+            return [
+                'is_error' => true,
+                'content' => 'Không thể tạo ảnh biểu đồ: '.$e->getMessage(),
+                'pending_action' => null,
+                'attachment' => null,
+            ];
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $input
+     * @return array{is_error: bool, content: string, pending_action: null, attachment: null}
+     */
+    private function executeSaveUserPreferenceTool(User $user, array $input): array
+    {
+        try {
+            $service = $this->userPreferenceService();
+
+            if (($input['reset'] ?? false) === true) {
+                $service->resetForUser($user);
+                $updated = $service->getForUser($user);
+            } else {
+                $patch = [];
+                foreach (['default_scope', 'response_style', 'currency_unit', 'chart_preference', 'default_project_id', 'preferred_model'] as $key) {
+                    if (array_key_exists($key, $input)) {
+                        $patch[$key] = $input[$key];
+                    }
+                }
+
+                if ($patch !== []) {
+                    $service->updateForUser($user, $patch);
+                }
+
+                if (isset($input['delete_note_index']) && is_numeric($input['delete_note_index'])) {
+                    $service->deleteNote($user, (int) $input['delete_note_index']);
+                }
+
+                if (isset($input['add_note']) && is_string($input['add_note']) && trim($input['add_note']) !== '') {
+                    $service->addNote($user, $input['add_note']);
+                }
+
+                $updated = $service->getForUser($user);
+            }
+
+            $payload = [
+                'ok' => true,
+                'preferences' => $updated,
+                'display' => $service->formatForDisplay($user),
+            ];
+
+            $encoded = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
+
+            return [
+                'is_error' => false,
+                'content' => is_string($encoded) ? $encoded : '{"ok":true}',
+                'pending_action' => null,
+                'attachment' => null,
+            ];
+        } catch (InvalidArgumentException|Throwable $e) {
+            return [
+                'is_error' => true,
+                'content' => 'Không thể lưu tùy chọn cá nhân: '.$e->getMessage(),
+                'pending_action' => null,
+                'attachment' => null,
+            ];
+        }
+    }
+
+    private function chartGenerator(): ZaloChartGeneratorService
+    {
+        return $this->chartGenerator ?? app(ZaloChartGeneratorService::class);
+    }
+
+    private function userPreferenceService(): ZaloUserPreferenceService
+    {
+        return $this->userPreferenceService ?? app(ZaloUserPreferenceService::class);
+    }
+
+    private function shouldExposeRenderChartTool(User $user): bool
+    {
+        if ($user->getKey() === null) {
+            return true;
+        }
+
+        try {
+            $prefs = $this->userPreferenceService()->getForUser($user);
+            $chartPref = $prefs['chart_preference'] ?? null;
+
+            if (is_string($chartPref) && in_array($chartPref, ['none', 'text'], true)) {
+                return false;
+            }
+        } catch (Throwable) {
+            // Gracefully allow chart tool when preference table/service is unavailable.
+        }
+
+        return true;
     }
 
     /**

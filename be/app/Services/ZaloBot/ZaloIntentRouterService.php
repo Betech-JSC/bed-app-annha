@@ -1,0 +1,394 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services\ZaloBot;
+
+use App\Services\ZaloBot\DTO\AgentProfile;
+use Illuminate\Support\Str;
+
+class ZaloIntentRouterService
+{
+    public const PROFILE_APPROVAL_ACTION = 'approval_action';
+
+    public const PROFILE_REPORT_ANALYTICS = 'report_analytics';
+
+    public const PROFILE_QUICK_LOOKUP = 'quick_lookup';
+
+    public const PROFILE_GENERAL = 'general';
+
+    private const REPORT_FAST_ACK_MESSAGE = '📊 Đang tổng hợp dữ liệu và phân tích báo cáo, vui lòng đợi trong giây lát...';
+
+    /**
+     * Read context + write/approval tools (all verified against ErpMcpServer & ZaloMcpToolBridgeService).
+     *
+     * @var array<int, string>
+     */
+    private const APPROVAL_ACTION_TOOLS = [
+        // Read context tools
+        'mcp_whoami',
+        'projects_list',
+        'projects_get',
+        'approval_queue_list',
+        'finance_summary_get',
+        'warehouse_inventory_inspect',
+        'supplier_contract_inspect',
+        'equipment_inspect',
+        // Write & approval tools (guarded by dry_run + ZaloPendingAction)
+        'project_create_draft',
+        'project_update',
+        'wbs_task_upsert',
+        'wbs_task_delete',
+        'construction_log_create',
+        'defect_upsert',
+        'project_risk_upsert',
+        'monthly_plan_upsert',
+        'cost_draft_upsert',
+        'cost_draft_delete',
+        'budget_draft_upsert',
+        'additional_cost_draft_upsert',
+        'project_payment_draft_upsert',
+        'material_bill_draft_upsert',
+        'material_transaction_draft',
+        'supplier_upsert',
+        'subcontractor_payment_draft',
+        'equipment_allocation_draft',
+        'approval_submit',
+        'approval_transition',
+        'acceptance_action',
+        'change_request_upsert',
+        'change_request_transition',
+        'attachment_link_existing',
+        // Virtual preference tool
+        ZaloMcpToolBridgeService::VIRTUAL_TOOL_SAVE_PREFERENCE,
+    ];
+
+    /**
+     * Read reporting + chart + preference tools (all verified against ErpMcpServer & ZaloMcpToolBridgeService).
+     *
+     * @var array<int, string>
+     */
+    private const REPORT_ANALYTICS_TOOLS = [
+        'mcp_whoami',
+        'company_overview_report',
+        'finance_all_projects_summary',
+        'finance_summary_get',
+        'projects_list',
+        'projects_get',
+        'approval_queue_list',
+        'warehouse_inventory_inspect',
+        'supplier_contract_inspect',
+        'equipment_inspect',
+        'hr_attendance_inspect',
+        'hr_kpi_inspect',
+        'activity_log_query',
+        ZaloMcpToolBridgeService::VIRTUAL_TOOL_RENDER_CHART,
+        ZaloMcpToolBridgeService::VIRTUAL_TOOL_SAVE_PREFERENCE,
+    ];
+
+    /**
+     * At most 10 verified read-only/utility tools for fast lookup turns.
+     *
+     * @var array<int, string>
+     */
+    private const QUICK_LOOKUP_TOOLS = [
+        'projects_list',
+        'projects_get',
+        'finance_summary_get',
+        'approval_queue_list',
+        'company_overview_report',
+        'warehouse_inventory_inspect',
+        'supplier_contract_inspect',
+        'equipment_inspect',
+        'hr_attendance_inspect',
+        ZaloMcpToolBridgeService::VIRTUAL_TOOL_SAVE_PREFERENCE,
+    ];
+
+    /**
+     * @var array<int, string>
+     */
+    private const APPROVAL_STRONG_PHRASES = [
+        'phe duyet',
+        'duyet phieu',
+        'duyet don',
+        'duyet chi',
+        'duyet de xuat',
+        'duyet nghiem thu',
+        'duyet thanh toan',
+        'duyet ngan sach',
+        'duyet hop dong',
+        'ky duyet',
+        'gui duyet',
+        'trinh duyet',
+        'tu choi',
+        'tao chi phi',
+        'tao phieu',
+        'tao du an',
+        'tao cong viec',
+        'tao nhat ky',
+        'tao rui ro',
+        'tao ke hoach',
+        'tao de xuat',
+        'lap chi phi',
+        'lap phieu',
+        'lap de xuat',
+        'them chi phi',
+        'them cong viec',
+        'them nhat ky',
+        'cap nhat tien do',
+        'cap nhat du an',
+        'cap nhat cong viec',
+        'xoa chi phi',
+        'xoa cong viec',
+        'xac nhan nghiem thu',
+        'approve',
+        'reject',
+        'confirm',
+        'create cost',
+        'create draft',
+        'update progress',
+        'submit approval',
+        'delete cost',
+    ];
+
+    /**
+     * @var array<int, string>
+     */
+    private const REPORT_ANALYTICS_PHRASES = [
+        'bao cao',
+        'bieu do',
+        'do thi',
+        'tong quan',
+        'doanh thu',
+        'loi nhuan',
+        'so sanh',
+        'phan tich',
+        'thong ke',
+        'ngan sach toan cong ty',
+        'toan cong ty',
+        'tong hop',
+        'hieu qua tai chinh',
+        'dong tien',
+        'thu chi',
+        'ty suat',
+        'xu huong',
+        'chart',
+        'graph',
+        'overview',
+        'summary',
+        'report',
+        'analytics',
+        'revenue',
+        'profit',
+        'compare',
+        'comparison',
+        'dashboard',
+    ];
+
+    /**
+     * @var array<int, string>
+     */
+    private const QUICK_LOOKUP_PHRASES = [
+        'danh sach',
+        'liet ke',
+        'xem nhanh',
+        'tim kiem',
+        'kiem tra',
+        'trang thai',
+        'co bao nhieu',
+        'bao nhieu',
+        'ai quan ly',
+        'tien do',
+        'ton kho',
+        'cong no',
+        'nhan su',
+        'cham cong',
+        'kpi',
+        'thiet bi',
+        'nha cung cap',
+        'hop dong',
+        'cho duyet',
+        'can duyet',
+        'chi tiet du an',
+        'thong tin du an',
+        'du an nao',
+        'xem du an',
+        'xem vat tu',
+        'vat tu',
+        'list',
+        'lookup',
+        'status',
+        'inventory',
+        'how many',
+        'check',
+    ];
+
+    public function route(string $userMessage): AgentProfile
+    {
+        if (! (bool) config('zalo_bot.intent_routing_enabled', true)) {
+            return $this->generalProfile();
+        }
+
+        $normalized = $this->normalize($userMessage);
+        if ($normalized === '') {
+            return $this->generalProfile();
+        }
+
+        if ($this->matchesApprovalAction($normalized)) {
+            return $this->approvalActionProfile();
+        }
+
+        if ($this->matchesReportAnalytics($normalized)) {
+            return $this->reportAnalyticsProfile();
+        }
+
+        if ($this->matchesQuickLookup($normalized)) {
+            return $this->quickLookupProfile();
+        }
+
+        return $this->generalProfile();
+    }
+
+    private function normalize(string $message): string
+    {
+        $lower = mb_strtolower($message, 'UTF-8');
+        $ascii = Str::ascii($lower);
+        $collapsed = preg_replace('/\s+/', ' ', $ascii) ?? $ascii;
+
+        return trim($collapsed);
+    }
+
+    private function matchesApprovalAction(string $normalized): bool
+    {
+        if ($this->containsAnyPhrase($normalized, self::APPROVAL_STRONG_PHRASES)) {
+            return true;
+        }
+
+        // Bare "duyet" (e.g. "duyet #123 giup toi") triggers approval_action
+        // UNLESS the user is only asking to view pending approvals ("cho duyet" / "can duyet").
+        if (
+            preg_match('/\bduyet\b/', $normalized) === 1
+            && ! str_contains($normalized, 'cho duyet')
+            && ! str_contains($normalized, 'can duyet')
+        ) {
+            return true;
+        }
+
+        return false;
+    }
+
+    private function matchesReportAnalytics(string $normalized): bool
+    {
+        return $this->containsAnyPhrase($normalized, self::REPORT_ANALYTICS_PHRASES);
+    }
+
+    private function matchesQuickLookup(string $normalized): bool
+    {
+        if ($this->containsAnyPhrase($normalized, self::QUICK_LOOKUP_PHRASES)) {
+            return true;
+        }
+
+        return preg_match('/\btim\b|\bfind\b/', $normalized) === 1;
+    }
+
+    /**
+     * @param  array<int, string>  $phrases
+     */
+    private function containsAnyPhrase(string $haystack, array $phrases): bool
+    {
+        foreach ($phrases as $phrase) {
+            if (str_contains($phrase, ' ')) {
+                if (str_contains($haystack, $phrase)) {
+                    return true;
+                }
+            } elseif (preg_match('/\b'.preg_quote($phrase, '/').'\b/', $haystack) === 1) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function approvalActionProfile(): AgentProfile
+    {
+        $defaultModel = $this->defaultModel();
+        $model = $this->configuredModel('zalo_bot.models.reasoning', $defaultModel);
+
+        return new AgentProfile(
+            name: self::PROFILE_APPROVAL_ACTION,
+            model: $model,
+            maxRounds: 6,
+            maxTokens: 2048,
+            sendFastAck: false,
+            fastAckMessage: null,
+            allowedTools: self::APPROVAL_ACTION_TOOLS,
+            skillTags: ['approval', 'write', 'finance'],
+            extraSystemHint: 'Chế độ phê duyệt & ghi dữ liệu: kiểm tra trạng thái hiện tại trước khi thao tác; mọi thao tác ghi/duyệt bắt buộc đi qua dry_run preview và mã xác nhận XN/HUY; nêu rõ mã phiếu, số tiền và đối tượng chịu tác động.',
+        );
+    }
+
+    private function reportAnalyticsProfile(): AgentProfile
+    {
+        $defaultModel = $this->defaultModel();
+        $model = $this->configuredModel('zalo_bot.models.reasoning', $defaultModel);
+
+        return new AgentProfile(
+            name: self::PROFILE_REPORT_ANALYTICS,
+            model: $model,
+            maxRounds: 8,
+            maxTokens: 3072,
+            sendFastAck: (bool) config('zalo_bot.fast_ack_enabled', true),
+            fastAckMessage: self::REPORT_FAST_ACK_MESSAGE,
+            allowedTools: self::REPORT_ANALYTICS_TOOLS,
+            skillTags: ['report', 'analytics', 'finance', 'chart'],
+            extraSystemHint: 'Chế độ báo cáo & phân tích: ưu tiên gọi company_overview_report hoặc finance_all_projects_summary khi người dùng hỏi tổng quan/doanh thu/lợi nhuận; gọi zalo_render_chart nếu yêu cầu biểu đồ và công cụ khả dụng; trình bày số liệu chuẩn xác kèm nhận xét súc tích.',
+        );
+    }
+
+    private function quickLookupProfile(): AgentProfile
+    {
+        $model = $this->configuredModel('zalo_bot.models.fast', 'claude-haiku-4-5');
+
+        return new AgentProfile(
+            name: self::PROFILE_QUICK_LOOKUP,
+            model: $model,
+            maxRounds: 3,
+            maxTokens: 1024,
+            sendFastAck: false,
+            fastAckMessage: null,
+            allowedTools: self::QUICK_LOOKUP_TOOLS,
+            skillTags: ['lookup', 'quick'],
+            extraSystemHint: 'Chế độ tra cứu nhanh: gọi tối thiểu 1-2 công cụ đọc cần thiết và trả lời ngắn gọn, trực diện bằng tiếng Việt.',
+        );
+    }
+
+    private function generalProfile(): AgentProfile
+    {
+        return new AgentProfile(
+            name: self::PROFILE_GENERAL,
+            model: $this->defaultModel(),
+            maxRounds: max(1, (int) config('zalo_bot.max_tool_rounds', 6)),
+            maxTokens: max(256, (int) config('zalo_bot.anthropic_max_tokens', 2048)),
+            sendFastAck: false,
+            fastAckMessage: null,
+            allowedTools: null,
+            skillTags: ['general'],
+            extraSystemHint: '',
+        );
+    }
+
+    private function defaultModel(): string
+    {
+        return $this->configuredModel('zalo_bot.anthropic_model', 'claude-sonnet-4-5');
+    }
+
+    private function configuredModel(string $configKey, string $fallback): string
+    {
+        $value = config($configKey);
+        if (is_string($value) && trim($value) !== '') {
+            return trim($value);
+        }
+
+        return $fallback;
+    }
+}

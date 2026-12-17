@@ -16,12 +16,19 @@ class ZaloBotRule extends Model
         'source_url',
         'is_active',
         'priority',
+        'scope',
+        'triggers',
+        'tags',
+        'max_chars',
         'created_by',
     ];
 
     protected $casts = [
         'is_active' => 'boolean',
         'priority' => 'integer',
+        'triggers' => 'array',
+        'tags' => 'array',
+        'max_chars' => 'integer',
     ];
 
     public function creator(): BelongsTo

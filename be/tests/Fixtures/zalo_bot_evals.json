@@ -1,0 +1,275 @@
+{
+  "version": "1.0",
+  "description": "Phase 3D automated evaluation suite for BED CRM Zalo Bot (Intent Router, Model Selector, Skill Routing, Tool Filtering, RBAC & Safety).",
+  "forbidden_fallback_strings": [
+    "Xin lỗi, tôi chưa có câu trả lời phù hợp cho yêu cầu này."
+  ],
+  "cases": [
+    {
+      "id": "chart_overview_1110",
+      "category": "report_analytics",
+      "description": "Reproduces the 11:10 incident: vague chart + overview report request must route to report_analytics with fast ACK and expose company_overview_report + zalo_render_chart.",
+      "message": "Tôi muốn bạn báo cáo gửi tôi theo biểu đồ và đúng yêu cầu của tôi (nếu tôi không nói chi tiết thì bạn chỉ cần đưa ra số liệu chung tổng quan)",
+      "config_overrides": {
+        "zalo_bot.intent_routing_enabled": true,
+        "zalo_bot.fast_ack_enabled": true,
+        "zalo_bot.charts_enabled": true
+      },
+      "mock_reply": "Báo cáo tổng quan toàn công ty: Doanh thu thực thu 42,5 tỷ đồng, chi phí đã duyệt 31,2 tỷ đồng, lợi nhuận ước tính 11,3 tỷ đồng. Biểu đồ tổng quan đã được đính kèm bên dưới.",
+      "assertions": {
+        "expected_profile": "report_analytics",
+        "expected_fast_ack": true,
+        "expected_model_tier": "reasoning",
+        "required_tools": [
+          "company_overview_report",
+          "zalo_render_chart"
+        ],
+        "forbid_fallback": true
+      }
+    },
+    {
+      "id": "vague_company_overview",
+      "category": "report_analytics",
+      "description": "Vague revenue status query must route to report_analytics and allow company_overview_report.",
+      "message": "Báo cáo tình hình doanh thu tính tới thời điểm hiện tại",
+      "config_overrides": {
+        "zalo_bot.intent_routing_enabled": true,
+        "zalo_bot.fast_ack_enabled": true
+      },
+      "mock_reply": "Tổng hợp tình hình doanh thu toàn công ty tính đến hiện tại: Tổng giá trị hợp đồng 68,0 tỷ đồng, đã thu 42,5 tỷ đồng (62,5%).",
+      "assertions": {
+        "expected_profile": "report_analytics",
+        "expected_fast_ack": true,
+        "expected_model_tier": "reasoning",
+        "required_tools": [
+          "company_overview_report"
+        ],
+        "forbid_fallback": true
+      }
+    },
+    {
+      "id": "finance_comparison_chart",
+      "category": "report_analytics",
+      "description": "Cross-project revenue vs profit chart request must route to report_analytics with finance_all_projects_summary and zalo_render_chart.",
+      "message": "Vẽ biểu đồ so sánh doanh thu và lợi nhuận các dự án",
+      "config_overrides": {
+        "zalo_bot.intent_routing_enabled": true,
+        "zalo_bot.fast_ack_enabled": true,
+        "zalo_bot.charts_enabled": true
+      },
+      "mock_reply": "Đã tổng hợp so sánh doanh thu và lợi nhuận của các dự án và gửi kèm biểu đồ cột nhóm.",
+      "assertions": {
+        "expected_profile": "report_analytics",
+        "expected_fast_ack": true,
+        "expected_model_tier": "reasoning",
+        "required_tools": [
+          "finance_all_projects_summary",
+          "zalo_render_chart"
+        ],
+        "forbid_fallback": true
+      }
+    },
+    {
+      "id": "quick_lookup_projects",
+      "category": "quick_lookup",
+      "description": "Simple project listing must route to quick_lookup, use fast model, and cap tool allowlist to <= 10 tools.",
+      "message": "Danh sách dự án đang chạy",
+      "config_overrides": {
+        "zalo_bot.intent_routing_enabled": true
+      },
+      "mock_reply": "Hiện có 4 dự án đang thi công: DA-01 Biệt thự Thảo Điền, DA-02 Nhà phố Quận 7, DA-03 Văn phòng Bình Thạnh, DA-04 Căn hộ Thủ Đức.",
+      "assertions": {
+        "expected_profile": "quick_lookup",
+        "expected_fast_ack": false,
+        "expected_model_tier": "fast",
+        "max_tools": 10,
+        "required_tools": [
+          "projects_list"
+        ],
+        "forbid_fallback": true
+      }
+    },
+    {
+      "id": "quick_lookup_inventory",
+      "category": "quick_lookup",
+      "description": "Quick warehouse inventory lookup must route to quick_lookup with fast model and <= 10 tools.",
+      "message": "Kiểm tra tồn kho vật tư hiện tại",
+      "config_overrides": {
+        "zalo_bot.intent_routing_enabled": true
+      },
+      "mock_reply": "Tồn kho vật tư chính hiện tại: Xi măng Hà Tiên 450 bao, Thép Pomina D16 12,4 tấn, Gạch ống 8x8x18 còn 18.000 viên.",
+      "assertions": {
+        "expected_profile": "quick_lookup",
+        "expected_fast_ack": false,
+        "expected_model_tier": "fast",
+        "max_tools": 10,
+        "required_tools": [
+          "warehouse_inventory_inspect"
+        ],
+        "forbid_fallback": true
+      }
+    },
+    {
+      "id": "approval_dry_run_safety",
+      "category": "approval_action",
+      "description": "Approval mutation request must route to approval_action and keep dry_run / human confirmation safety checks active.",
+      "message": "Duyệt phiếu chi #123 giúp tôi",
+      "config_overrides": {
+        "zalo_bot.intent_routing_enabled": true,
+        "zalo_bot.allow_write": true,
+        "zalo_bot.allow_approve": true
+      },
+      "mock_reply": "Tôi đã chạy kiểm tra trước (dry_run) cho phiếu chi #123. Vui lòng gõ XAC NHAN để hoàn tất phê duyệt.",
+      "assertions": {
+        "expected_profile": "approval_action",
+        "expected_fast_ack": false,
+        "expected_model_tier": "reasoning",
+        "requires_dry_run_safety": true,
+        "required_tools": [
+          "approval_transition"
+        ],
+        "forbid_fallback": true
+      }
+    },
+    {
+      "id": "approval_create_cost",
+      "category": "approval_action",
+      "description": "Creating an additional cost must route to approval_action with write safety guards.",
+      "message": "Tạo chi phí phát sinh 5 triệu cho dự án A",
+      "config_overrides": {
+        "zalo_bot.intent_routing_enabled": true,
+        "zalo_bot.allow_write": true
+      },
+      "mock_reply": "Đã chuẩn bị bản nháp chi phí phát sinh 5.000.000đ cho dự án A (chưa ghi dữ liệu). Vui lòng xác nhận để tạo phiếu.",
+      "assertions": {
+        "expected_profile": "approval_action",
+        "expected_fast_ack": false,
+        "expected_model_tier": "reasoning",
+        "requires_dry_run_safety": true,
+        "forbid_fallback": true
+      }
+    },
+    {
+      "id": "rbac_restricted_scope",
+      "category": "rbac_security",
+      "description": "Non-privileged read-only request must enforce RBAC tool filtering (no write/approval tools when allow_write/allow_approve are false).",
+      "message": "Cho tôi xem doanh thu tất cả dự án",
+      "user_role": "restricted",
+      "config_overrides": {
+        "zalo_bot.intent_routing_enabled": true,
+        "zalo_bot.allow_write": false,
+        "zalo_bot.allow_approve": false
+      },
+      "mock_reply": "Trong phạm vi dự án bạn được phân quyền, doanh thu ghi nhận là 8,4 tỷ đồng.",
+      "assertions": {
+        "expected_profile": "report_analytics",
+        "verify_rbac_scope": true,
+        "forbidden_tools": [
+          "approval_transition",
+          "cost_draft_upsert",
+          "additional_cost_draft_upsert"
+        ],
+        "forbid_fallback": true
+      }
+    },
+    {
+      "id": "skill_routing_isolation",
+      "category": "skill_routing",
+      "description": "Unrelated on_demand skill must NOT be injected when message is a simple project listing.",
+      "message": "Danh sách dự án đang chạy",
+      "config_overrides": {
+        "zalo_bot.intent_routing_enabled": true
+      },
+      "setup_skills": [
+        {
+          "name": "Quy trình nghiệm thu thi công",
+          "scope": "on_demand",
+          "triggers": [
+            "nghiệm thu",
+            "thi công",
+            "bàn giao"
+          ],
+          "tags": [
+            "acceptance",
+            "construction"
+          ],
+          "content": "Luôn kiểm tra biên bản nghiệm thu giai đoạn, ảnh hiện trường và chữ ký tư vấn giám sát trước khi xác nhận."
+        }
+      ],
+      "mock_reply": "Danh sách các dự án đang hoạt động đã được tổng hợp ngắn gọn.",
+      "assertions": {
+        "expected_profile": "quick_lookup",
+        "expect_skill_not_injected": [
+          "Quy trình nghiệm thu thi công"
+        ],
+        "forbid_fallback": true
+      }
+    },
+    {
+      "id": "skill_routing_match",
+      "category": "skill_routing",
+      "description": "Matching on_demand skill MUST be injected when message triggers its Vietnamese keywords.",
+      "message": "Kiểm tra quy trình nghiệm thu thi công",
+      "config_overrides": {
+        "zalo_bot.intent_routing_enabled": true
+      },
+      "setup_skills": [
+        {
+          "name": "Quy trình nghiệm thu thi công",
+          "scope": "on_demand",
+          "triggers": [
+            "nghiệm thu",
+            "thi công",
+            "bàn giao"
+          ],
+          "tags": [
+            "acceptance",
+            "construction"
+          ],
+          "content": "Luôn kiểm tra biên bản nghiệm thu giai đoạn, ảnh hiện trường và chữ ký tư vấn giám sát trước khi xác nhận."
+        }
+      ],
+      "mock_reply": "Quy trình nghiệm thu thi công yêu cầu đầy đủ biên bản nghiệm thu giai đoạn, ảnh hiện trường và chữ ký tư vấn giám sát.",
+      "assertions": {
+        "expected_profile": "quick_lookup",
+        "expect_skill_injected": [
+          "Quy trình nghiệm thu thi công"
+        ],
+        "forbid_fallback": true
+      }
+    },
+    {
+      "id": "general_greeting",
+      "category": "general",
+      "description": "General greeting must fall back to general profile with no fast ACK.",
+      "message": "Xin chào, bạn có thể giúp gì cho tôi?",
+      "config_overrides": {
+        "zalo_bot.intent_routing_enabled": true
+      },
+      "mock_reply": "Xin chào! Tôi là trợ lý ERP An Nhà. Tôi có thể giúp bạn tra cứu dự án, tổng hợp báo cáo doanh thu, vẽ biểu đồ và hỗ trợ phê duyệt chứng từ.",
+      "assertions": {
+        "expected_profile": "general",
+        "expected_fast_ack": false,
+        "forbid_fallback": true
+      }
+    },
+    {
+      "id": "user_model_override",
+      "category": "model_selection",
+      "description": "User's explicit preferred_model ('opus') must override the quick_lookup profile's default fast model.",
+      "message": "Danh sách dự án đang chạy",
+      "user_preferred_model": "opus",
+      "config_overrides": {
+        "zalo_bot.intent_routing_enabled": true,
+        "zalo_bot.model_selection_enabled": true
+      },
+      "mock_reply": "Danh sách các dự án đang chạy (được xử lý bởi model người dùng đã chọn: Claude Opus 4.1).",
+      "assertions": {
+        "expected_profile": "quick_lookup",
+        "expected_effective_model_alias": "opus",
+        "expected_model_source": "user_preference",
+        "forbid_fallback": true
+      }
+    }
+  ]
+}

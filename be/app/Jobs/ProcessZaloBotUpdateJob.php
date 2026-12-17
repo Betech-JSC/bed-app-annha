@@ -9,17 +9,25 @@ use App\Models\ZaloBotRule;
 use App\Models\ZaloLink;
 use App\Models\ZaloMessage;
 use App\Models\ZaloPendingAction;
+use App\Models\ZaloScheduledReport;
 use App\Services\ZaloBot\ClaudeZaloAgentService;
 use App\Services\ZaloBot\ZaloBotApiService;
+use App\Services\ZaloBot\ZaloConversationSummaryService;
+use App\Services\ZaloBot\ZaloIntentRouterService;
 use App\Services\ZaloBot\ZaloMcpToolBridgeService;
+use App\Services\ZaloBot\ZaloModelSelectorService;
 use App\Services\ZaloBot\ZaloSkillImporterService;
+use App\Services\ZaloBot\ZaloUserPreferenceService;
+use Cron\CronExpression;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use InvalidArgumentException;
 use Throwable;
 
 class ProcessZaloBotUpdateJob implements ShouldQueue
@@ -31,22 +39,36 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
 
     public int $tries = 2;
 
-    public int $timeout = 120;
+    public int $timeout = 180;
+
+    public readonly string $traceId;
 
     /**
      * @param  array<string, mixed>  $payload
      */
     public function __construct(
-        public readonly array $payload
+        public readonly array $payload,
+        ?string $traceId = null
     ) {
+        $this->traceId = ($traceId !== null && trim($traceId) !== '')
+            ? trim($traceId)
+            : (string) Str::uuid();
     }
 
     public function handle(
         ZaloBotApiService $zalo,
         ClaudeZaloAgentService $agent,
         ZaloMcpToolBridgeService $toolBridge,
-        ZaloSkillImporterService $skillImporter
+        ZaloSkillImporterService $skillImporter,
+        ?ZaloUserPreferenceService $userPreferences = null,
+        ?ZaloConversationSummaryService $conversationSummary = null,
+        ?ZaloIntentRouterService $intentRouter = null,
+        ?ZaloModelSelectorService $modelSelector = null
     ): void {
+        $userPreferences ??= app(ZaloUserPreferenceService::class);
+        $conversationSummary ??= app(ZaloConversationSummaryService::class);
+        $intentRouter ??= app(ZaloIntentRouterService::class);
+        $modelSelector ??= app(ZaloModelSelectorService::class);
         $message = is_array($this->payload['message'] ?? null) ? $this->payload['message'] : [];
         if ($message === []) {
             return;
@@ -77,15 +99,26 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
             return;
         }
 
-        // Idempotency / Retry Deduplication.
-        if ($messageId !== '' && ZaloMessage::query()->where('zalo_message_id', $messageId)->exists()) {
+        // Idempotency / Retry Deduplication: only skip if a reply was already completed for this message_id.
+        if ($messageId !== '' && $this->isMessageAlreadyCompleted($chatId, $messageId)) {
             return;
         }
 
         $strippedText = $this->stripLeadingBotMention($rawText);
 
-        // 1. Handle built-in commands (/chatid, /start, /help, /clear, /link, /rule, /skill).
-        if ($this->handleBuiltInCommand($strippedText, $chatId, $chatType, $fromId, $displayName, $zalo, $skillImporter)) {
+        // 1. Handle built-in commands (/chatid, /start, /help, /clear, /link, /pref, /model, /report, /rule, /skill).
+        if ($this->handleBuiltInCommand(
+            $strippedText,
+            $chatId,
+            $chatType,
+            $fromId,
+            $displayName,
+            $zalo,
+            $skillImporter,
+            $userPreferences,
+            $conversationSummary,
+            $modelSelector
+        )) {
             return;
         }
 
@@ -128,6 +161,21 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
 
         $zalo->sendChatAction($chatId, 'typing');
 
+        $profile = $intentRouter->route($cleanText);
+        if ($profile->sendFastAck && is_string($profile->fastAckMessage) && trim($profile->fastAckMessage) !== '') {
+            try {
+                $zalo->sendMessage($chatId, $profile->fastAckMessage);
+            } catch (Throwable $e) {
+                Log::warning('ProcessZaloBotUpdateJob: fast ack send failed safely', [
+                    'trace_id' => $this->traceId,
+                    'zalo_message_id' => $messageId !== '' ? $messageId : null,
+                    'chat_id' => $chatId,
+                    'intent_profile' => $profile->name,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
+
         $result = $agent->handleMessage(
             user: $link->user,
             chatId: $chatId,
@@ -135,11 +183,75 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
             zaloUserId: $fromId,
             senderName: $senderName,
             text: $cleanText,
-            zaloMessageId: $messageId !== '' ? $messageId : null
+            zaloMessageId: $messageId !== '' ? $messageId : null,
+            traceId: $this->traceId
         );
 
         $reply = $result['reply'];
         $pendingActions = $result['pending_actions'];
+        /** @var array<int, array<string, mixed>> $attachments */
+        $attachments = is_array($result['attachments'] ?? null) ? $result['attachments'] : [];
+        $anyPhotoFailed = false;
+
+        if ($attachments !== []) {
+            $uploadMode = strtolower(trim((string) config('zalo_bot.photo_upload_mode', 'url')));
+            foreach ($attachments as $attachment) {
+                if (! is_array($attachment) || ($attachment['type'] ?? null) !== 'photo') {
+                    continue;
+                }
+
+                $photoSource = $uploadMode === 'multipart'
+                    ? trim((string) ($attachment['path'] ?? ''))
+                    : trim((string) ($attachment['url'] ?? ''));
+
+                if ($photoSource === '') {
+                    $anyPhotoFailed = true;
+                    Log::warning('ProcessZaloBotUpdateJob: skipping photo attachment with empty source', [
+                        'trace_id' => $this->traceId,
+                        'zalo_message_id' => $messageId !== '' ? $messageId : null,
+                        'chat_id' => $chatId,
+                        'mode' => $uploadMode,
+                        'uuid' => $attachment['uuid'] ?? null,
+                    ]);
+
+                    continue;
+                }
+
+                $caption = isset($attachment['caption']) && is_string($attachment['caption'])
+                    ? $attachment['caption']
+                    : null;
+
+                try {
+                    $photoRes = $zalo->sendPhoto($chatId, $photoSource, $caption, $uploadMode);
+                    if (! ($photoRes['ok'] ?? false)) {
+                        $anyPhotoFailed = true;
+                        Log::warning('ProcessZaloBotUpdateJob: sendPhoto returned error, continuing with text reply', [
+                            'trace_id' => $this->traceId,
+                            'zalo_message_id' => $messageId !== '' ? $messageId : null,
+                            'chat_id' => $chatId,
+                            'mode' => $uploadMode,
+                            'uuid' => $attachment['uuid'] ?? null,
+                            'status' => $photoRes['status'] ?? null,
+                            'description' => $photoRes['description'] ?? null,
+                        ]);
+                    }
+                } catch (Throwable $e) {
+                    $anyPhotoFailed = true;
+                    Log::warning('ProcessZaloBotUpdateJob: sendPhoto threw exception, continuing with text reply', [
+                        'trace_id' => $this->traceId,
+                        'zalo_message_id' => $messageId !== '' ? $messageId : null,
+                        'chat_id' => $chatId,
+                        'mode' => $uploadMode,
+                        'uuid' => $attachment['uuid'] ?? null,
+                        'error' => $e->getMessage(),
+                    ]);
+                }
+            }
+        }
+
+        if ($anyPhotoFailed) {
+            $reply .= "\n\n_(Lưu ý: không gửi được ảnh biểu đồ lúc này, vui lòng xem số liệu tóm tắt ở trên.)_";
+        }
 
         if ($pendingActions !== []) {
             $ttlMinutes = max(1, (int) config('zalo_bot.pending_action_ttl_minutes', 10));
@@ -154,7 +266,69 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
             $reply .= "\n\n".implode("\n", $confirmLines);
         }
 
-        $zalo->sendMessage($chatId, $reply);
+        $sendRes = $zalo->sendMessage($chatId, $reply);
+
+        if ($messageId !== '' && ($sendRes['ok'] ?? true)) {
+            Cache::put("zalo_bot:completed:{$messageId}", true, now()->addHours(24));
+        }
+
+        try {
+            $conversationSummary->maybeSummarize($chatId);
+        } catch (Throwable $e) {
+            Log::warning('ProcessZaloBotUpdateJob: post-send conversation summarization failed safely', [
+                'trace_id' => $this->traceId,
+                'zalo_message_id' => $messageId !== '' ? $messageId : null,
+                'chat_id' => $chatId,
+                'user_id' => $link->user->id,
+                'error' => $e->getMessage(),
+            ]);
+        }
+    }
+
+    public function failed(Throwable $e): void
+    {
+        $message = is_array($this->payload['message'] ?? null) ? $this->payload['message'] : [];
+        $chat = is_array($message['chat'] ?? null) ? $message['chat'] : [];
+        $chatId = isset($chat['id']) ? trim((string) $chat['id']) : '';
+        $messageId = isset($message['message_id']) ? trim((string) $message['message_id']) : '';
+
+        Log::error('ProcessZaloBotUpdateJob failed permanently', [
+            'trace_id' => $this->traceId,
+            'chat_id' => $chatId !== '' ? $chatId : null,
+            'zalo_message_id' => $messageId !== '' ? $messageId : null,
+            'exception' => $e::class,
+            'error' => $e->getMessage(),
+        ]);
+
+        if ($chatId === '') {
+            return;
+        }
+
+        try {
+            app(ZaloBotApiService::class)->sendMessage(
+                $chatId,
+                "⚠️ Xin lỗi, hệ thống gặp sự cố khi xử lý yêu cầu của bạn. Vui lòng thử lại sau ít phút. (Mã tra cứu: {$this->traceId})"
+            );
+        } catch (Throwable $sendError) {
+            Log::warning('ProcessZaloBotUpdateJob failed() could not send error notice to user', [
+                'trace_id' => $this->traceId,
+                'chat_id' => $chatId,
+                'error' => $sendError->getMessage(),
+            ]);
+        }
+    }
+
+    private function isMessageAlreadyCompleted(string $chatId, string $messageId): bool
+    {
+        if (Cache::has("zalo_bot:completed:{$messageId}")) {
+            return true;
+        }
+
+        return ZaloMessage::query()
+            ->where('chat_id', $chatId)
+            ->where('role', 'assistant')
+            ->where('meta->reply_to_zalo_message_id', $messageId)
+            ->exists();
     }
 
     private function handleBuiltInCommand(
@@ -164,7 +338,10 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
         string $fromId,
         string $displayName,
         ZaloBotApiService $zalo,
-        ZaloSkillImporterService $skillImporter
+        ZaloSkillImporterService $skillImporter,
+        ZaloUserPreferenceService $userPreferences,
+        ZaloConversationSummaryService $conversationSummary,
+        ZaloModelSelectorService $modelSelector
     ): bool {
         if (! preg_match('/^\/([a-zA-Z0-9_]+)(?:\s+(.*))?$/s', $text, $matches)) {
             return false;
@@ -195,10 +372,13 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
                 ."- Trong nhóm: tag {$botMention} hoặc bắt đầu bằng /crm <câu hỏi>.\n\n"
                 ."Các lệnh hỗ trợ:\n"
                 ."- /link <MÃ> : Liên kết tài khoản Zalo với ERP\n"
-                ."- /clear : Xóa lịch sử hội thoại hiện tại\n"
+                ."- /model [auto | haiku | sonnet | opus | <số>] : Chọn model AI xử lý\n"
+                ."- /pref [show | set <unit|style|scope|chart|project> <giá_trị> | note <nội_dung> | delnote <1..5> | reset] : Tùy chọn cá nhân\n"
+                ."- /report [list | add <daily_briefing|approval_digest|budget_alert|custom> <cron> | on/off/toggle <id>] : Quản lý báo cáo định kỳ\n"
+                ."- /clear : Xóa lịch sử & tóm tắt hội thoại hiện tại\n"
                 ."- /chatid : Xem Chat ID và loại hội thoại\n"
                 ."- /rule list | add <nội dung> | on/off/del <id> : Quản lý quy tắc bot\n"
-                ."- /skill list | add <Tiêu đề> | <Nội dung> | install <GitHub URL> | sync/on/off/del <id> : Quản lý kỹ năng bot\n"
+                ."- /skill list | add <Tiêu đề> | <Nội dung> | install/import <GitHub URL> | route <id> <always|on_demand> | <triggers> | <tags> | sync/on/off/del <id> : Quản lý kỹ năng bot\n"
                 ."- XN <MÃ> / HUY <MÃ> : Xác nhận hoặc hủy thao tác ghi/duyệt\n"
                 .'- /help : Xem hướng dẫn này';
 
@@ -208,11 +388,28 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
         }
 
         if ($command === 'clear') {
+            /** @var ZaloLink|null $link */
+            $link = ZaloLink::query()
+                ->with('user')
+                ->where('zalo_user_id', $fromId)
+                ->where('is_active', true)
+                ->first();
+
+            if (! $link instanceof ZaloLink || $link->user === null) {
+                $zalo->sendMessage(
+                    $chatId,
+                    '⚠️ Tài khoản Zalo của bạn chưa liên kết ERP. Hãy dùng /link <MÃ> trước khi xóa lịch sử hội thoại.'
+                );
+
+                return true;
+            }
+
             $deleted = ZaloMessage::query()->where('chat_id', $chatId)->delete();
+            $conversationSummary->clearSummary($chatId);
 
             $zalo->sendMessage(
                 $chatId,
-                "🧹 Đã xóa lịch sử hội thoại ({$deleted} tin nhắn) cho cuộc trò chuyện này."
+                "🧹 Đã xóa lịch sử hội thoại ({$deleted} tin nhắn) và bản tóm tắt cho cuộc trò chuyện này."
             );
 
             return true;
@@ -277,6 +474,24 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
             return true;
         }
 
+        if ($command === 'pref') {
+            $this->handlePrefCommand($argument, $chatId, $fromId, $zalo, $userPreferences);
+
+            return true;
+        }
+
+        if ($command === 'model' || $command === 'models') {
+            $this->handleModelCommand($argument, $chatId, $fromId, $zalo, $userPreferences, $modelSelector);
+
+            return true;
+        }
+
+        if ($command === 'report' || $command === 'reports') {
+            $this->handleReportCommand($argument, $chatId, $fromId, $zalo);
+
+            return true;
+        }
+
         if ($command === 'rule') {
             $this->handleRuleCommand($argument, $chatId, $fromId, $zalo);
 
@@ -290,6 +505,147 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
         }
 
         return false;
+    }
+
+    private function handlePrefCommand(
+        string $argument,
+        string $chatId,
+        string $fromId,
+        ZaloBotApiService $zalo,
+        ZaloUserPreferenceService $userPreferences
+    ): void {
+        /** @var ZaloLink|null $link */
+        $link = ZaloLink::query()
+            ->with('user')
+            ->where('zalo_user_id', $fromId)
+            ->where('is_active', true)
+            ->first();
+
+        if (! $link instanceof ZaloLink || $link->user === null) {
+            $zalo->sendMessage(
+                $chatId,
+                "⚠️ Tài khoản Zalo của bạn chưa liên kết ERP. Hãy dùng /link <MÃ> trước khi cài đặt tùy chọn cá nhân."
+            );
+
+            return;
+        }
+
+        $user = $link->user;
+        $usage = "Cú pháp /pref:\n"
+            ."- /pref hoặc /pref show : Xem tùy chọn hiện tại\n"
+            ."- /pref set unit <vnd|million|billion>\n"
+            ."- /pref set style <concise|detailed|executive>\n"
+            ."- /pref set scope <all_projects|my_projects|project:<id>>\n"
+            ."- /pref set chart <auto|image|text|none>\n"
+            ."- /pref set project <id|none|clear>\n"
+            ."- /pref note <nội dung ghi chú> : Thêm ghi chú (tối đa 5)\n"
+            ."- /pref delnote <1..5> : Xóa ghi chú theo số thứ tự\n"
+            .'- /pref reset : Đặt lại về mặc định';
+
+        if ($argument === '') {
+            $zalo->sendMessage($chatId, $userPreferences->formatForDisplay($user));
+
+            return;
+        }
+
+        if (! preg_match('/^([a-zA-Z]+)(?:\s+(.*))?$/s', $argument, $m)) {
+            $zalo->sendMessage($chatId, "⚠️ Cú pháp chưa đúng.\n\n{$usage}");
+
+            return;
+        }
+
+        $sub = strtolower($m[1]);
+        $rest = trim($m[2] ?? '');
+
+        if ($sub === 'show') {
+            $zalo->sendMessage($chatId, $userPreferences->formatForDisplay($user));
+
+            return;
+        }
+
+        if ($sub === 'reset') {
+            $userPreferences->resetForUser($user);
+            $zalo->sendMessage($chatId, "🔄 Đã đặt lại toàn bộ tùy chọn cá nhân về mặc định.\n\n".$userPreferences->formatForDisplay($user));
+
+            return;
+        }
+
+        if ($sub === 'set') {
+            if (! preg_match('/^([a-zA-Z_]+)\s+(.+)$/s', $rest, $setMatches)) {
+                $zalo->sendMessage($chatId, "⚠️ Thiếu khóa hoặc giá trị.\n\n{$usage}");
+
+                return;
+            }
+
+            $rawKey = strtolower(trim($setMatches[1]));
+            $rawVal = trim($setMatches[2]);
+
+            $aliasMap = [
+                'unit' => 'currency_unit',
+                'currency_unit' => 'currency_unit',
+                'style' => 'response_style',
+                'response_style' => 'response_style',
+                'scope' => 'default_scope',
+                'default_scope' => 'default_scope',
+                'chart' => 'chart_preference',
+                'chart_preference' => 'chart_preference',
+                'project' => 'default_project_id',
+                'default_project_id' => 'default_project_id',
+            ];
+
+            $mappedKey = $aliasMap[$rawKey] ?? null;
+            if ($mappedKey === null) {
+                $zalo->sendMessage($chatId, "⚠️ Không hỗ trợ tùy chọn '{$rawKey}'.\n\n{$usage}");
+
+                return;
+            }
+
+            try {
+                $userPreferences->updateForUser($user, [$mappedKey => $rawVal]);
+                $zalo->sendMessage($chatId, "✅ Đã cập nhật tùy chọn '{$rawKey}'.\n\n".$userPreferences->formatForDisplay($user));
+            } catch (InvalidArgumentException $e) {
+                $zalo->sendMessage($chatId, "⚠️ {$e->getMessage()}\n\n{$usage}");
+            }
+
+            return;
+        }
+
+        if ($sub === 'note') {
+            if ($rest === '') {
+                $zalo->sendMessage($chatId, '⚠️ Vui lòng nhập nội dung ghi chú. Cú pháp: /pref note <nội dung>');
+
+                return;
+            }
+
+            try {
+                $userPreferences->addNote($user, $rest);
+                $zalo->sendMessage($chatId, "✅ Đã thêm ghi chú cá nhân.\n\n".$userPreferences->formatForDisplay($user));
+            } catch (InvalidArgumentException $e) {
+                $zalo->sendMessage($chatId, "⚠️ {$e->getMessage()}");
+            }
+
+            return;
+        }
+
+        if ($sub === 'delnote') {
+            $index = ctype_digit($rest) ? (int) $rest : 0;
+            if ($index < 1 || $index > ZaloUserPreferenceService::MAX_CUSTOM_NOTES) {
+                $zalo->sendMessage($chatId, '⚠️ Vui lòng nhập số thứ tự ghi chú từ 1 đến 5. Cú pháp: /pref delnote <1..5>');
+
+                return;
+            }
+
+            try {
+                $userPreferences->deleteNote($user, $index);
+                $zalo->sendMessage($chatId, "🗑️ Đã xóa ghi chú số {$index}.\n\n".$userPreferences->formatForDisplay($user));
+            } catch (InvalidArgumentException $e) {
+                $zalo->sendMessage($chatId, "⚠️ {$e->getMessage()}");
+            }
+
+            return;
+        }
+
+        $zalo->sendMessage($chatId, "⚠️ Lệnh /pref không hợp lệ.\n\n{$usage}");
     }
 
     private function handleRuleCommand(
@@ -414,7 +770,8 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
                 "Cú pháp /skill:\n"
                 ."- /skill list\n"
                 ."- /skill add <Tiêu đề> | <Nội dung>\n"
-                ."- /skill install <GitHub URL>\n"
+                ."- /skill install <GitHub URL> (hoặc /skill import <GitHub URL>)\n"
+                ."- /skill route <id> <always|on_demand> [| <trigger1, trigger2> [| <tag1, tag2>]]\n"
                 ."- /skill sync <id> | on <id> | off <id> | del <id>"
             );
 
@@ -485,7 +842,7 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
             return;
         }
 
-        if ($sub === 'install') {
+        if ($sub === 'install' || $sub === 'import') {
             if ($rest === '') {
                 $zalo->sendMessage($chatId, '⚠️ Vui lòng nhập URL GitHub. Cú pháp: /skill install <https://github.com/...>');
 
@@ -508,16 +865,23 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
                 ->where('source_url', $imported['source_url'])
                 ->first();
 
+            $routingAttrs = [
+                'scope' => $imported['scope'] ?? 'always',
+                'triggers' => $imported['triggers'] ?? null,
+                'tags' => $imported['tags'] ?? null,
+                'max_chars' => $imported['max_chars'] ?? null,
+            ];
+
             if ($existing instanceof ZaloBotRule) {
-                $existing->update([
+                $existing->update(array_merge($routingAttrs, [
                     'title' => $imported['title'],
                     'content' => $imported['content'],
                     'is_active' => true,
-                ]);
+                ]));
                 $skill = $existing;
                 $verb = 'cập nhật';
             } else {
-                $skill = ZaloBotRule::query()->create([
+                $skill = ZaloBotRule::query()->create(array_merge($routingAttrs, [
                     'type' => 'skill',
                     'title' => $imported['title'],
                     'content' => $imported['content'],
@@ -525,14 +889,73 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
                     'is_active' => true,
                     'priority' => 100,
                     'created_by' => $admin->id,
-                ]);
+                ]));
                 $verb = 'cài đặt';
             }
 
             $chars = mb_strlen($skill->content, 'UTF-8');
             $zalo->sendMessage(
                 $chatId,
-                "✅ Đã {$verb} Skill #{$skill->id}: {$skill->title} ({$chars} ký tự).\nNguồn: {$imported['source_url']}"
+                "✅ Đã {$verb} Skill #{$skill->id}: {$skill->title} ({$chars} ký tự, scope: {$skill->scope}).\nNguồn: {$imported['source_url']}"
+            );
+
+            return;
+        }
+
+        if ($sub === 'route') {
+            $parts = array_map('trim', explode('|', $rest, 3));
+            $head = $parts[0] ?? '';
+
+            if (! preg_match('/^(\d+)\s+(always|on_demand)$/i', $head, $routeMatch)) {
+                $zalo->sendMessage(
+                    $chatId,
+                    '⚠️ Cú pháp chưa đúng. Dùng: /skill route <id> <always|on_demand> [| <trigger1, trigger2> [| <tag1, tag2>]]'
+                );
+
+                return;
+            }
+
+            $id = (int) $routeMatch[1];
+            $scope = strtolower($routeMatch[2]);
+
+            /** @var ZaloBotRule|null $skill */
+            $skill = ZaloBotRule::query()->where('type', 'skill')->find($id);
+            if (! $skill instanceof ZaloBotRule) {
+                $zalo->sendMessage($chatId, "❌ Không tìm thấy Skill #{$id}.");
+
+                return;
+            }
+
+            $triggers = $skill->triggers;
+            $tags = $skill->tags;
+
+            if (array_key_exists(1, $parts)) {
+                $triggers = $this->parseCsvOptionList($parts[1]);
+            } elseif ($scope === 'always') {
+                $triggers = null;
+            }
+
+            if (array_key_exists(2, $parts)) {
+                $tags = $this->parseCsvOptionList($parts[2]);
+            } elseif ($scope === 'always') {
+                $tags = null;
+            }
+
+            $skill->update([
+                'scope' => $scope,
+                'triggers' => $triggers,
+                'tags' => $tags,
+            ]);
+
+            $triggersLabel = is_array($triggers) && $triggers !== [] ? implode(', ', $triggers) : '(không có)';
+            $tagsLabel = is_array($tags) && $tags !== [] ? implode(', ', $tags) : '(không có)';
+
+            $zalo->sendMessage(
+                $chatId,
+                "✅ Đã cập nhật định tuyến Skill #{$skill->id} ({$skill->title}):\n"
+                ."• Scope: {$scope}\n"
+                ."• Triggers: {$triggersLabel}\n"
+                ."• Tags: {$tagsLabel}"
             );
 
             return;
@@ -573,6 +996,10 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
             $skill->update([
                 'title' => $imported['title'],
                 'content' => $imported['content'],
+                'scope' => $imported['scope'] ?? $skill->scope ?? 'always',
+                'triggers' => $imported['triggers'] ?? null,
+                'tags' => $imported['tags'] ?? null,
+                'max_chars' => $imported['max_chars'] ?? null,
             ]);
 
             $chars = mb_strlen($skill->content, 'UTF-8');
@@ -612,7 +1039,282 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
             return;
         }
 
-        $zalo->sendMessage($chatId, '⚠️ Lệnh không hợp lệ. Dùng: /skill list | add | install | sync | on | off | del');
+        $zalo->sendMessage($chatId, '⚠️ Lệnh không hợp lệ. Dùng: /skill list | add | install | import | route | sync | on | off | del');
+    }
+
+    private function handleModelCommand(
+        string $argument,
+        string $chatId,
+        string $fromId,
+        ZaloBotApiService $zalo,
+        ZaloUserPreferenceService $userPreferences,
+        ZaloModelSelectorService $modelSelector
+    ): void {
+        /** @var ZaloLink|null $link */
+        $link = ZaloLink::query()
+            ->with('user')
+            ->where('zalo_user_id', $fromId)
+            ->where('is_active', true)
+            ->first();
+
+        if (! $link instanceof ZaloLink || $link->user === null) {
+            $zalo->sendMessage(
+                $chatId,
+                '⚠️ Tài khoản Zalo của bạn chưa liên kết ERP. Hãy dùng /link <MÃ> trước khi chọn model AI.'
+            );
+
+            return;
+        }
+
+        $user = $link->user;
+
+        if ($argument === '') {
+            $zalo->sendMessage($chatId, $modelSelector->formatMenuForUser($user));
+
+            return;
+        }
+
+        $selection = $argument;
+        if (preg_match('/^set\s+(.+)$/is', $argument, $setMatch)) {
+            $selection = trim($setMatch[1]);
+        }
+
+        try {
+            $normalized = $modelSelector->normalizeSelection($selection);
+            $userPreferences->updateForUser($user, ['preferred_model' => $normalized]);
+        } catch (InvalidArgumentException $e) {
+            $zalo->sendMessage(
+                $chatId,
+                "⚠️ {$e->getMessage()}\nDùng /model để xem danh sách model hỗ trợ."
+            );
+
+            return;
+        }
+
+        if ($normalized === null) {
+            $autoLabel = $modelSelector->describeAlias(null);
+            $zalo->sendMessage(
+                $chatId,
+                "✅ Đã chuyển model AI sang chế độ {$autoLabel}. Hệ thống sẽ tự động chọn model phù hợp nhất theo từng yêu cầu."
+            );
+
+            return;
+        }
+
+        $modelDescription = $modelSelector->describeAlias($normalized);
+        $zalo->sendMessage(
+            $chatId,
+            "✅ Đã chọn model AI mặc định: {$modelDescription}.\nDùng /model auto để quay về chế độ tự động."
+        );
+    }
+
+    private function handleReportCommand(
+        string $argument,
+        string $chatId,
+        string $fromId,
+        ZaloBotApiService $zalo
+    ): void {
+        /** @var ZaloLink|null $link */
+        $link = ZaloLink::query()
+            ->with('user')
+            ->where('zalo_user_id', $fromId)
+            ->where('is_active', true)
+            ->first();
+
+        if (! $link instanceof ZaloLink || $link->user === null) {
+            $zalo->sendMessage(
+                $chatId,
+                '⚠️ Tài khoản Zalo của bạn chưa liên kết ERP. Hãy dùng /link <MÃ> trước khi quản lý báo cáo định kỳ.'
+            );
+
+            return;
+        }
+
+        $user = $link->user;
+        $usage = "Cú pháp /report:\n"
+            ."- /report hoặc /report list : Xem danh sách lịch báo cáo định kỳ\n"
+            ."- /report add <daily_briefing|approval_digest|budget_alert> <cron 5 trường> (VD: /report add daily_briefing 0 8 * * 1-5)\n"
+            ."- /report add custom <cron 5 trường> | <yêu cầu báo cáo>\n"
+            .'- /report on <id> | /report off <id> | /report toggle <id>';
+
+        if ($argument === '') {
+            $sub = 'list';
+            $rest = '';
+        } elseif (preg_match('/^([a-zA-Z]+)(?:\s+(.*))?$/s', $argument, $m)) {
+            $sub = strtolower($m[1]);
+            $rest = trim($m[2] ?? '');
+        } else {
+            $zalo->sendMessage($chatId, "⚠️ Cú pháp chưa đúng.\n\n{$usage}");
+
+            return;
+        }
+
+        if ($sub === 'list') {
+            $reports = ZaloScheduledReport::query()
+                ->where(static function ($query) use ($chatId, $user): void {
+                    $query->where('zalo_chat_id', $chatId)
+                        ->orWhere('user_id', $user->id);
+                })
+                ->orderBy('id')
+                ->get();
+
+            if ($reports->isEmpty()) {
+                $zalo->sendMessage($chatId, "📅 Chưa có lịch báo cáo định kỳ nào.\n\n{$usage}");
+
+                return;
+            }
+
+            $lines = ['📅 Danh sách lịch báo cáo định kỳ:'];
+            foreach ($reports as $report) {
+                $badge = $report->is_active ? '[ON]' : '[OFF]';
+                $lines[] = "#{$report->id} {$badge} {$report->name} ({$report->report_type}) — Cron: {$report->cron_expression} ({$report->timezone})";
+            }
+
+            $zalo->sendMessage($chatId, implode("\n", $lines));
+
+            return;
+        }
+
+        if ($sub === 'add') {
+            if (! preg_match('/^([a-zA-Z_]+)\s+(.+)$/s', $rest, $addMatch)) {
+                $zalo->sendMessage($chatId, "⚠️ Thiếu loại báo cáo hoặc biểu thức cron.\n\n{$usage}");
+
+                return;
+            }
+
+            $rawType = strtolower(trim($addMatch[1]));
+            $spec = trim($addMatch[2]);
+
+            $presetMap = [
+                ZaloScheduledReport::REPORT_TYPE_DAILY_BRIEFING => 'Báo cáo tổng quan định kỳ',
+                ZaloScheduledReport::REPORT_TYPE_APPROVAL_DIGEST => 'Tổng hợp hồ sơ chờ duyệt',
+                ZaloScheduledReport::REPORT_TYPE_BUDGET_ALERT => 'Cảnh báo ngân sách dự án',
+            ];
+
+            $customPrompt = null;
+
+            if (array_key_exists($rawType, $presetMap)) {
+                $reportType = $rawType;
+                $name = $presetMap[$rawType];
+                $cronExpr = trim($spec);
+            } elseif ($rawType === 'custom' || $rawType === ZaloScheduledReport::REPORT_TYPE_CUSTOM_PROMPT) {
+                $customParts = explode('|', $spec, 2);
+                $cronExpr = trim($customParts[0] ?? '');
+                $customPrompt = trim($customParts[1] ?? '');
+
+                if ($cronExpr === '' || $customPrompt === '') {
+                    $zalo->sendMessage(
+                        $chatId,
+                        '⚠️ Cú pháp báo cáo tùy chỉnh chưa đúng. Dùng: /report add custom <cron 5 trường> | <yêu cầu báo cáo>'
+                    );
+
+                    return;
+                }
+
+                $reportType = ZaloScheduledReport::REPORT_TYPE_CUSTOM_PROMPT;
+                $name = Str::limit((string) preg_replace('/\s+/u', ' ', $customPrompt), 80, '...');
+            } else {
+                $zalo->sendMessage(
+                    $chatId,
+                    "⚠️ Loại báo cáo '{$rawType}' không hợp lệ. Chấp nhận: daily_briefing, approval_digest, budget_alert, custom.\n\n{$usage}"
+                );
+
+                return;
+            }
+
+            if (! CronExpression::isValidExpression($cronExpr)) {
+                $zalo->sendMessage(
+                    $chatId,
+                    "⚠️ Biểu thức cron '{$cronExpr}' không hợp lệ (cần đúng 5 trường, VD: 0 8 * * 1-5)."
+                );
+
+                return;
+            }
+
+            $timezone = trim((string) config('app.timezone', 'Asia/Ho_Chi_Minh'));
+            if ($timezone === '') {
+                $timezone = 'Asia/Ho_Chi_Minh';
+            }
+
+            $report = ZaloScheduledReport::query()->create([
+                'user_id' => $user->id,
+                'zalo_chat_id' => $chatId,
+                'name' => $name,
+                'report_type' => $reportType,
+                'custom_prompt' => $customPrompt,
+                'cron_expression' => $cronExpr,
+                'timezone' => $timezone,
+                'is_active' => true,
+            ]);
+
+            $zalo->sendMessage(
+                $chatId,
+                "✅ Đã tạo lịch báo cáo #{$report->id}: {$report->name}\n"
+                ."• Loại: {$report->report_type}\n"
+                ."• Lịch (cron): {$report->cron_expression} ({$report->timezone})\n"
+                ."• Trạng thái: BẬT [ON]"
+            );
+
+            return;
+        }
+
+        if (in_array($sub, ['toggle', 'on', 'off'], true)) {
+            $id = ctype_digit($rest) ? (int) $rest : 0;
+            if ($id <= 0) {
+                $zalo->sendMessage($chatId, "⚠️ Vui lòng nhập ID hợp lệ. Cú pháp: /report {$sub} <id>");
+
+                return;
+            }
+
+            /** @var ZaloScheduledReport|null $report */
+            $report = ZaloScheduledReport::query()->find($id);
+            if (! $report instanceof ZaloScheduledReport) {
+                $zalo->sendMessage($chatId, "❌ Không tìm thấy lịch báo cáo #{$id}.");
+
+                return;
+            }
+
+            if ((int) $report->user_id !== (int) $user->id && ! $this->isBotAdmin($user, $fromId)) {
+                $zalo->sendMessage(
+                    $chatId,
+                    '❌ Bạn chỉ có quyền bật/tắt lịch báo cáo do chính mình tạo (hoặc là Quản trị viên).'
+                );
+
+                return;
+            }
+
+            $newState = match ($sub) {
+                'on' => true,
+                'off' => false,
+                default => ! $report->is_active,
+            };
+
+            $report->update(['is_active' => $newState]);
+            $stateText = $newState ? 'BẬT [ON]' : 'TẮT [OFF]';
+            $zalo->sendMessage($chatId, "✅ Đã {$stateText} lịch báo cáo #{$report->id}: {$report->name}");
+
+            return;
+        }
+
+        $zalo->sendMessage($chatId, "⚠️ Lệnh /report không hợp lệ.\n\n{$usage}");
+    }
+
+    /**
+     * @return array<int, string>|null
+     */
+    private function parseCsvOptionList(string $raw): ?array
+    {
+        $trimmed = trim($raw);
+        if ($trimmed === '' || in_array(strtolower($trimmed), ['none', '-', 'clear'], true)) {
+            return null;
+        }
+
+        $items = array_values(array_unique(array_filter(
+            array_map('trim', explode(',', $trimmed)),
+            static fn (string $v): bool => $v !== ''
+        )));
+
+        return $items !== [] ? $items : null;
     }
 
     private function requireBotAdmin(string $fromId, string $chatId, ZaloBotApiService $zalo): ?User
@@ -797,6 +1499,7 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
             $zalo->sendMessage($chatId, $displayText);
         } catch (Throwable $e) {
             Log::error('ProcessZaloBotUpdateJob confirm execution failed', [
+                'trace_id' => $this->traceId,
                 'action_id' => $action->id,
                 'confirm_code' => $code,
                 'error' => $e->getMessage(),

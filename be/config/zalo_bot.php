@@ -49,9 +49,15 @@ return [
 
     'anthropic_model' => (string) env('ANTHROPIC_MODEL', 'claude-sonnet-4-5'),
 
+    'anthropic_fallback_model' => (string) env('ANTHROPIC_FALLBACK_MODEL', ''),
+
+    'anthropic_fallback_on_empty' => (bool) env('ANTHROPIC_FALLBACK_ON_EMPTY', true),
+
     'anthropic_version' => (string) env('ANTHROPIC_VERSION', '2023-06-01'),
 
     'anthropic_max_tokens' => (int) env('ANTHROPIC_MAX_TOKENS', 2048),
+
+    'anthropic_timeout' => (int) env('ANTHROPIC_TIMEOUT', 45),
 
     /*
     |--------------------------------------------------------------------------
@@ -61,10 +67,71 @@ return [
 
     'max_tool_rounds' => (int) env('ZALO_BOT_MAX_TOOL_ROUNDS', 6),
 
+    'turn_time_budget_seconds' => (int) env('ZALO_BOT_TURN_TIME_BUDGET_SECONDS', 110),
+
     'history_limit' => (int) env('ZALO_BOT_HISTORY_LIMIT', 16),
 
     'pending_action_ttl_minutes' => (int) env('ZALO_BOT_PENDING_ACTION_TTL_MINUTES', 10),
 
     'queue' => (string) env('ZALO_BOT_QUEUE_NAME', 'default'),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Charts & Memory Settings (Phase 2)
+    |--------------------------------------------------------------------------
+    */
+
+    'charts_enabled' => filter_var(env('ZALO_BOT_CHARTS_ENABLED', false), FILTER_VALIDATE_BOOLEAN),
+
+    'chart_driver' => (string) env('ZALO_BOT_CHART_DRIVER', 'gd'),
+
+    'photo_upload_mode' => (string) env('ZALO_BOT_PHOTO_UPLOAD_MODE', 'url'),
+
+    'summary_model' => (string) env('ZALO_BOT_SUMMARY_MODEL', ''),
+
+    'summary_batch_size' => (int) env('ZALO_BOT_SUMMARY_BATCH_SIZE', 10),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Intent Routing, Skills & Model Selection Settings (Phase 3)
+    |--------------------------------------------------------------------------
+    */
+
+    'intent_routing_enabled' => filter_var(env('ZALO_BOT_INTENT_ROUTING', true), FILTER_VALIDATE_BOOLEAN),
+
+    'fast_ack_enabled' => filter_var(env('ZALO_BOT_FAST_ACK', true), FILTER_VALIDATE_BOOLEAN),
+
+    'max_skill_prompt_chars' => (int) env('ZALO_BOT_MAX_SKILL_PROMPT_CHARS', 8000),
+
+    'models' => [
+        'fast' => (string) env('ANTHROPIC_MODEL_FAST', 'claude-haiku-4-5'),
+        'reasoning' => (string) env('ANTHROPIC_MODEL_REASONING', (string) env('ANTHROPIC_MODEL', 'claude-sonnet-4-5')),
+        'premium' => (string) env('ANTHROPIC_MODEL_PREMIUM', 'claude-opus-4-1'),
+    ],
+
+    'model_selection_enabled' => filter_var(env('ZALO_BOT_MODEL_SELECTION_ENABLED', true), FILTER_VALIDATE_BOOLEAN),
+
+    'available_models' => [
+        'auto' => [
+            'id' => null,
+            'label' => 'Tự động (Auto)',
+            'description' => 'Tự động chọn model nhanh cho tra cứu và model mạnh cho phân tích/báo cáo',
+        ],
+        'haiku' => [
+            'id' => (string) env('ANTHROPIC_MODEL_FAST', 'claude-haiku-4-5'),
+            'label' => 'Claude Haiku 4.5 (Nhanh)',
+            'description' => 'Phản hồi nhanh nhất, tiết kiệm, phù hợp tra cứu số liệu ngắn',
+        ],
+        'sonnet' => [
+            'id' => (string) env('ANTHROPIC_MODEL_REASONING', (string) env('ANTHROPIC_MODEL', 'claude-sonnet-4-5')),
+            'label' => 'Claude Sonnet 4.5 (Cân bằng)',
+            'description' => 'Phân tích báo cáo, tổng hợp doanh thu & biểu đồ chuẩn xác',
+        ],
+        'opus' => [
+            'id' => (string) env('ANTHROPIC_MODEL_PREMIUM', 'claude-opus-4-1'),
+            'label' => 'Claude Opus 4.1 (Chuyên sâu)',
+            'description' => 'Suy luận phức tạp, đối chiếu sâu nhiều dự án',
+        ],
+    ],
 
 ];

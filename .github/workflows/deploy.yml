@@ -54,7 +54,9 @@ jobs:
         host: ${{ secrets.REMOTE_HOST }}
         username: ${{ secrets.REMOTE_USER }}
         key: ${{ secrets.SSH_PRIVATE_KEY }}
+        script_stop: true
         script: |
+          set -euo pipefail
           cd ${{ secrets.REMOTE_PATH }}
           # Cài đặt lại vendor trên server để đảm bảo symlinks đúng
           composer install --no-dev --optimize-autoloader --no-interaction
@@ -63,6 +65,16 @@ jobs:
           php artisan migrate --force
           php artisan optimize:clear
           php artisan optimize
+          php artisan queue:restart
+          if command -v systemctl >/dev/null 2>&1; then
+            if systemctl cat bed-app-annha-queue.service >/dev/null 2>&1; then
+              if ! systemctl is-active --quiet bed-app-annha-queue.service; then
+                if ! sudo -n systemctl start bed-app-annha-queue.service; then
+                  echo "::warning::Failed to start bed-app-annha-queue.service via sudo -n systemctl start" >&2
+                fi
+              fi
+            fi
+          fi
           
           # Permissions (Optional - tùy thuộc vào setup của bạn)
           # chown -R www-data:www-data storage bootstrap/cache

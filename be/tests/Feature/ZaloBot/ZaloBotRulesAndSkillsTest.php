@@ -286,19 +286,24 @@ class ZaloBotRulesAndSkillsTest extends McpTestCase
 
         $this->assertIsArray($capturedPayload);
 
-        // Verify system is content-block array with ephemeral cache_control
+        // Verify system is 2-block content array: Block 0 static cached, Block 1 dynamic with routed rules/skills
         $system = $capturedPayload['system'] ?? null;
         $this->assertIsArray($system);
+        $this->assertCount(2, $system);
         $this->assertSame('text', $system[0]['type'] ?? null);
         $this->assertSame(['type' => 'ephemeral'], $system[0]['cache_control'] ?? null);
+        $this->assertSame('text', $system[1]['type'] ?? null);
+        $this->assertArrayNotHasKey('cache_control', $system[1]);
 
-        $systemText = (string) ($system[0]['text'] ?? '');
-        $this->assertStringContainsString('QUY TẮC BẮT BUỘC (RULES)', $systemText);
-        $this->assertStringContainsString('KỸ NĂNG CHUYÊN BIỆT (SKILLS)', $systemText);
-        $this->assertStringContainsString('RULE_ACTIVE_MARKER_2026', $systemText);
-        $this->assertStringContainsString('SKILL_ACTIVE_MARKER_2026', $systemText);
-        $this->assertStringNotContainsString('RULE_INACTIVE_MARKER_9999', $systemText);
-        $this->assertStringNotContainsString('SKILL_INACTIVE_MARKER_9999', $systemText);
+        $staticText = (string) ($system[0]['text'] ?? '');
+        $dynamicText = (string) ($system[1]['text'] ?? '');
+        $this->assertStringNotContainsString('RULE_ACTIVE_MARKER_2026', $staticText);
+        $this->assertStringContainsString('QUY TẮC BẮT BUỘC (RULES)', $dynamicText);
+        $this->assertStringContainsString('KỸ NĂNG CHUYÊN BIỆT (SKILLS)', $dynamicText);
+        $this->assertStringContainsString('RULE_ACTIVE_MARKER_2026', $dynamicText);
+        $this->assertStringContainsString('SKILL_ACTIVE_MARKER_2026', $dynamicText);
+        $this->assertStringNotContainsString('RULE_INACTIVE_MARKER_9999', $dynamicText);
+        $this->assertStringNotContainsString('SKILL_INACTIVE_MARKER_9999', $dynamicText);
 
         // Verify last tool in tools[] has ephemeral cache_control
         $tools = $capturedPayload['tools'] ?? [];

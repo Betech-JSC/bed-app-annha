@@ -132,6 +132,9 @@ class ZaloBotFlowTest extends McpTestCase
             'https://bot-api.zaloplatforms.com/*' => Http::response(['ok' => true, 'result' => ['message_id' => 'out_1']], 200),
         ]);
 
+        $linkedUser = $this->createMcpUser();
+        $this->linkZaloUser($linkedUser, 'zuser_101');
+
         ZaloMessage::query()->create([
             'chat_id' => self::GROUP_CHAT_ID,
             'chat_type' => 'GROUP',

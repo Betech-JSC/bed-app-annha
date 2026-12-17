@@ -8,6 +8,7 @@ use App\Http\Controllers\Controller;
 use App\Jobs\ProcessZaloBotUpdateJob;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Str;
 
 class ZaloBotWebhookController extends Controller
 {
@@ -56,8 +57,9 @@ class ZaloBotWebhookController extends Controller
         }
 
         $queue = trim((string) config('zalo_bot.queue', 'default'));
+        $traceId = (string) Str::uuid();
 
-        ProcessZaloBotUpdateJob::dispatch($payload)->onQueue($queue !== '' ? $queue : 'default');
+        ProcessZaloBotUpdateJob::dispatch($payload, $traceId)->onQueue($queue !== '' ? $queue : 'default');
 
         return response()->json(['ok' => true]);
     }

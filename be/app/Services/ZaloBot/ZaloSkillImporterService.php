@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\ZaloBot;
 
+use App\Models\ZaloBotRule;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
@@ -29,7 +30,16 @@ class ZaloSkillImporterService
     /**
      * Fetch and parse a Skill Markdown file from a GitHub URL with strict SSRF protection.
      *
-     * @return array{title: string, content: string, source_url: string, raw_url: string}
+     * @return array{
+     *     title: string,
+     *     content: string,
+     *     source_url: string,
+     *     raw_url: string,
+     *     scope: string,
+     *     triggers: ?array<int, string>,
+     *     tags: ?array<int, string>,
+     *     max_chars: ?int
+     * }
      */
     public function importFromGithubUrl(string $url): array
     {
@@ -66,13 +76,18 @@ class ZaloSkillImporterService
                 throw new RuntimeException('Nội dung skill vượt quá giới hạn 15.000 ký tự.');
             }
 
-            $title = $this->extractTitle($content, $result['final_url']);
+            $frontmatter = $this->parseFrontmatter($content);
+            $title = $this->extractTitle($content, $result['final_url'], $frontmatter['name']);
 
             return [
                 'title' => Str::limit($title, 160, ''),
                 'content' => $content,
                 'source_url' => $sourceUrl,
                 'raw_url' => $result['final_url'],
+                'scope' => $frontmatter['scope'],
+                'triggers' => $frontmatter['triggers'],
+                'tags' => $frontmatter['tags'],
+                'max_chars' => $frontmatter['max_chars'],
             ];
         }
 
@@ -81,6 +96,103 @@ class ZaloSkillImporterService
         }
 
         throw new RuntimeException('Không thể tải skill từ URL GitHub đã cung cấp.');
+    }
+
+    /**
+     * Import a skill from GitHub and create or update the corresponding ZaloBotRule record.
+     */
+    public function importAndPersist(string $url, ?int $createdBy = null, ?ZaloBotRule $existing = null): ZaloBotRule
+    {
+        $imported = $this->importFromGithubUrl($url);
+
+        return $this->persistImportedRule($imported, $createdBy, $existing);
+    }
+
+    /**
+     * Persist an imported skill payload (including routing metadata) into ZaloBotRule.
+     *
+     * @param  array{
+     *     title: string,
+     *     content: string,
+     *     source_url: string,
+     *     raw_url?: string,
+     *     scope?: string,
+     *     triggers?: ?array<int, string>,
+     *     tags?: ?array<int, string>,
+     *     max_chars?: ?int
+     * }  $imported
+     */
+    public function persistImportedRule(array $imported, ?int $createdBy = null, ?ZaloBotRule $existing = null): ZaloBotRule
+    {
+        $target = $existing ?? ZaloBotRule::query()
+            ->where('type', 'skill')
+            ->where('source_url', $imported['source_url'])
+            ->first();
+
+        $routingAttributes = [
+            'title' => Str::limit((string) $imported['title'], 160, ''),
+            'content' => (string) $imported['content'],
+            'scope' => $this->normalizeScope($imported['scope'] ?? null),
+            'triggers' => $this->normalizeStringList($imported['triggers'] ?? null),
+            'tags' => $this->normalizeStringList($imported['tags'] ?? null),
+            'max_chars' => $this->normalizeMaxChars($imported['max_chars'] ?? null),
+        ];
+
+        if ($target instanceof ZaloBotRule) {
+            $target->update(array_merge($routingAttributes, [
+                'is_active' => true,
+            ]));
+
+            return $target;
+        }
+
+        return ZaloBotRule::query()->create(array_merge($routingAttributes, [
+            'type' => 'skill',
+            'source_url' => (string) $imported['source_url'],
+            'is_active' => true,
+            'priority' => 100,
+            'created_by' => $createdBy,
+        ]));
+    }
+
+    /**
+     * Parse optional YAML frontmatter fields (`name`, `scope`, `triggers`, `tags`, `max_chars`).
+     *
+     * @return array{
+     *     name: ?string,
+     *     scope: string,
+     *     triggers: ?array<int, string>,
+     *     tags: ?array<int, string>,
+     *     max_chars: ?int
+     * }
+     */
+    public function parseFrontmatter(string $content): array
+    {
+        $defaults = [
+            'name' => null,
+            'scope' => 'always',
+            'triggers' => null,
+            'tags' => null,
+            'max_chars' => null,
+        ];
+
+        if (! preg_match('/\A---\r?\n(.*?)\r?\n---(?:\r?\n|\z)/s', $content, $fmMatches)) {
+            return $defaults;
+        }
+
+        $rawFields = $this->parseYamlFrontmatterBlock($fmMatches[1]);
+
+        $name = isset($rawFields['name']) && is_string($rawFields['name'])
+            ? trim($rawFields['name'], " \t\n\r\0\x0B\"'")
+            : '';
+
+        return [
+            'name' => $name !== '' ? $name : null,
+            'scope' => $this->normalizeScope($rawFields['scope'] ?? null),
+            'triggers' => $this->normalizeStringList($rawFields['triggers'] ?? null),
+            'tags' => $this->normalizeStringList($rawFields['tags'] ?? null),
+            'max_chars' => $this->normalizeMaxChars($rawFields['max_chars'] ?? null),
+        ];
     }
 
     /**
@@ -248,9 +360,13 @@ class ZaloSkillImporterService
         return "{$scheme}://{$host}".rtrim($basePath, '/').'/'.$location;
     }
 
-    private function extractTitle(string $content, string $rawUrl): string
+    private function extractTitle(string $content, string $rawUrl, ?string $frontmatterName = null): string
     {
         // 1. YAML frontmatter `name:`
+        if ($frontmatterName !== null && trim($frontmatterName) !== '') {
+            return trim($frontmatterName);
+        }
+
         if (preg_match('/\A---\r?\n(.*?)\r?\n---(?:\r?\n|\z)/s', $content, $fmMatches)) {
             if (preg_match('/^\s*name\s*:\s*(.+?)\s*$/mi', $fmMatches[1], $nameMatches)) {
                 $name = trim($nameMatches[1], " \t\n\r\0\x0B\"'");
@@ -275,5 +391,152 @@ class ZaloSkillImporterService
         $withoutExt = trim($withoutExt);
 
         return $withoutExt !== '' ? $withoutExt : 'GitHub Skill';
+    }
+
+    /**
+     * Lightweight YAML frontmatter key/value & list parser (supports scalars, inline [a, b], CSV, and `- item` lists).
+     *
+     * @return array<string, string|array<int, string>>
+     */
+    private function parseYamlFrontmatterBlock(string $block): array
+    {
+        $fields = [];
+        $lines = preg_split('/\r?\n/', $block) ?: [];
+        $currentListKey = null;
+
+        foreach ($lines as $rawLine) {
+            $trimmed = trim($rawLine);
+            if ($trimmed === '' || str_starts_with($trimmed, '#')) {
+                continue;
+            }
+
+            if ($currentListKey !== null && preg_match('/^\s*-\s+(.+?)\s*$/', $rawLine, $itemMatch)) {
+                $item = trim($itemMatch[1], " \t\n\r\0\x0B\"'");
+                if ($item !== '') {
+                    $fields[$currentListKey][] = $item;
+                }
+
+                continue;
+            }
+
+            $currentListKey = null;
+
+            if (! preg_match('/^\s*([a-zA-Z0-9_-]+)\s*:\s*(.*)$/', $rawLine, $kvMatch)) {
+                continue;
+            }
+
+            $key = strtolower(trim($kvMatch[1]));
+            $rawValue = trim($kvMatch[2]);
+
+            if ($rawValue === '') {
+                $fields[$key] = [];
+                $currentListKey = $key;
+
+                continue;
+            }
+
+            if (str_starts_with($rawValue, '[') && str_ends_with($rawValue, ']')) {
+                $inner = trim(substr($rawValue, 1, -1));
+                $fields[$key] = $this->splitCsvOrInlineList($inner);
+
+                continue;
+            }
+
+            $fields[$key] = trim($rawValue, " \t\n\r\0\x0B\"'");
+        }
+
+        return $fields;
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    private function splitCsvOrInlineList(string $raw): array
+    {
+        if (trim($raw) === '') {
+            return [];
+        }
+
+        $parts = str_getcsv($raw, ',', '"', '\\');
+        $result = [];
+
+        foreach ($parts as $part) {
+            if (! is_string($part)) {
+                continue;
+            }
+            $cleaned = trim($part, " \t\n\r\0\x0B\"'");
+            if ($cleaned !== '') {
+                $result[] = $cleaned;
+            }
+        }
+
+        return array_values(array_unique($result));
+    }
+
+    private function normalizeScope(mixed $raw): string
+    {
+        if (! is_string($raw)) {
+            return 'always';
+        }
+
+        $normalized = strtolower(trim($raw, " \t\n\r\0\x0B\"'"));
+
+        return in_array($normalized, ['always', 'on_demand'], true) ? $normalized : 'always';
+    }
+
+    /**
+     * @return ?array<int, string>
+     */
+    private function normalizeStringList(mixed $raw): ?array
+    {
+        if ($raw === null) {
+            return null;
+        }
+
+        $items = [];
+
+        if (is_string($raw)) {
+            $trimmed = trim($raw);
+            if (str_starts_with($trimmed, '[') && str_ends_with($trimmed, ']')) {
+                $items = $this->splitCsvOrInlineList(substr($trimmed, 1, -1));
+            } else {
+                $items = $this->splitCsvOrInlineList($trimmed);
+            }
+        } elseif (is_array($raw)) {
+            foreach ($raw as $entry) {
+                if (! is_scalar($entry)) {
+                    continue;
+                }
+                $cleaned = trim((string) $entry, " \t\n\r\0\x0B\"'");
+                if ($cleaned !== '') {
+                    $items[] = $cleaned;
+                }
+            }
+            $items = array_values(array_unique($items));
+        }
+
+        return $items !== [] ? $items : null;
+    }
+
+    private function normalizeMaxChars(mixed $raw): ?int
+    {
+        if ($raw === null || $raw === '') {
+            return null;
+        }
+
+        if (is_int($raw)) {
+            return $raw > 0 ? $raw : null;
+        }
+
+        if (is_string($raw)) {
+            $trimmed = trim($raw, " \t\n\r\0\x0B\"'");
+            if ($trimmed !== '' && ctype_digit($trimmed)) {
+                $intVal = (int) $trimmed;
+
+                return $intVal > 0 ? $intVal : null;
+            }
+        }
+
+        return null;
     }
 }

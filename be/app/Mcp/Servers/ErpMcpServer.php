@@ -43,7 +43,9 @@ use App\Mcp\Tools\Projects\WbsTaskDeleteTool;
 use App\Mcp\Tools\Projects\WbsTaskUpsertTool;
 use App\Mcp\Tools\Read\ActivityLogQueryTool;
 use App\Mcp\Tools\Read\ApprovalQueueListTool;
+use App\Mcp\Tools\Read\CompanyOverviewReportTool;
 use App\Mcp\Tools\Read\EquipmentInspectTool;
+use App\Mcp\Tools\Read\FinanceAllProjectsSummaryTool;
 use App\Mcp\Tools\Read\FinanceSummaryGetTool;
 use App\Mcp\Tools\Read\HrAttendanceInspectTool;
 use App\Mcp\Tools\Read\HrKpiInspectTool;
@@ -78,7 +80,9 @@ class ErpMcpServer extends Server
         WhoAmITool::class,
         ProjectsListTool::class,
         ProjectGetTool::class,
+        CompanyOverviewReportTool::class,
         FinanceSummaryGetTool::class,
+        FinanceAllProjectsSummaryTool::class,
         WarehouseInventoryInspectTool::class,
         SupplierContractInspectTool::class,
         EquipmentInspectTool::class,

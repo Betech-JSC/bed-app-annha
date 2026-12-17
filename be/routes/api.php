@@ -83,6 +83,11 @@ Route::post('/zalo-bot/webhook', [\App\Http\Controllers\Api\ZaloBotWebhookContro
     ->middleware([\App\Http\Middleware\VerifyZaloBotWebhookSecret::class, 'throttle:zalo-bot'])
     ->name('zalo-bot.webhook');
 
+Route::get('/zalo-bot/charts/{uuid}', \App\Http\Controllers\Api\ZaloBotChartController::class)
+    ->where('uuid', '[0-9a-fA-F\-]{36}')
+    ->middleware(['signed', 'throttle:60,1'])
+    ->name('zalo-bot.charts.show');
+
 Route::middleware(['auth:sanctum', 'throttle:api'])->group(function () {
 
     Route::post('logout', [AuthController::class, 'logout']);
