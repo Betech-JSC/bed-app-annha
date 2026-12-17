@@ -46,11 +46,17 @@ use App\Mcp\Tools\Read\ApprovalQueueListTool;
 use App\Mcp\Tools\Read\CompanyOverviewReportTool;
 use App\Mcp\Tools\Read\EquipmentInspectTool;
 use App\Mcp\Tools\Read\FinanceAllProjectsSummaryTool;
+use App\Mcp\Tools\Read\FinanceLedgerInspectTool;
 use App\Mcp\Tools\Read\FinanceSummaryGetTool;
 use App\Mcp\Tools\Read\HrAttendanceInspectTool;
+use App\Mcp\Tools\Read\HrDirectoryPayrollInspectTool;
 use App\Mcp\Tools\Read\HrKpiInspectTool;
+use App\Mcp\Tools\Read\MaterialCatalogSearchTool;
+use App\Mcp\Tools\Read\OperationsCashflowInspectTool;
+use App\Mcp\Tools\Read\ProjectExecutionInspectTool;
 use App\Mcp\Tools\Read\ProjectGetTool;
 use App\Mcp\Tools\Read\ProjectsListTool;
+use App\Mcp\Tools\Read\SubcontractorInspectTool;
 use App\Mcp\Tools\Read\SupplierContractInspectTool;
 use App\Mcp\Tools\Read\WarehouseInventoryInspectTool;
 use App\Mcp\Tools\System\WhoAmITool;
@@ -83,12 +89,18 @@ class ErpMcpServer extends Server
         CompanyOverviewReportTool::class,
         FinanceSummaryGetTool::class,
         FinanceAllProjectsSummaryTool::class,
+        FinanceLedgerInspectTool::class,
+        OperationsCashflowInspectTool::class,
+        MaterialCatalogSearchTool::class,
         WarehouseInventoryInspectTool::class,
         SupplierContractInspectTool::class,
+        SubcontractorInspectTool::class,
         EquipmentInspectTool::class,
+        ProjectExecutionInspectTool::class,
         ApprovalQueueListTool::class,
         HrAttendanceInspectTool::class,
         HrKpiInspectTool::class,
+        HrDirectoryPayrollInspectTool::class,
         ActivityLogQueryTool::class,
         ProjectDraftCreateTool::class,
         ProjectUpdateTool::class,

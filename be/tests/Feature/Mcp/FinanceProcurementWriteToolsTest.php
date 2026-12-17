@@ -782,11 +782,11 @@ class FinanceProcurementWriteToolsTest extends McpTestCase
         ], $creator);
         $token = $this->createMcpToken($actor, ['mcp:read', 'mcp:write']);
 
-        // 1) Verify tools/list returns all 37 tools (1 system + 12 read + 8 Phase 3 + 10 Phase 4 + 6 Phase 5)
+        // 1) Verify tools/list returns all 43 tools (1 system + 18 read + 8 Phase 3 + 10 Phase 4 + 6 Phase 5)
         $listRes = $this->mcpJsonRpc('tools/list', [], $token->plainTextToken);
         $listRes->assertStatus(200);
         $tools = $listRes->json('result.tools');
-        $this->assertCount(37, $tools);
+        $this->assertCount(43, $tools);
 
         $toolNames = array_column($tools, 'name');
         $expectedPhase4Tools = [
