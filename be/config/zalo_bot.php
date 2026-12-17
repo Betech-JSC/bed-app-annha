@@ -40,6 +40,13 @@ return [
     'allow_approve' => (bool) env('ZALO_BOT_ALLOW_APPROVE', false),
 
     /*
+    | Read-only lock. While true (the default), the bot sees and runs only
+    | read-only MCP tools, whatever ZALO_BOT_ALLOW_WRITE / ALLOW_APPROVE say.
+    | Set ZALO_BOT_READ_ONLY=false explicitly before turning writes on.
+    */
+    'read_only' => filter_var(env('ZALO_BOT_READ_ONLY', true), FILTER_VALIDATE_BOOLEAN),
+
+    /*
     |--------------------------------------------------------------------------
     | Anthropic Claude Settings
     |--------------------------------------------------------------------------
@@ -101,7 +108,17 @@ return [
 
     'fast_ack_enabled' => filter_var(env('ZALO_BOT_FAST_ACK', true), FILTER_VALIDATE_BOOLEAN),
 
-    'max_skill_prompt_chars' => (int) env('ZALO_BOT_MAX_SKILL_PROMPT_CHARS', 8000),
+    'max_skill_prompt_chars' => (int) env('ZALO_BOT_MAX_SKILL_PROMPT_CHARS', 22000),
+
+    // Repo-managed skills (one folder per skill with a SKILL.md), synced into zalo_bot_rules
+    // by `php artisan zalo-bot:skills-sync`. source_url of each row = skills_source_base/<folder>/SKILL.md,
+    // so the bot admin command `/skill sync <id>` can later refresh the same row from GitHub.
+    'skills_path' => (string) env('ZALO_BOT_SKILLS_PATH', resource_path('zalo-bot/skills')),
+
+    'skills_source_base' => rtrim((string) env(
+        'ZALO_BOT_SKILLS_SOURCE_BASE',
+        'https://github.com/Betech-JSC/bed-app-annha/blob/main/be/resources/zalo-bot/skills'
+    ), '/'),
 
     'models' => [
         'fast' => (string) env('ANTHROPIC_MODEL_FAST', 'claude-haiku-4-5'),

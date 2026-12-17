@@ -33,6 +33,7 @@ class ZaloIntentRouterTest extends McpTestCase
             'zalo_bot.anthropic_max_tokens' => 2048,
             'zalo_bot.max_tool_rounds' => 6,
             'zalo_bot.history_limit' => 16,
+            'zalo_bot.read_only' => false,
             'zalo_bot.allow_write' => true,
             'zalo_bot.allow_approve' => true,
             'zalo_bot.charts_enabled' => true,

@@ -448,6 +448,7 @@ class ZaloBotFlowTest extends McpTestCase
     public function test_approval_transition_dry_run_text_confirmation_ownership_live_audit_and_cancel(): void
     {
         config([
+            'zalo_bot.read_only' => false,
             'zalo_bot.allow_write' => true,
             'zalo_bot.allow_approve' => true,
         ]);
