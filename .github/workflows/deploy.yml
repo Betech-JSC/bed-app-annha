@@ -15,7 +15,7 @@ jobs:
     - name: Setup PHP
       uses: shivammathur/setup-php@v2
       with:
-        php-version: '8.2' # Đổi version phù hợp với server của bạn
+        php-version: '8.3' # Đổi version phù hợp với server của bạn
         extensions: mbstring, bcmath, xml, curl, zip, intl
         coverage: none
 
