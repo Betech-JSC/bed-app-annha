@@ -142,9 +142,23 @@ class ClaudeZaloAgentService
                 break;
             }
 
+            $normalizedContentBlocks = array_map(
+                static function (array $block): array {
+                    if (($block['type'] ?? null) === 'tool_use') {
+                        $input = $block['input'] ?? null;
+                        if (! is_array($input) || $input === []) {
+                            $block['input'] = new \stdClass();
+                        }
+                    }
+
+                    return $block;
+                },
+                $contentBlocks
+            );
+
             $messages[] = [
                 'role' => 'assistant',
-                'content' => $contentBlocks,
+                'content' => $normalizedContentBlocks,
             ];
 
             $toolResults = [];

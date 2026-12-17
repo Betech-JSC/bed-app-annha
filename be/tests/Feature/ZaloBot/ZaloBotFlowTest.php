@@ -603,4 +603,62 @@ class ZaloBotFlowTest extends McpTestCase
                 && str_contains((string) ($req->data()['text'] ?? ''), 'Đã hủy thao tác approval_transition (mã 8842)');
         });
     }
+
+    public function test_empty_tool_use_input_is_encoded_as_json_object_in_round_two(): void
+    {
+        $user = $this->createMcpUser();
+        $this->grantGlobalPermissions($user, [Permissions::PROJECT_VIEW]);
+        $this->linkZaloUser($user, 'zuser_empty_input_1');
+
+        $roundBodies = [];
+        $callCount = 0;
+
+        Http::fake([
+            'https://api.anthropic.com/v1/messages' => function (HttpClientRequest $request) use (&$roundBodies, &$callCount) {
+                $callCount++;
+                $roundBodies[] = $request->body();
+
+                if ($callCount === 1) {
+                    return Http::response([
+                        'id' => 'msg_empty_in_r1',
+                        'type' => 'message',
+                        'role' => 'assistant',
+                        'stop_reason' => 'tool_use',
+                        'content' => [
+                            ['type' => 'text', 'text' => 'Để tôi kiểm tra danh sách dự án.'],
+                            [
+                                'type' => 'tool_use',
+                                'id' => 'toolu_empty_input_01',
+                                'name' => 'projects_list',
+                                'input' => new \stdClass(),
+                            ],
+                        ],
+                    ], 200);
+                }
+
+                return Http::response([
+                    'id' => 'msg_empty_in_r2',
+                    'type' => 'message',
+                    'role' => 'assistant',
+                    'stop_reason' => 'end_turn',
+                    'content' => [
+                        ['type' => 'text', 'text' => 'Đã tra cứu xong danh sách dự án.'],
+                    ],
+                ], 200);
+            },
+            'https://bot-api.zaloplatforms.com/*' => Http::response(['ok' => true], 200),
+        ]);
+
+        $this->runZaloJob($this->makeZaloPayload(
+            'Liệt kê dự án',
+            'zalo_private_001',
+            'PRIVATE',
+            'zuser_empty_input_1'
+        ));
+
+        $this->assertSame(2, $callCount);
+        $this->assertCount(2, $roundBodies);
+        $this->assertStringContainsString('"input":{}', $roundBodies[1]);
+        $this->assertStringNotContainsString('"input":[]', $roundBodies[1]);
+    }
 }
