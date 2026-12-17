@@ -355,4 +355,45 @@ class ZaloBotRulesAndSkillsTest extends McpTestCase
         $this->assertContains('zalo_multi_id_2', $activeZaloIds);
         $this->assertContains('zalo_multi_id_3', $activeZaloIds);
     }
+
+    public function test_non_admin_erp_user_can_manage_rules_when_listed_in_admin_zalo_or_erp_ids(): void
+    {
+        Http::fake([
+            'https://bot-api.zaloplatforms.com/*' => Http::response(['ok' => true], 200),
+        ]);
+
+        // 1. Designated via zalo_bot.admin_zalo_user_ids
+        $zaloDesignatedUser = $this->createMcpUser([], owner: false);
+        $this->linkUser($zaloDesignatedUser, 'zuser_designated_zalo_admin');
+
+        config()->set('zalo_bot.admin_zalo_user_ids', ['zuser_designated_zalo_admin']);
+        config()->set('zalo_bot.admin_erp_user_ids', []);
+
+        $this->runZaloText('/rule add Luôn ghi rõ đơn vị tính VNĐ', 'zuser_designated_zalo_admin');
+
+        $ruleFromZaloConfig = ZaloBotRule::query()
+            ->where('type', 'rule')
+            ->where('created_by', $zaloDesignatedUser->id)
+            ->first();
+
+        $this->assertInstanceOf(ZaloBotRule::class, $ruleFromZaloConfig);
+        $this->assertSame('Luôn ghi rõ đơn vị tính VNĐ', $ruleFromZaloConfig->content);
+
+        // 2. Designated via zalo_bot.admin_erp_user_ids
+        $erpDesignatedUser = $this->createMcpUser([], owner: false);
+        $this->linkUser($erpDesignatedUser, 'zuser_designated_erp_admin');
+
+        config()->set('zalo_bot.admin_zalo_user_ids', []);
+        config()->set('zalo_bot.admin_erp_user_ids', [(int) $erpDesignatedUser->id]);
+
+        $this->runZaloText('/rule add Tóm tắt tiến độ theo từng tuần', 'zuser_designated_erp_admin');
+
+        $ruleFromErpConfig = ZaloBotRule::query()
+            ->where('type', 'rule')
+            ->where('created_by', $erpDesignatedUser->id)
+            ->first();
+
+        $this->assertInstanceOf(ZaloBotRule::class, $ruleFromErpConfig);
+        $this->assertSame('Tóm tắt tiến độ theo từng tuần', $ruleFromErpConfig->content);
+    }
 }

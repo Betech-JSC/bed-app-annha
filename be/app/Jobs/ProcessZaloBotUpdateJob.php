@@ -633,7 +633,7 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
             return null;
         }
 
-        if (! $this->isBotAdmin($link->user)) {
+        if (! $this->isBotAdmin($link->user, $fromId)) {
             $zalo->sendMessage(
                 $chatId,
                 '❌ Chỉ Quản trị viên / Chủ hệ thống (Admin/Owner) mới có quyền thêm, sửa, xóa Rules & Skills.'
@@ -645,8 +645,26 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
         return $link->user;
     }
 
-    private function isBotAdmin(User $user): bool
+    private function isBotAdmin(User $user, string $zaloUserId = ''): bool
     {
+        $adminZaloIds = array_values(array_filter(
+            array_map(static fn (mixed $v): string => trim((string) $v), (array) config('zalo_bot.admin_zalo_user_ids', [])),
+            static fn (string $v): bool => $v !== ''
+        ));
+
+        if ($zaloUserId !== '' && in_array($zaloUserId, $adminZaloIds, true)) {
+            return true;
+        }
+
+        $adminErpIds = array_values(array_filter(
+            array_map(static fn (mixed $v): int => (int) $v, (array) config('zalo_bot.admin_erp_user_ids', [])),
+            static fn (int $v): bool => $v > 0
+        ));
+
+        if (in_array((int) $user->id, $adminErpIds, true)) {
+            return true;
+        }
+
         if ((bool) ($user->owner ?? false)) {
             return true;
         }

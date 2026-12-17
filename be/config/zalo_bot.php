@@ -23,6 +23,18 @@ return [
         static fn ($v) => $v !== ''
     )),
 
+    'admin_zalo_user_ids' => array_values(array_filter(
+        array_map('trim', explode(',', (string) env('ZALO_BOT_ADMIN_USER_IDS', ''))),
+        static fn ($v) => $v !== ''
+    )),
+
+    'admin_erp_user_ids' => array_values(array_filter(
+        array_map('intval', array_filter(
+            array_map('trim', explode(',', (string) env('ZALO_BOT_ADMIN_ERP_USER_IDS', ''))),
+            static fn ($v) => $v !== ''
+        ))
+    )),
+
     'allow_write' => (bool) env('ZALO_BOT_ALLOW_WRITE', false),
 
     'allow_approve' => (bool) env('ZALO_BOT_ALLOW_APPROVE', false),
