@@ -137,13 +137,26 @@ async function main() {
   fs.mkdirSync(outDir, { recursive: true });
 
   const executablePath = resolveChromiumExecutable();
+  const tmpRoot = os.tmpdir();
+  const xdgConfig = path.join(tmpRoot, 'zalo-bi-chromium-config');
+  const xdgCache = path.join(tmpRoot, 'zalo-bi-chromium-cache');
+  fs.mkdirSync(xdgConfig, { recursive: true });
+  fs.mkdirSync(xdgCache, { recursive: true });
+
   const launchOptions = {
     headless: true,
+    env: {
+      ...process.env,
+      HOME: tmpRoot,
+      XDG_CONFIG_HOME: xdgConfig,
+      XDG_CACHE_HOME: xdgCache,
+    },
     args: [
       '--no-sandbox',
       '--disable-setuid-sandbox',
       '--disable-dev-shm-usage',
       '--disable-gpu',
+      '--disable-crash-reporter',
       '--font-render-hinting=none',
     ],
   };

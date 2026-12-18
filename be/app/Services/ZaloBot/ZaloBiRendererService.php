@@ -116,10 +116,21 @@ class ZaloBiRendererService
 
         $payload = json_encode($spec, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
 
+        $tmpDir = sys_get_temp_dir();
+        $env = [
+            'HOME' => $tmpDir,
+            'XDG_CONFIG_HOME' => $tmpDir.'/zalo-bi-chromium-config',
+            'XDG_CACHE_HOME' => $tmpDir.'/zalo-bi-chromium-cache',
+        ];
+        $browsersPath = env('PLAYWRIGHT_BROWSERS_PATH');
+        if (is_string($browsersPath) && trim($browsersPath) !== '') {
+            $env['PLAYWRIGHT_BROWSERS_PATH'] = trim($browsersPath);
+        }
+
         $process = new Process(
             [$nodeBinary, $scriptPath, $path],
             dirname($scriptPath),
-            null,
+            $env,
             $payload,
             (float) $timeoutSeconds
         );
