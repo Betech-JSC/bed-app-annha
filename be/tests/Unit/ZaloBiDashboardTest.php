@@ -119,12 +119,14 @@ class ZaloBiDashboardTest extends TestCase
         $this->assertTrue($dispatcher->canHandleCommand('/BC CONGNO'));
         $this->assertTrue($dispatcher->canHandleCommand('/bc duan DA-01'));
 
-        // Non-/bc messages
+        // Non-/bc messages and natural-language /bc prompts (should fall through to AI Agent)
         $this->assertFalse($dispatcher->canHandleCommand(''));
         $this->assertFalse($dispatcher->canHandleCommand('bc taichinh'));
         $this->assertFalse($dispatcher->canHandleCommand('/bcx taichinh'));
         $this->assertFalse($dispatcher->canHandleCommand('/help'));
         $this->assertFalse($dispatcher->canHandleCommand('cho xem báo cáo tài chính'));
+        $this->assertFalse($dispatcher->canHandleCommand('/bc bằng biểu đồ doanh thu tính đến hiện tại'));
+        $this->assertFalse($dispatcher->canHandleCommand('/bc báo cáo tài chính tháng 12 của An Nhà'));
 
         $user = new User(['name' => 'Verifier Admin', 'email' => 'verifier@annha.test']);
         $user->id = 1;

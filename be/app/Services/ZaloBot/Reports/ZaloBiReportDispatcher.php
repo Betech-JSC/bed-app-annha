@@ -49,16 +49,26 @@ class ZaloBiReportDispatcher
     ) {}
 
     /**
-     * Returns true if the message invokes `/bc` or `/bc ...` (case-insensitive, trimmed).
+     * Returns true ONLY if the message invokes `/bc` help or a known deterministic preset
+     * (`/bc taichinh`, `/bc duan ...`, etc.). Natural-language sentences prefixed with `/bc`
+     * (e.g. `/bc bằng biểu đồ doanh thu tính đến hiện tại`) return false so they pass through
+     * to the AI Agent (`zalo_render_bi_dashboard`).
      */
     public function canHandleCommand(string $text): bool
     {
         $trimmed = trim($text);
-        if ($trimmed === '') {
+        if ($trimmed === '' || ! preg_match('/^\/bc(?:\s+.*)?$/iu', $trimmed)) {
             return false;
         }
 
-        return (bool) preg_match('/^\/bc(?:\s+.*)?$/iu', $trimmed);
+        $parts = preg_split('/\s+/u', $trimmed) ?: [];
+        $sub = isset($parts[1]) ? mb_strtolower(trim($parts[1])) : '';
+
+        if ($sub === '' || in_array($sub, ['help', 'h', '?'], true)) {
+            return true;
+        }
+
+        return $this->normalizeReportType($sub) !== null;
     }
 
     /**
