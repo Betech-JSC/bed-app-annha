@@ -1,0 +1,291 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Unit;
+
+use App\Models\User;
+use App\Services\ZaloBot\Reports\BiFormattingHelper;
+use App\Services\ZaloBot\Reports\CashflowDebtBiReport;
+use App\Services\ZaloBot\Reports\CompanyFinanceBiReport;
+use App\Services\ZaloBot\Reports\KpiCostBiReport;
+use App\Services\ZaloBot\Reports\ProjectBudgetEvmBiReport;
+use App\Services\ZaloBot\Reports\ZaloBiReportDispatcher;
+use App\Services\ZaloBot\ZaloBiRendererService;
+use App\Services\ZaloBot\ZaloChartGeneratorService;
+use App\Services\ZaloBot\ZaloIntentRouterService;
+use App\Services\ZaloBot\ZaloMcpToolBridgeService;
+use App\Services\ZaloBot\ZaloUserPreferenceService;
+use Mockery;
+use Tests\TestCase;
+
+/**
+ * Read-only unit & renderer verification for the Zalo Power BI Dashboard system.
+ * Strictly avoids RefreshDatabase or any destructive DB mutations.
+ */
+class ZaloBiDashboardTest extends TestCase
+{
+    public function test_intent_router_routes_bi_queries_to_report_analytics_with_visual_only_hint(): void
+    {
+        config(['zalo_bot.intent_routing_enabled' => true]);
+
+        $router = app(ZaloIntentRouterService::class);
+
+        $biQueries = [
+            'Cho tôi báo cáo tài chính tháng 12/2026',
+            'Xem công nợ phải thu khách hàng',
+            'So sánh ngân sách dự án DA-01',
+            'Tình hình EVM hiện tại thế nào?',
+            'Thống kê KPI nhân sự quý 4',
+            'Tổng hợp chi phí theo nhóm tháng này',
+            'Xuất Power BI dòng tiền 6 tháng',
+            'Vẽ biểu đồ doanh thu và lợi nhuận',
+            'vẽ giúp tôi dashboard dự án',
+        ];
+
+        foreach ($biQueries as $query) {
+            $profile = $router->route($query);
+
+            $this->assertSame(
+                ZaloIntentRouterService::PROFILE_REPORT_ANALYTICS,
+                $profile->name,
+                "Expected report_analytics for query: {$query}"
+            );
+            $this->assertIsArray($profile->allowedTools);
+            $this->assertContains(
+                ZaloMcpToolBridgeService::VIRTUAL_TOOL_RENDER_BI_DASHBOARD,
+                $profile->allowedTools
+            );
+            $this->assertStringContainsString('zalo_render_bi_dashboard', $profile->extraSystemHint);
+            $this->assertStringContainsString('KHÔNG viết phân tích', $profile->extraSystemHint);
+            $this->assertStringContainsString('1 dòng', $profile->extraSystemHint);
+        }
+    }
+
+    public function test_intent_router_does_not_false_trigger_on_normal_ve_and_preserves_approval_routing(): void
+    {
+        config(['zalo_bot.intent_routing_enabled' => true]);
+
+        $router = app(ZaloIntentRouterService::class);
+
+        // Normal Vietnamese "về" must NOT false-trigger report_analytics
+        $nonBiQueries = [
+            'Xin chào, hỏi về lịch họp chiều nay',
+            'Mình trao đổi về tiến trình bàn giao nhé',
+            'Cảm ơn bạn về thông tin vừa rồi',
+        ];
+
+        foreach ($nonBiQueries as $query) {
+            $profile = $router->route($query);
+            $this->assertNotSame(
+                ZaloIntentRouterService::PROFILE_REPORT_ANALYTICS,
+                $profile->name,
+                "Normal 'về' should not false-trigger report_analytics for: {$query}"
+            );
+        }
+
+        // Approval queries must still route to approval_action (priority over report_analytics)
+        $approvalQueries = [
+            'Phê duyệt phiếu chi #123 giúp tôi',
+            'Duyệt thanh toán chi phí #456',
+            'Từ chối đề xuất ngân sách #789',
+            'Tạo chi phí mới cho dự án A',
+        ];
+
+        foreach ($approvalQueries as $query) {
+            $profile = $router->route($query);
+            $this->assertSame(
+                ZaloIntentRouterService::PROFILE_APPROVAL_ACTION,
+                $profile->name,
+                "Expected approval_action for query: {$query}"
+            );
+        }
+    }
+
+    public function test_bi_report_dispatcher_can_handle_command_and_help_output(): void
+    {
+        $dispatcher = new ZaloBiReportDispatcher(
+            Mockery::mock(ZaloBiRendererService::class),
+            Mockery::mock(CompanyFinanceBiReport::class),
+            Mockery::mock(CashflowDebtBiReport::class),
+            Mockery::mock(ProjectBudgetEvmBiReport::class),
+            Mockery::mock(KpiCostBiReport::class),
+        );
+
+        // Valid /bc commands
+        $this->assertTrue($dispatcher->canHandleCommand('/bc'));
+        $this->assertTrue($dispatcher->canHandleCommand('/bc help'));
+        $this->assertTrue($dispatcher->canHandleCommand('  /bc taichinh 2026-12  '));
+        $this->assertTrue($dispatcher->canHandleCommand('/BC CONGNO'));
+        $this->assertTrue($dispatcher->canHandleCommand('/bc duan DA-01'));
+
+        // Non-/bc messages
+        $this->assertFalse($dispatcher->canHandleCommand(''));
+        $this->assertFalse($dispatcher->canHandleCommand('bc taichinh'));
+        $this->assertFalse($dispatcher->canHandleCommand('/bcx taichinh'));
+        $this->assertFalse($dispatcher->canHandleCommand('/help'));
+        $this->assertFalse($dispatcher->canHandleCommand('cho xem báo cáo tài chính'));
+
+        $user = new User(['name' => 'Verifier Admin', 'email' => 'verifier@annha.test']);
+        $user->id = 1;
+
+        foreach (['/bc help', '/bc', '/bc ?'] as $cmd) {
+            $result = $dispatcher->handleCommand($cmd, $user);
+            $this->assertSame('help', $result['type']);
+            $this->assertIsString($result['text'] ?? null);
+            foreach (ZaloBiReportDispatcher::SUPPORTED_TYPES as $preset) {
+                $this->assertStringContainsString("/bc {$preset}", (string) $result['text']);
+            }
+        }
+
+        $invalid = $dispatcher->handleCommand('/bc khongtontai', $user);
+        $this->assertSame('error', $invalid['type']);
+        $this->assertStringContainsString("Không hỗ trợ báo cáo '/bc khongtontai'", (string) $invalid['text']);
+    }
+
+    public function test_mcp_tool_bridge_registers_render_bi_dashboard_alongside_existing_tools(): void
+    {
+        config([
+            'zalo_bot.bi_enabled' => true,
+            'zalo_bot.charts_enabled' => true,
+            'zalo_bot.allow_write' => false,
+            'zalo_bot.allow_approve' => false,
+        ]);
+
+        $prefService = Mockery::mock(ZaloUserPreferenceService::class);
+        $prefService->shouldReceive('getForUser')->andReturn([
+            'chart_preference' => 'auto',
+        ]);
+
+        $bridge = new ZaloMcpToolBridgeService(
+            chartGenerator: app(ZaloChartGeneratorService::class),
+            userPreferenceService: $prefService,
+            biRenderer: app(ZaloBiRendererService::class),
+            biReportDispatcher: Mockery::mock(ZaloBiReportDispatcher::class),
+        );
+
+        $user = new User(['name' => 'Verifier Admin', 'email' => 'verifier@annha.test']);
+        $user->id = 1;
+
+        $tools = $bridge->anthropicToolsForUser($user);
+        $toolNames = array_column($tools, 'name');
+
+        $this->assertContains(ZaloMcpToolBridgeService::VIRTUAL_TOOL_RENDER_BI_DASHBOARD, $toolNames);
+        $this->assertContains(ZaloMcpToolBridgeService::VIRTUAL_TOOL_RENDER_CHART, $toolNames);
+        $this->assertContains(ZaloMcpToolBridgeService::VIRTUAL_TOOL_SAVE_PREFERENCE, $toolNames);
+        $this->assertContains('projects_list', $toolNames);
+
+        $biTool = collect($tools)->firstWhere('name', ZaloMcpToolBridgeService::VIRTUAL_TOOL_RENDER_BI_DASHBOARD);
+        $this->assertIsArray($biTool);
+        $this->assertSame(
+            ['taichinh', 'congno', 'dongtien', 'duan', 'kpi', 'chiphi'],
+            $biTool['input_schema']['properties']['report_type']['enum'] ?? null
+        );
+        $this->assertArrayHasKey('custom_spec', $biTool['input_schema']['properties'] ?? []);
+
+        // Respects bi_enabled = false
+        config(['zalo_bot.bi_enabled' => false]);
+        $toolsWhenDisabled = array_column($bridge->anthropicToolsForUser($user), 'name');
+        $this->assertNotContains(ZaloMcpToolBridgeService::VIRTUAL_TOOL_RENDER_BI_DASHBOARD, $toolsWhenDisabled);
+    }
+
+    public function test_bi_renderer_service_produces_valid_png_and_one_line_caption(): void
+    {
+        config(['zalo_bot.bi_renderer.driver' => 'playwright']);
+
+        /** @var ZaloBiRendererService $renderer */
+        $renderer = app(ZaloBiRendererService::class);
+
+        $spec = [
+            'title' => "Báo cáo Tài chính\nTổng hợp",
+            'subtitle' => 'Kiểm thử tự động Playwright Power BI',
+            'period_label' => 'Tháng 12/2026',
+            'layout' => 'mobile_portrait',
+            'kpis' => [
+                ['label' => 'Doanh thu', 'value' => '12,45 tỷ', 'delta_pct' => 14.2, 'good_direction' => 'up'],
+                ['label' => 'Chi phí', 'value' => '8,32 tỷ', 'delta_pct' => 4.1, 'good_direction' => 'down'],
+            ],
+            'charts' => [
+                [
+                    'type' => 'bar',
+                    'title' => 'Doanh thu theo quý',
+                    'unit' => 'tỷ đ',
+                    'labels' => ['Q1', 'Q2', 'Q3', 'Q4'],
+                    'series' => [
+                        ['name' => 'Doanh thu', 'data' => [9.2, 10.5, 11.4, 12.45]],
+                    ],
+                ],
+            ],
+            'table' => [
+                'title' => 'Bảng đối chiếu',
+                'headers' => ['Chỉ tiêu', 'Kỳ này', 'Kỳ trước', 'Biến động'],
+                'rows' => [
+                    ['Doanh thu', '12,45 tỷ', '10,90 tỷ', '+14,2%'],
+                ],
+                'summary_row' => ['Tổng cộng', '12,45 tỷ', '10,90 tỷ', '+14,2%'],
+            ],
+        ];
+
+        $result = $renderer->renderDashboard($spec);
+
+        $this->assertTrue($result['success'], 'Expected renderDashboard to succeed: '.($result['error'] ?? ''));
+        $this->assertSame('playwright', $result['driver']);
+        $this->assertNotEmpty($result['uuid']);
+        $this->assertStringContainsString('/api/zalo-bot/charts/', $result['url']);
+        $this->assertFileExists($result['path']);
+        $this->assertGreaterThan(5000, filesize($result['path']));
+
+        // Verify valid PNG magic header
+        $header = file_get_contents($result['path'], false, null, 0, 8);
+        $this->assertSame("\x89PNG\r\n\x1a\n", $header);
+
+        // Verify strict 1-line caption (newlines collapsed, <= 140 chars)
+        $this->assertSame('Báo cáo Tài chính Tổng hợp — Tháng 12/2026', $result['caption']);
+        $this->assertStringNotContainsString("\n", $result['caption']);
+        $this->assertLessThanOrEqual(140, mb_strlen($result['caption'], 'UTF-8'));
+    }
+
+    public function test_bi_renderer_service_supports_gd_fallback_driver(): void
+    {
+        config(['zalo_bot.bi_renderer.driver' => 'gd']);
+
+        /** @var ZaloBiRendererService $renderer */
+        $renderer = app(ZaloBiRendererService::class);
+
+        $result = $renderer->renderDashboard([
+            'title' => 'Báo cáo Công nợ',
+            'period_label' => 'Tháng 12/2026',
+            'charts' => [
+                [
+                    'type' => 'grouped_bar',
+                    'title' => 'Phải thu vs Phải trả',
+                    'unit' => 'tỷ đ',
+                    'labels' => ['DA-01', 'DA-02'],
+                    'series' => [
+                        ['name' => 'Phải thu', 'data' => [4.5, 3.2]],
+                        ['name' => 'Phải trả', 'data' => [2.1, 1.8]],
+                    ],
+                ],
+            ],
+        ]);
+
+        $this->assertTrue($result['success']);
+        $this->assertSame('gd', $result['driver']);
+        $this->assertFileExists($result['path']);
+        $this->assertSame("\x89PNG\r\n\x1a\n", file_get_contents($result['path'], false, null, 0, 8));
+        $this->assertSame('Báo cáo Công nợ — Tháng 12/2026', $result['caption']);
+    }
+
+    public function test_bi_formatting_helper_formats_vnd_and_zero_safe_deltas(): void
+    {
+        $this->assertSame('1,25 tỷ', BiFormattingHelper::formatVnd(1_250_000_000));
+        $this->assertSame('450,5 tr', BiFormattingHelper::formatVnd(450_500_000));
+        $this->assertSame('0 đ', BiFormattingHelper::formatVnd(0));
+
+        $zeroDelta = BiFormattingHelper::computeDelta(100_000_000, 0);
+        $this->assertSame('up', $zeroDelta['trend']);
+
+        $bothZero = BiFormattingHelper::computeDelta(0, 0);
+        $this->assertSame('neutral', $bothZero['trend']);
+    }
+}

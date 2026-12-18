@@ -1,0 +1,14 @@
+{
+  "name": "zalo-bi-renderer",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Power BI-grade HTML/CSS + ECharts to Retina 2x PNG renderer for Zalo Bot",
+  "scripts": {
+    "render": "node render.mjs"
+  },
+  "dependencies": {
+    "echarts": "^5.6.0",
+    "playwright": "^1.52.0"
+  }
+}

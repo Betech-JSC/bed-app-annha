@@ -11,6 +11,7 @@ use App\Models\ZaloMessage;
 use App\Models\ZaloPendingAction;
 use App\Models\ZaloScheduledReport;
 use App\Services\ZaloBot\ClaudeZaloAgentService;
+use App\Services\ZaloBot\Reports\ZaloBiReportDispatcher;
 use App\Services\ZaloBot\ZaloBotApiService;
 use App\Services\ZaloBot\ZaloConversationSummaryService;
 use App\Services\ZaloBot\ZaloIntentRouterService;
@@ -63,12 +64,14 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
         ?ZaloUserPreferenceService $userPreferences = null,
         ?ZaloConversationSummaryService $conversationSummary = null,
         ?ZaloIntentRouterService $intentRouter = null,
-        ?ZaloModelSelectorService $modelSelector = null
+        ?ZaloModelSelectorService $modelSelector = null,
+        ?ZaloBiReportDispatcher $biReportDispatcher = null
     ): void {
         $userPreferences ??= app(ZaloUserPreferenceService::class);
         $conversationSummary ??= app(ZaloConversationSummaryService::class);
         $intentRouter ??= app(ZaloIntentRouterService::class);
         $modelSelector ??= app(ZaloModelSelectorService::class);
+        $biReportDispatcher ??= app(ZaloBiReportDispatcher::class);
         $message = is_array($this->payload['message'] ?? null) ? $this->payload['message'] : [];
         if ($message === []) {
             return;
@@ -158,6 +161,20 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
         }
 
         $senderName = $displayName !== '' ? $displayName : (string) $link->user->name;
+
+        // 4. Intercept Power BI quick commands (/bc ...) after ZaloLink check so RBAC applies.
+        if ($biReportDispatcher->canHandleCommand($cleanText)) {
+            $this->handleBiCommand(
+                commandText: $cleanText,
+                user: $link->user,
+                chatId: $chatId,
+                messageId: $messageId,
+                zalo: $zalo,
+                biReportDispatcher: $biReportDispatcher
+            );
+
+            return;
+        }
 
         $zalo->sendChatAction($chatId, 'typing');
 
@@ -318,6 +335,120 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
         }
     }
 
+    private function handleBiCommand(
+        string $commandText,
+        User $user,
+        string $chatId,
+        string $messageId,
+        ZaloBotApiService $zalo,
+        ZaloBiReportDispatcher $biReportDispatcher
+    ): void {
+        $zalo->sendChatAction($chatId, 'typing');
+
+        try {
+            $result = $biReportDispatcher->handleCommand($commandText, $user);
+        } catch (Throwable $e) {
+            Log::error('ProcessZaloBotUpdateJob: /bc command failed', [
+                'trace_id' => $this->traceId,
+                'zalo_message_id' => $messageId !== '' ? $messageId : null,
+                'chat_id' => $chatId,
+                'user_id' => $user->id,
+                'command' => $commandText,
+                'error' => $e->getMessage(),
+            ]);
+
+            $zalo->sendMessage($chatId, '⚠️ Không thể tạo báo cáo Power BI lúc này: '.$e->getMessage());
+
+            return;
+        }
+
+        $type = (string) ($result['type'] ?? 'error');
+
+        if ($type === 'dashboard') {
+            /** @var array<string, mixed> $attachment */
+            $attachment = is_array($result['attachment'] ?? null) ? $result['attachment'] : [];
+            $caption = trim((string) ($result['caption'] ?? $attachment['caption'] ?? ''));
+            $uploadMode = strtolower(trim((string) config('zalo_bot.photo_upload_mode', 'url')));
+
+            $photoSource = $uploadMode === 'multipart'
+                ? trim((string) ($attachment['path'] ?? ''))
+                : trim((string) ($attachment['url'] ?? ''));
+
+            if ($photoSource === '') {
+                $fallbackMode = $uploadMode === 'multipart' ? 'url' : 'multipart';
+                $fallbackSource = $fallbackMode === 'multipart'
+                    ? trim((string) ($attachment['path'] ?? ''))
+                    : trim((string) ($attachment['url'] ?? ''));
+
+                if ($fallbackSource !== '') {
+                    $uploadMode = $fallbackMode;
+                    $photoSource = $fallbackSource;
+                }
+            }
+
+            if ($photoSource === '') {
+                Log::warning('ProcessZaloBotUpdateJob: /bc dashboard returned empty photo source', [
+                    'trace_id' => $this->traceId,
+                    'zalo_message_id' => $messageId !== '' ? $messageId : null,
+                    'chat_id' => $chatId,
+                    'user_id' => $user->id,
+                    'command' => $commandText,
+                ]);
+                $zalo->sendMessage($chatId, '⚠️ Không thể xuất ảnh báo cáo Power BI lúc này. Vui lòng thử lại sau.');
+
+                return;
+            }
+
+            try {
+                $photoRes = $zalo->sendPhoto($chatId, $photoSource, $caption !== '' ? $caption : null, $uploadMode);
+                if ($photoRes['ok'] ?? false) {
+                    if ($messageId !== '') {
+                        Cache::put("zalo_bot:completed:{$messageId}", true, now()->addHours(24));
+                    }
+
+                    return;
+                }
+
+                Log::warning('ProcessZaloBotUpdateJob: /bc sendPhoto returned error', [
+                    'trace_id' => $this->traceId,
+                    'zalo_message_id' => $messageId !== '' ? $messageId : null,
+                    'chat_id' => $chatId,
+                    'user_id' => $user->id,
+                    'mode' => $uploadMode,
+                    'status' => $photoRes['status'] ?? null,
+                    'description' => $photoRes['description'] ?? null,
+                ]);
+
+                $zalo->sendMessage($chatId, '⚠️ Không gửi được ảnh báo cáo Power BI qua Zalo lúc này. Vui lòng thử lại sau.');
+            } catch (Throwable $e) {
+                Log::warning('ProcessZaloBotUpdateJob: /bc sendPhoto threw exception', [
+                    'trace_id' => $this->traceId,
+                    'zalo_message_id' => $messageId !== '' ? $messageId : null,
+                    'chat_id' => $chatId,
+                    'user_id' => $user->id,
+                    'mode' => $uploadMode,
+                    'error' => $e->getMessage(),
+                ]);
+
+                $zalo->sendMessage($chatId, '⚠️ Lỗi khi gửi ảnh báo cáo Power BI qua Zalo: '.$e->getMessage());
+            }
+
+            return;
+        }
+
+        $text = trim((string) ($result['text'] ?? ''));
+        if ($text === '') {
+            $text = $type === 'help'
+                ? 'Cú pháp: /bc [taichinh | congno | dongtien | duan | kpi | chiphi]'
+                : '⚠️ Không thể xử lý lệnh báo cáo Power BI. Gõ /bc help để xem hướng dẫn.';
+        }
+
+        $sendRes = $zalo->sendMessage($chatId, $text);
+        if ($messageId !== '' && ($sendRes['ok'] ?? true)) {
+            Cache::put("zalo_bot:completed:{$messageId}", true, now()->addHours(24));
+        }
+    }
+
     private function isMessageAlreadyCompleted(string $chatId, string $messageId): bool
     {
         if (Cache::has("zalo_bot:completed:{$messageId}")) {
@@ -371,6 +502,7 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
                 ."- Chat riêng: nhắn câu hỏi trực tiếp.\n"
                 ."- Trong nhóm: tag {$botMention} hoặc bắt đầu bằng /crm <câu hỏi>.\n\n"
                 ."Các lệnh hỗ trợ:\n"
+                ."- /bc [taichinh | congno | dongtien | duan | kpi | chiphi] : Xuất nhanh Power BI Dashboard (/bc help để xem chi tiết)\n"
                 ."- /link <MÃ> : Liên kết tài khoản Zalo với ERP\n"
                 ."- /model [auto | haiku | sonnet | opus | <số>] : Chọn model AI xử lý\n"
                 ."- /pref [show | set <unit|style|scope|chart|project> <giá_trị> | note <nội_dung> | delnote <1..5> | reset] : Tùy chọn cá nhân\n"

@@ -81,9 +81,17 @@ return [
     |--------------------------------------------------------------------------
     */
 
-    'charts_enabled' => filter_var(env('ZALO_BOT_CHARTS_ENABLED', false), FILTER_VALIDATE_BOOLEAN),
+    'charts_enabled' => filter_var(env('ZALO_BOT_CHARTS_ENABLED', true), FILTER_VALIDATE_BOOLEAN),
 
     'chart_driver' => (string) env('ZALO_BOT_CHART_DRIVER', 'gd'),
+
+    'bi_renderer' => [
+        'driver' => (string) env('ZALO_BOT_BI_RENDERER_DRIVER', 'playwright'),
+        'node_binary' => (string) env('ZALO_BOT_NODE_BINARY', 'node'),
+        'script_path' => (string) env('ZALO_BOT_BI_RENDERER_SCRIPT', base_path('zalo-bi-renderer/render.mjs')),
+        'timeout_seconds' => (int) env('ZALO_BOT_BI_RENDERER_TIMEOUT', 25),
+        'default_layout' => (string) env('ZALO_BOT_BI_DEFAULT_LAYOUT', 'mobile_portrait'),
+    ],
 
     'photo_upload_mode' => (string) env('ZALO_BOT_PHOTO_UPLOAD_MODE', 'url'),
 

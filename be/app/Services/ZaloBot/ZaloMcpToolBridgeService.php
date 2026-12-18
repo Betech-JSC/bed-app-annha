@@ -10,6 +10,7 @@ use App\Mcp\Servers\ErpMcpServer;
 use App\Mcp\Support\McpContext;
 use App\Models\User;
 use App\Models\ZaloPendingAction;
+use App\Services\ZaloBot\Reports\ZaloBiReportDispatcher;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use Laravel\Mcp\Request as McpRequest;
@@ -22,11 +23,15 @@ class ZaloMcpToolBridgeService
 {
     public const VIRTUAL_TOOL_RENDER_CHART = 'zalo_render_chart';
 
+    public const VIRTUAL_TOOL_RENDER_BI_DASHBOARD = 'zalo_render_bi_dashboard';
+
     public const VIRTUAL_TOOL_SAVE_PREFERENCE = 'zalo_save_user_preference';
 
     public function __construct(
         private readonly ?ZaloChartGeneratorService $chartGenerator = null,
-        private readonly ?ZaloUserPreferenceService $userPreferenceService = null
+        private readonly ?ZaloUserPreferenceService $userPreferenceService = null,
+        private readonly ?ZaloBiRendererService $biRenderer = null,
+        private readonly ?ZaloBiReportDispatcher $biReportDispatcher = null
     ) {
     }
     /**
@@ -104,6 +109,14 @@ class ZaloMcpToolBridgeService
         }
 
         if (
+            config('zalo_bot.bi_enabled', true) !== false
+            && $this->shouldExposeRenderChartTool($user)
+            && ($allowedLookup === null || isset($allowedLookup[self::VIRTUAL_TOOL_RENDER_BI_DASHBOARD]))
+        ) {
+            $tools[] = $this->renderBiDashboardToolDefinition();
+        }
+
+        if (
             config('zalo_bot.charts_enabled', false) === true
             && $this->shouldExposeRenderChartTool($user)
             && ($allowedLookup === null || isset($allowedLookup[self::VIRTUAL_TOOL_RENDER_CHART]))
@@ -132,6 +145,10 @@ class ZaloMcpToolBridgeService
         string $zaloUserId,
         bool $confirmedByHuman = false
     ): array {
+        if ($toolName === self::VIRTUAL_TOOL_RENDER_BI_DASHBOARD) {
+            return $this->executeRenderBiDashboardTool($user, $input);
+        }
+
         if ($toolName === self::VIRTUAL_TOOL_RENDER_CHART) {
             return $this->executeRenderChartTool($input);
         }
@@ -417,7 +434,7 @@ class ZaloMcpToolBridgeService
                 'attachment' => $publicAttachment,
                 'width' => $chart['width'],
                 'height' => $chart['height'],
-                'note' => 'Ảnh biểu đồ đã được tạo và sẽ tự động gửi qua Zalo. Hãy viết thêm 2-3 dòng nhận xét ngắn gọn từ số liệu thật.',
+                'note' => 'Ảnh biểu đồ đã được tạo và sẽ tự động gửi qua Zalo. KHÔNG viết phân tích hay nhận xét nghiệp vụ — chỉ trả lời DUY NHẤT 1 dòng chú thích ngắn gọn.',
             ];
 
             $encoded = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
@@ -497,9 +514,226 @@ class ZaloMcpToolBridgeService
         }
     }
 
+    /**
+     * @return array<string, mixed>
+     */
+    private function renderBiDashboardToolDefinition(): array
+    {
+        return [
+            'name' => self::VIRTUAL_TOOL_RENDER_BI_DASHBOARD,
+            'description' => 'Tạo ảnh Power BI Dashboard chất lượng cao gửi trực tiếp qua Zalo. Hỗ trợ 2 chế độ: (1) Preset nhanh & chính xác 100% từ DB live qua `report_type` (`taichinh`, `congno`, `dongtien`, `duan`, `kpi`, `chiphi`) kèm tùy chọn `period`/`project_code`; hoặc (2) `custom_spec` cho yêu cầu báo cáo/biểu đồ tùy chỉnh theo ngôn ngữ tự nhiên sau khi đã tra cứu dữ liệu thật từ ERP MCP.',
+            'input_schema' => [
+                'type' => 'object',
+                'properties' => [
+                    'report_type' => [
+                        'type' => 'string',
+                        'enum' => ['taichinh', 'congno', 'dongtien', 'duan', 'kpi', 'chiphi'],
+                        'description' => 'Chế độ 1 (khuyến nghị): loại báo cáo Power BI có sẵn lấy trực tiếp từ DB live.',
+                    ],
+                    'period' => [
+                        'type' => 'string',
+                        'description' => 'Tùy chọn kỳ báo cáo cho chế độ preset (VD: "thang_nay", "quy_nay", "nam_nay", "2026-12", "Q4-2026").',
+                    ],
+                    'project_code' => [
+                        'type' => 'string',
+                        'description' => 'Tùy chọn mã dự án cần lọc cho chế độ preset (VD: "DA-01").',
+                    ],
+                    'custom_spec' => [
+                        'type' => 'object',
+                        'description' => 'Chế độ 2: đặc tả Power BI Dashboard tùy chỉnh cho yêu cầu ad-hoc không thuộc 6 preset.',
+                        'properties' => [
+                            'title' => [
+                                'type' => 'string',
+                                'description' => 'Tiêu đề chính của dashboard.',
+                            ],
+                            'subtitle' => [
+                                'type' => 'string',
+                                'description' => 'Phụ đề ngắn gọn (tùy chọn).',
+                            ],
+                            'period_label' => [
+                                'type' => 'string',
+                                'description' => 'Nhãn kỳ báo cáo hiển thị trên header (VD: "Tháng 12/2026").',
+                            ],
+                            'layout' => [
+                                'type' => 'string',
+                                'description' => 'Bố cục dashboard (tùy chọn, VD: "executive", "comparison", "grid").',
+                            ],
+                            'kpis' => [
+                                'type' => 'array',
+                                'description' => 'Danh sách thẻ KPI nổi bật (label, value, delta, trend, tone).',
+                                'items' => [
+                                    'type' => 'object',
+                                ],
+                            ],
+                            'charts' => [
+                                'type' => 'array',
+                                'description' => 'Danh sách cấu hình biểu đồ (type, title, labels, series, unit...).',
+                                'items' => [
+                                    'type' => 'object',
+                                ],
+                            ],
+                            'table' => [
+                                'type' => 'object',
+                                'description' => 'Bảng dữ liệu chi tiết (title, columns, rows).',
+                            ],
+                        ],
+                    ],
+                    'caption' => [
+                        'type' => 'string',
+                        'description' => 'Chú thích 1 dòng ngắn gọn đi kèm ảnh gửi Zalo (tùy chọn).',
+                    ],
+                ],
+            ],
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $input
+     * @return array{is_error: bool, content: string, pending_action: null, attachment: ?array<string, mixed>, _zalo_attachment?: ?array<string, mixed>}
+     */
+    private function executeRenderBiDashboardTool(User $user, array $input): array
+    {
+        if (config('zalo_bot.bi_enabled', true) === false) {
+            return [
+                'is_error' => true,
+                'content' => 'Tính năng Power BI Dashboard hiện đang tắt (ZALO_BOT_BI_ENABLED=false).',
+                'pending_action' => null,
+                'attachment' => null,
+            ];
+        }
+
+        $reportType = is_string($input['report_type'] ?? null) ? strtolower(trim($input['report_type'])) : '';
+        $customSpec = is_array($input['custom_spec'] ?? null) ? $input['custom_spec'] : null;
+
+        if ($reportType === '' && ($customSpec === null || $customSpec === [])) {
+            return [
+                'is_error' => true,
+                'content' => 'Thiếu tham số: cần cung cấp `report_type` (taichinh|congno|dongtien|duan|kpi|chiphi) hoặc `custom_spec`.',
+                'pending_action' => null,
+                'attachment' => null,
+            ];
+        }
+
+        try {
+            $driver = '';
+            $caption = trim((string) ($input['caption'] ?? ''));
+
+            if ($reportType !== '') {
+                $params = [];
+                if (is_string($input['period'] ?? null) && trim($input['period']) !== '') {
+                    $params['period'] = trim($input['period']);
+                }
+                if (is_string($input['project_code'] ?? null) && trim($input['project_code']) !== '') {
+                    $params['project_code'] = trim($input['project_code']);
+                }
+
+                $preset = $this->biReportDispatcher()->renderPresetDashboard($reportType, $user, $params);
+                $render = is_array($preset['render'] ?? null) ? $preset['render'] : [];
+                $rawAttachment = is_array($preset['attachment'] ?? null) ? $preset['attachment'] : [];
+
+                if (($render['success'] ?? true) === false) {
+                    return [
+                        'is_error' => true,
+                        'content' => 'Không thể tạo Power BI Dashboard ('.$reportType.'): '.(string) ($render['error'] ?? 'Lỗi không xác định'),
+                        'pending_action' => null,
+                        'attachment' => null,
+                    ];
+                }
+
+                $driver = (string) ($render['driver'] ?? $rawAttachment['driver'] ?? '');
+                if ($caption === '') {
+                    $caption = trim((string) ($preset['caption'] ?? $rawAttachment['caption'] ?? $render['caption'] ?? ''));
+                }
+
+                $attachment = [
+                    'type' => 'photo',
+                    'uuid' => (string) ($rawAttachment['uuid'] ?? $render['uuid'] ?? ''),
+                    'url' => (string) ($rawAttachment['url'] ?? $render['url'] ?? ''),
+                    'path' => (string) ($rawAttachment['path'] ?? $render['path'] ?? ''),
+                    'caption' => $caption !== '' ? $caption : null,
+                ];
+            } else {
+                $render = $this->biRenderer()->renderDashboard($customSpec);
+                if (! ($render['success'] ?? false)) {
+                    return [
+                        'is_error' => true,
+                        'content' => 'Không thể render Power BI Dashboard tùy chỉnh: '.(string) ($render['error'] ?? 'Lỗi không xác định'),
+                        'pending_action' => null,
+                        'attachment' => null,
+                    ];
+                }
+
+                $driver = (string) ($render['driver'] ?? '');
+                if ($caption === '') {
+                    $caption = trim((string) ($render['caption'] ?? $customSpec['title'] ?? 'Báo cáo Power BI'));
+                }
+
+                $attachment = [
+                    'type' => 'photo',
+                    'uuid' => (string) ($render['uuid'] ?? ''),
+                    'url' => (string) ($render['url'] ?? ''),
+                    'path' => (string) ($render['path'] ?? ''),
+                    'caption' => $caption !== '' ? $caption : null,
+                ];
+            }
+
+            if ($attachment['url'] === '' && $attachment['path'] === '') {
+                return [
+                    'is_error' => true,
+                    'content' => 'Power BI Dashboard không tạo được đường dẫn ảnh hợp lệ.',
+                    'pending_action' => null,
+                    'attachment' => null,
+                ];
+            }
+
+            $publicAttachment = [
+                'type' => $attachment['type'],
+                'uuid' => $attachment['uuid'],
+                'url' => $attachment['url'],
+                'caption' => $attachment['caption'],
+            ];
+
+            $payload = [
+                'ok' => true,
+                'mode' => $reportType !== '' ? 'preset:'.$reportType : 'custom_spec',
+                'driver' => $driver,
+                '_zalo_attachment' => $publicAttachment,
+                'caption' => $caption,
+                'note' => 'Ảnh Power BI Dashboard đã được tạo và sẽ tự động gửi qua Zalo. TUYỆT ĐỐI KHÔNG viết phân tích, nhận xét hay khuyến nghị nghiệp vụ — chỉ trả lời DUY NHẤT 1 dòng chú thích ngắn gọn.',
+            ];
+
+            $encoded = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
+
+            return [
+                'is_error' => false,
+                'content' => is_string($encoded) ? $encoded : '{"ok":true}',
+                'pending_action' => null,
+                'attachment' => $attachment,
+                '_zalo_attachment' => $attachment,
+            ];
+        } catch (InvalidArgumentException|Throwable $e) {
+            return [
+                'is_error' => true,
+                'content' => 'Không thể tạo Power BI Dashboard: '.$e->getMessage(),
+                'pending_action' => null,
+                'attachment' => null,
+            ];
+        }
+    }
+
     private function chartGenerator(): ZaloChartGeneratorService
     {
         return $this->chartGenerator ?? app(ZaloChartGeneratorService::class);
+    }
+
+    private function biRenderer(): ZaloBiRendererService
+    {
+        return $this->biRenderer ?? app(ZaloBiRendererService::class);
+    }
+
+    private function biReportDispatcher(): ZaloBiReportDispatcher
+    {
+        return $this->biReportDispatcher ?? app(ZaloBiReportDispatcher::class);
     }
 
     private function userPreferenceService(): ZaloUserPreferenceService

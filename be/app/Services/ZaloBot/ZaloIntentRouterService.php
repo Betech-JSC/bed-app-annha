@@ -17,7 +17,7 @@ class ZaloIntentRouterService
 
     public const PROFILE_GENERAL = 'general';
 
-    private const REPORT_FAST_ACK_MESSAGE = '📊 Đang tổng hợp dữ liệu và phân tích báo cáo, vui lòng đợi trong giây lát...';
+    private const REPORT_FAST_ACK_MESSAGE = '📊 Đang tổng hợp dữ liệu và tạo báo cáo Power BI, vui lòng đợi trong giây lát...';
 
     /**
      * Read context + write/approval tools (all verified against ErpMcpServer & ZaloMcpToolBridgeService).
@@ -92,6 +92,7 @@ class ZaloIntentRouterService
         'hr_kpi_inspect',
         'hr_directory_payroll_inspect',
         'activity_log_query',
+        ZaloMcpToolBridgeService::VIRTUAL_TOOL_RENDER_BI_DASHBOARD,
         ZaloMcpToolBridgeService::VIRTUAL_TOOL_RENDER_CHART,
         ZaloMcpToolBridgeService::VIRTUAL_TOOL_SAVE_PREFERENCE,
     ];
@@ -174,6 +175,17 @@ class ZaloIntentRouterService
         'so sanh',
         'phan tich',
         'thong ke',
+        'cong no',
+        'ngan sach',
+        'evm',
+        'kpi',
+        'chi phi',
+        'power bi',
+        've bieu do',
+        've do thi',
+        've dashboard',
+        've bao cao',
+        've chart',
         'ngan sach toan cong ty',
         'toan cong ty',
         'tong hop',
@@ -214,6 +226,10 @@ class ZaloIntentRouterService
         'compare',
         'comparison',
         'dashboard',
+        'cashflow',
+        'budget',
+        'debt',
+        'cost',
     ];
 
     /**
@@ -231,9 +247,7 @@ class ZaloIntentRouterService
         'ai quan ly',
         'tien do',
         'ton kho',
-        'cong no',
         'cham cong',
-        'kpi',
         'thiet bi',
         'nha cung cap',
         'hop dong',
@@ -264,6 +278,7 @@ class ZaloIntentRouterService
             return $this->generalProfile();
         }
 
+        $rawLower = mb_strtolower($userMessage, 'UTF-8');
         $normalized = $this->normalize($userMessage);
         if ($normalized === '') {
             return $this->generalProfile();
@@ -273,7 +288,7 @@ class ZaloIntentRouterService
             return $this->approvalActionProfile();
         }
 
-        if ($this->matchesReportAnalytics($normalized)) {
+        if ($this->matchesReportAnalytics($normalized, $rawLower)) {
             return $this->reportAnalyticsProfile();
         }
 
@@ -312,9 +327,18 @@ class ZaloIntentRouterService
         return false;
     }
 
-    private function matchesReportAnalytics(string $normalized): bool
+    private function matchesReportAnalytics(string $normalized, string $rawLower = ''): bool
     {
-        return $this->containsAnyPhrase($normalized, self::REPORT_ANALYTICS_PHRASES);
+        if ($this->containsAnyPhrase($normalized, self::REPORT_ANALYTICS_PHRASES)) {
+            return true;
+        }
+
+        // Match Vietnamese "vẽ" specifically (avoiding false positives on "về" after ASCII folding).
+        if ($rawLower !== '' && preg_match('/(?<![\p{L}\p{N}_])vẽ(?![\p{L}\p{N}_])/u', $rawLower) === 1) {
+            return true;
+        }
+
+        return false;
     }
 
     private function matchesQuickLookup(string $normalized): bool
@@ -376,7 +400,10 @@ class ZaloIntentRouterService
             fastAckMessage: self::REPORT_FAST_ACK_MESSAGE,
             allowedTools: self::REPORT_ANALYTICS_TOOLS,
             skillTags: ['report', 'analytics', 'finance', 'chart'],
-            extraSystemHint: 'Chế độ báo cáo & phân tích: ưu tiên gọi company_overview_report hoặc finance_all_projects_summary khi người dùng hỏi tổng quan/doanh thu/lợi nhuận; gọi zalo_render_chart nếu yêu cầu biểu đồ và công cụ khả dụng; trình bày số liệu chuẩn xác kèm nhận xét súc tích.',
+            extraSystemHint: 'CHẾ ĐỘ CHỈ HÌNH ẢNH POWER BI (Power BI Visual-Only Mode — BẮT BUỘC): '
+                .'(1) BẮT BUỘC gọi công cụ `zalo_render_bi_dashboard` (ưu tiên chế độ preset `report_type` = taichinh|congno|dongtien|duan|kpi|chiphi khi khớp nhóm báo cáo để lấy số liệu DB trực tiếp chính xác 100%; dùng `custom_spec` sau khi tra cứu ERP MCP nếu là yêu cầu tùy chỉnh). '
+                .'(2) TUYỆT ĐỐI KHÔNG viết phân tích nghiệp vụ, nhận xét, đánh giá, insight, bullet giải thích hay khuyến nghị/đề xuất hành động. '
+                .'(3) Tin nhắn văn bản cuối cùng CHỈ ĐƯỢC tối đa 1 dòng chú thích ngắn gọn (VD: "Báo cáo Tài chính — Tháng 12/2026" hoặc "Báo cáo <Tên> — <Kỳ so sánh>").',
         );
     }
 

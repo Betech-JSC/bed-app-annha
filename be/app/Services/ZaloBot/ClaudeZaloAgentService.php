@@ -378,8 +378,9 @@ class ClaudeZaloAgentService
                         $pendingActions[] = $execution['pending_action'];
                     }
 
-                    if (is_array($execution['attachment'] ?? null) && ($execution['attachment']['type'] ?? null) === 'photo') {
-                        $attachments[] = $execution['attachment'];
+                    $toolAttachment = $execution['attachment'] ?? $execution['_zalo_attachment'] ?? null;
+                    if (is_array($toolAttachment) && ($toolAttachment['type'] ?? null) === 'photo') {
+                        $attachments[] = $toolAttachment;
                     }
 
                     $toolResults[] = [
@@ -487,7 +488,9 @@ class ClaudeZaloAgentService
 
         // 1-Shot Final Synthesis Call (omitting `tools`) when tool results were collected but no final text was returned.
         if ($needsSynthesis && $hasToolResults && trim($replyText) === '') {
-            $synthesisPrompt = 'Dựa trên toàn bộ dữ liệu công cụ ERP đã thu thập ở trên, hãy tổng hợp ngay câu trả lời tiếng Việt đầy đủ, ngắn gọn dưới 1.800 ký tự cho người dùng. Không gọi thêm công cụ nào nữa.';
+            $synthesisPrompt = $attachments !== []
+                ? 'Ảnh Power BI Dashboard/biểu đồ đã được tạo ở trên. CHỈ trả lời DUY NHẤT 1 dòng chú thích ngắn gọn (VD: "Báo cáo <Tên> — <Kỳ>"). TUYỆT ĐỐI KHÔNG viết phân tích, nhận xét hay khuyến nghị. Không gọi thêm công cụ nào nữa.'
+                : 'Dựa trên toàn bộ dữ liệu công cụ ERP đã thu thập ở trên, hãy tổng hợp ngay câu trả lời tiếng Việt đầy đủ, ngắn gọn dưới 1.800 ký tự cho người dùng. Không gọi thêm công cụ nào nữa.';
             $synthesisMessages = $this->appendUserInstructionSafely(
                 $this->stripTrailingAssistantMessages($messages),
                 $synthesisPrompt
@@ -576,7 +579,9 @@ class ClaudeZaloAgentService
             $fallbackMessages = $hasToolResults
                 ? $this->appendUserInstructionSafely(
                     $cleanMessages,
-                    'Dựa trên toàn bộ dữ liệu công cụ ERP đã thu thập ở trên, hãy tổng hợp ngay câu trả lời tiếng Việt đầy đủ, ngắn gọn dưới 1.800 ký tự cho người dùng. Không gọi thêm công cụ nào nữa.'
+                    $attachments !== []
+                        ? 'Ảnh Power BI Dashboard/biểu đồ đã được tạo ở trên. CHỈ trả lời DUY NHẤT 1 dòng chú thích ngắn gọn. TUYỆT ĐỐI KHÔNG viết phân tích hay nhận xét. Không gọi thêm công cụ nào nữa.'
+                        : 'Dựa trên toàn bộ dữ liệu công cụ ERP đã thu thập ở trên, hãy tổng hợp ngay câu trả lời tiếng Việt đầy đủ, ngắn gọn dưới 1.800 ký tự cho người dùng. Không gọi thêm công cụ nào nữa.'
                 )
                 : $cleanMessages;
 
@@ -674,9 +679,14 @@ class ClaudeZaloAgentService
                 'recovery_mode' => $recoveryMode,
             ]);
 
-            $replyText = $pendingActions !== []
-                ? 'Đã chuẩn bị bản xem trước thao tác. Vui lòng xác nhận bằng cú pháp XN <MÃ> hoặc hủy bằng HUY <MÃ>.'
-                : 'Xin lỗi, tôi chưa có câu trả lời phù hợp cho yêu cầu này.';
+            if ($attachments !== []) {
+                $firstCaption = trim((string) ($attachments[0]['caption'] ?? ''));
+                $replyText = $firstCaption !== '' ? $firstCaption : 'Báo cáo Power BI';
+            } else {
+                $replyText = $pendingActions !== []
+                    ? 'Đã chuẩn bị bản xem trước thao tác. Vui lòng xác nhận bằng cú pháp XN <MÃ> hoặc hủy bằng HUY <MÃ>.'
+                    : 'Xin lỗi, tôi chưa có câu trả lời phù hợp cho yêu cầu này.';
+            }
         }
 
         $totalLatencyMs = (int) round((hrtime(true) - $startedAt) / 1_000_000);
@@ -853,13 +863,14 @@ QUY TẮC TRẢ LỜI TRÊN ZALO:
 3. Định dạng số tiền theo chuẩn Việt Nam (VD: 120.000.000 đ) và nêu rõ mã/ID dự án, hồ sơ khi trả lời.
 4. Không bịa đặt số liệu. Luôn gọi công cụ MCP để tra cứu dữ liệu thật trước khi kết luận.
 5. Khi gọi công cụ thay đổi dữ liệu hoặc phê duyệt và nhận kết quả `awaiting_human_confirmation`, hãy tóm tắt rõ nội dung chạy thử (dry-run) và nhắc người tạo lệnh nhắn `XN <MÃ>` để thực thi hoặc `HUY <MÃ>` để hủy.
-6. Khi người dùng yêu cầu vẽ biểu đồ/so sánh trực quan trên Zalo:
-   - Nếu công cụ `zalo_render_chart` khả dụng (và người dùng không chọn chỉ text/none), hãy ưu tiên gọi `zalo_render_chart` sau khi đã lấy số liệu thật để tạo ảnh biểu đồ PNG kèm 2–3 dòng nhận xét ngắn gọn.
-   - Khi chưa gửi được ảnh biểu đồ (không có `zalo_render_chart` hoặc gặp lỗi), KHÔNG từ chối và KHÔNG dùng bảng Markdown hay khối mã ```. Hãy tự động dựng biểu đồ cột ngang bằng ký tự Unicode đơn giản (dùng █ và ░, tối đa 10 ô/dòng), ví dụ:
-     • DA-01: ████████░░ 80% (1,2 tỷ đ)
-     • DA-02: █████░░░░░ 50% (750 tr đ)
-     Kèm 2–3 dòng nhận xét ngắn gọn từ số liệu thật.
-7. Khi người dùng hỏi chung chung hoặc không nêu rõ dự án/phạm vi (VD: "báo cáo tổng quan", "tình hình công ty", "vẽ biểu đồ doanh thu/chi phí"), MẶC ĐỊNH tra cứu và báo cáo tổng quan toàn công ty bằng công cụ tổng hợp `company_overview_report` hoặc `finance_all_projects_summary` (tổng hợp các dự án đang hoạt động trong phạm vi quyền của người dùng, tối đa 6 dự án nổi bật nếu nhiều hơn), KHÔNG gọi lặp từng dự án lẻ khi có tool tổng hợp, KHÔNG bỏ trống câu trả lời và KHÔNG chỉ hỏi ngược lại. Cuối tin nhắn có thể gợi ý ngắn 1 dòng để người dùng xem chi tiết theo từng mã dự án.
+6. Khi người dùng yêu cầu báo cáo, biểu đồ, dashboard, so sánh trực quan hoặc xem số liệu tài chính/công nợ/dòng tiền/dự án/KPI/chi phí trên Zalo:
+   - LUÔN ƯU TIÊN gọi công cụ `zalo_render_bi_dashboard` (nếu công cụ khả dụng và người dùng không chọn chỉ text/none):
+     • Ưu tiên dùng chế độ preset `report_type` (`taichinh` | `congno` | `dongtien` | `duan` | `kpi` | `chiphi`) kèm `period` / `project_code` (nếu có) khi yêu cầu khớp 6 nhóm báo cáo có sẵn (nhanh, số liệu DB trực tiếp chính xác 100%).
+     • Dùng chế độ `custom_spec` (`title`, `subtitle`, `period_label`, `layout`, `kpis`, `charts`, `table`) sau khi đã gọi công cụ ERP MCP lấy số liệu thật cho các yêu cầu báo cáo/so sánh tùy chỉnh.
+     • Chỉ dùng `zalo_render_chart` khi `zalo_render_bi_dashboard` không khả dụng hoặc gặp lỗi.
+   - CHẾ ĐỘ CHỈ HÌNH ẢNH POWER BI (ZERO COMMENTARY — BẮT BUỘC): Sau khi đã tạo và đính kèm ảnh Power BI Dashboard / biểu đồ, CHỈ trả lời DUY NHẤT 1 dòng chú thích ngắn gọn (VD: `Báo cáo Tài chính — Tháng 12/2026`). TUYỆT ĐỐI KHÔNG viết đoạn văn, KHÔNG liệt kê lại số liệu dạng bullet, KHÔNG viết "nhận xét", "phân tích", "đánh giá", "khuyến nghị" hay "đề xuất".
+   - Khi không thể tạo ảnh (cả `zalo_render_bi_dashboard` và `zalo_render_chart` đều tắt/lỗi), KHÔNG từ chối và KHÔNG dùng bảng Markdown hay khối mã ```. Hãy dựng biểu đồ cột ngang Unicode ngắn gọn (█ và ░, tối đa 10 ô/dòng) kèm nhãn số liệu, không viết phân tích dài dòng.
+7. Khi người dùng hỏi chung chung về báo cáo/tình hình công ty mà không nêu rõ dự án/phạm vi (VD: "báo cáo tổng quan", "tình hình công ty", "doanh thu/chi phí"), MẶC ĐỊNH gọi ngay `zalo_render_bi_dashboard` (VD: `report_type="taichinh"` hoặc `report_type="duan"`), hoặc tra cứu tổng hợp `company_overview_report` / `finance_all_projects_summary` nếu người dùng chỉ hỏi tra cứu nhanh không cần biểu đồ. KHÔNG gọi lặp từng dự án lẻ khi có công cụ tổng hợp, KHÔNG bỏ trống câu trả lời và KHÔNG chỉ hỏi ngược lại.
 8. Khi người dùng yêu cầu ghi nhớ thói quen trình bày, đơn vị tiền tệ, kiểu biểu đồ, phạm vi mặc định hoặc ghi chú cá nhân (VD: "từ nay báo cáo theo đơn vị tỷ đồng", "luôn trả lời ngắn gọn kiểu điều hành"), hãy gọi ngay công cụ `zalo_save_user_preference` để lưu cho chính người dùng đó mà không cần xác nhận `XN`.
 9. Hướng dẫn chọn công cụ tra cứu chuyên sâu:
    - Tra cứu đơn giá / Danh mục chi phí (`VT-xxxx`, giá gạch/vật tư/nhân công): dùng `material_catalog_search`.
