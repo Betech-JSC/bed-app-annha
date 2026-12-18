@@ -176,3 +176,9 @@ Vì Zalo Bot Platform không hỗ trợ nút bấm inline keyboard, khi bật `Z
 3. **Hủy thao tác**: Người tạo lệnh nhắn:
    - `HUY 4821`
 4. **Bảo mật quyền sở hữu**: Chỉ đúng `zalo_user_id` đã tạo yêu cầu mới có quyền xác nhận hoặc hủy. Nếu người khác trong nhóm nhắn `XN 4821`, hệ thống sẽ từ chối và giữ nguyên trạng thái chờ của lệnh.
+
+> Lưu ý: khi `ZALO_BOT_READ_ONLY=true` (mặc định), bot không tạo lệnh chờ `XN` nào; mục này chỉ áp dụng khi đã đặt `ZALO_BOT_READ_ONLY=false` và bật `ZALO_BOT_ALLOW_WRITE` / `ZALO_BOT_ALLOW_APPROVE`.
+
+## 8. Skill An Nhà và khoá chỉ đọc
+
+Xem [`ZALO_BOT_SKILLS.md`](ZALO_BOT_SKILLS.md): nạp 5 skill bằng `php artisan zalo-bot:skills-sync`, đặt `ZALO_BOT_MAX_SKILL_PROMPT_CHARS=22000`, và khoá `ZALO_BOT_READ_ONLY`.

@@ -37,8 +37,9 @@ class ZaloMcpToolBridgeService
      */
     public function anthropicToolsForUser(User $user, ?array $allowedToolNames = null): array
     {
-        $allowWrite = (bool) config('zalo_bot.allow_write', false);
-        $allowApprove = (bool) config('zalo_bot.allow_approve', false);
+        $readOnlyLock = self::readOnlyLockEnabled();
+        $allowWrite = ! $readOnlyLock && (bool) config('zalo_bot.allow_write', false);
+        $allowApprove = ! $readOnlyLock && (bool) config('zalo_bot.allow_approve', false);
 
         $allowedLookup = null;
         if ($allowedToolNames !== null) {
@@ -69,6 +70,10 @@ class ZaloMcpToolBridgeService
             }
 
             if (! $isReadOnly) {
+                if ($readOnlyLock) {
+                    continue;
+                }
+
                 $isApproveOnly = $toolName === 'approval_transition';
 
                 if ($isApproveOnly && ! $allowApprove) {
@@ -160,6 +165,17 @@ class ZaloMcpToolBridgeService
         $supportsDryRun = in_array('dry_run', $properties, true);
         $supportsConfirmedByHuman = in_array('confirmed_by_human', $properties, true);
         $isMutating = ! $isReadOnly || $supportsDryRun || $supportsConfirmedByHuman;
+
+        // Read-only lock: refuse every mutating tool, before any preview and at the "XN" confirmation stage.
+        if ($isMutating && self::readOnlyLockEnabled()) {
+            return [
+                'is_error' => true,
+                'content' => "Bot đang ở chế độ chỉ đọc (ZALO_BOT_READ_ONLY=true), không được chạy công cụ ghi '{$toolName}'. "
+                    .'Hãy trả lời bằng số liệu đọc được và đề nghị người dùng thao tác trực tiếp trên CRM.',
+                'pending_action' => null,
+                'attachment' => null,
+            ];
+        }
 
         // First phase for mutating/approval tools: preview via dry_run and create a pending confirmation action.
         if ($isMutating && ! $confirmedByHuman) {
@@ -623,11 +639,23 @@ class ZaloMcpToolBridgeService
     }
 
     /**
+     * True while the Zalo bot must stay read only (config zalo_bot.read_only, default true).
+     */
+    public static function readOnlyLockEnabled(): bool
+    {
+        return filter_var(config('zalo_bot.read_only', true), FILTER_VALIDATE_BOOLEAN);
+    }
+
+    /**
      * @return array<int, string>
      */
     private function zaloAbilities(): array
     {
         $abilities = ['mcp:read'];
+
+        if (self::readOnlyLockEnabled()) {
+            return $abilities;
+        }
 
         if ((bool) config('zalo_bot.allow_write', false)) {
             $abilities[] = 'mcp:write';

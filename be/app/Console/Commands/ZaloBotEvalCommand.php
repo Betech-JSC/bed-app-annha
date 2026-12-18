@@ -551,8 +551,9 @@ class ZaloBotEvalCommand extends Command
      */
     private function assertRbacScope(array $effectiveToolNames, array &$failures): void
     {
-        $allowWrite = (bool) config('zalo_bot.allow_write', false);
-        $allowApprove = (bool) config('zalo_bot.allow_approve', false);
+        $readOnlyLock = ZaloMcpToolBridgeService::readOnlyLockEnabled();
+        $allowWrite = ! $readOnlyLock && (bool) config('zalo_bot.allow_write', false);
+        $allowApprove = ! $readOnlyLock && (bool) config('zalo_bot.allow_approve', false);
 
         if (! $allowApprove && in_array('approval_transition', $effectiveToolNames, true)) {
             $failures[] = 'RBAC violation: approval_transition exposed when allow_approve=false';

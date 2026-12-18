@@ -8,6 +8,7 @@ use App\Mcp\Exceptions\McpForbiddenException;
 use App\Models\Project;
 use App\Models\User;
 use App\Services\AuthorizationService;
+use App\Services\ZaloBot\ZaloMcpToolBridgeService;
 use Laravel\Sanctum\PersonalAccessToken;
 use Laravel\Sanctum\TransientToken;
 
@@ -36,6 +37,13 @@ class McpAuthorizer
         if ($ctx->transport === 'zalo') {
             if (! config('zalo_bot.enabled', false)) {
                 throw new McpForbiddenException('Zalo Bot đang bị tắt (ZALO_BOT_ENABLED=false).');
+            }
+
+            if (
+                in_array($ability, ['mcp:write', 'mcp:approve'], true)
+                && ZaloMcpToolBridgeService::readOnlyLockEnabled()
+            ) {
+                throw new McpForbiddenException('Zalo Bot đang ở chế độ chỉ đọc (ZALO_BOT_READ_ONLY=true).');
             }
 
             if ($ability === 'mcp:write' && ! config('zalo_bot.allow_write', false)) {
