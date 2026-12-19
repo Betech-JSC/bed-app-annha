@@ -191,8 +191,8 @@ class ZaloMemberAdminCommandTest extends McpTestCase
 
         // 1. /member help
         $helpReplies = $this->dispatchZaloText('/member help', 'zuser_owner_02');
-        $this->assertStringContainsString('/member code <email>', $helpReplies[0]);
-        $this->assertStringContainsString('/member off <email>', $helpReplies[0]);
+        $this->assertStringContainsString('/member code <SĐT|email>', $helpReplies[0]);
+        $this->assertStringContainsString('/member off <SĐT|email>', $helpReplies[0]);
 
         // 2. /member link <email> <zalo_id>
         $directLinkReplies = $this->dispatchZaloText('/member link hung.ks@annha.test zuser_hung_01', 'zuser_owner_02');
@@ -225,7 +225,7 @@ class ZaloMemberAdminCommandTest extends McpTestCase
 
         // Locked employee cannot ask Bot
         $blockedAskReplies = $this->dispatchZaloText('Xin chào bot', 'zuser_hung_01', 'Kỹ Sư Hùng');
-        $this->assertStringContainsString('chưa được liên kết với hệ thống ERP', $blockedAskReplies[0]);
+        $this->assertStringContainsString('đang bị quản trị viên khóa quyền dùng Bot', $blockedAskReplies[0]);
 
         // Stale /link code was revoked and cannot re-link
         $staleLinkReplies = $this->dispatchZaloText("/link {$staleCode}", 'zuser_hung_02', 'Kỹ Sư Hùng');
@@ -243,5 +243,77 @@ class ZaloMemberAdminCommandTest extends McpTestCase
         // Re-enabled employee can ask Bot again
         $okAskReplies = $this->dispatchZaloText('Xin chào bot', 'zuser_hung_01', 'Kỹ Sư Hùng');
         $this->assertStringContainsString('Xin chào, tôi đã nhận câu hỏi của bạn.', $okAskReplies[0]);
+    }
+
+    public function test_employee_one_step_self_link_by_phone_or_email_with_security_guards_and_admin_phone_controls(): void
+    {
+        $owner = $this->createMcpUser([
+            'owner' => true,
+            'name' => 'Giám Đốc Thịnh',
+            'email' => 'boss3@annha.test',
+            'phone' => '0901000001',
+        ]);
+        $this->linkUser($owner, 'zuser_owner_03');
+
+        $empPhone = $this->createMcpUser([
+            'owner' => false,
+            'name' => 'Nguyễn Văn An',
+            'email' => 'an.nv@annha.test',
+            'phone' => '0912.345.678',
+        ]);
+
+        $empEmail = $this->createMcpUser([
+            'owner' => false,
+            'name' => 'Trần Thị Bình',
+            'email' => 'binh.tt@annha.test',
+            'phone' => '0987654321',
+        ]);
+
+        // 1. Unlinked user gets friendly 1-line /link 0912345678 prompt (no artisan CLI jargon)
+        $unlinkedReplies = $this->dispatchZaloText('Xin chào', 'zuser_an_01', 'An');
+        $this->assertStringContainsString('/link 0912345678', $unlinkedReplies[0]);
+        $this->assertStringNotContainsString('php artisan', $unlinkedReplies[0]);
+
+        // 2. Employee self-links in 1 step using formatted Vietnamese phone (+84 / spaces)
+        $selfLinkPhone = $this->dispatchZaloText('/link +84 912 345 678', 'zuser_an_01', 'An');
+        $this->assertStringContainsString('Đã liên kết thành công tài khoản Nguyễn Văn An', $selfLinkPhone[0]);
+        $this->assertDatabaseHas('zalo_links', [
+            'user_id' => $empPhone->id,
+            'zalo_user_id' => 'zuser_an_01',
+            'is_active' => true,
+        ]);
+
+        // Employee can immediately ask Bot
+        $askOk = $this->dispatchZaloText('Xin chào bot', 'zuser_an_01', 'An');
+        $this->assertStringContainsString('Xin chào, tôi đã nhận câu hỏi của bạn.', $askOk[0]);
+
+        // 3. Another Zalo account CANNOT hijack an already-linked ERP account
+        $hijackReplies = $this->dispatchZaloText('/link 0912345678', 'zuser_attacker_99', 'Attacker');
+        $this->assertStringContainsString('đã được liên kết với một tài khoản Zalo khác', $hijackReplies[0]);
+
+        // 4. Employee self-links in 1 step using Email
+        $selfLinkEmail = $this->dispatchZaloText('/link binh.tt@annha.test', 'zuser_binh_01', 'Bình');
+        $this->assertStringContainsString('Đã liên kết thành công tài khoản Trần Thị Bình', $selfLinkEmail[0]);
+        $this->assertDatabaseHas('zalo_links', [
+            'user_id' => $empEmail->id,
+            'zalo_user_id' => 'zuser_binh_01',
+            'is_active' => true,
+        ]);
+
+        // 5. Admin locks employee using phone number: /member off 0912345678
+        $adminOff = $this->dispatchZaloText('/member off 0912345678', 'zuser_owner_03');
+        $this->assertStringContainsString('Đã khóa quyền hỏi Bot của Nguyễn Văn An', $adminOff[0]);
+
+        // Locked employee CANNOT self-unlock via /link 0912345678 or /link email
+        $selfUnlockAttempt = $this->dispatchZaloText('/link 0912345678', 'zuser_an_01', 'An');
+        $this->assertStringContainsString('đang bị quản trị viên khóa quyền dùng Bot', $selfUnlockAttempt[0]);
+
+        // 6. Admin re-enables employee using phone number: /member on 0912345678
+        $adminOn = $this->dispatchZaloText('/member on 0912345678', 'zuser_owner_03');
+        $this->assertStringContainsString('Đã mở lại quyền hỏi Bot cho Nguyễn Văn An', $adminOn[0]);
+
+        // /member list shows phone numbers alongside email
+        $listReplies = $this->dispatchZaloText('/member list', 'zuser_owner_03');
+        $this->assertStringContainsString('0912.345.678', $listReplies[0]);
     }
 }

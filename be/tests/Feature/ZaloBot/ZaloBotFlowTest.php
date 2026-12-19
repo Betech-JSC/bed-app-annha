@@ -171,8 +171,8 @@ class ZaloBotFlowTest extends McpTestCase
         $this->assertStringContainsString('Trợ lý AI ERP BED An Nha (Zalo Bot)', $sentTexts[1]);
         $this->assertStringContainsString('XN <MÃ> / HUY <MÃ>', $sentTexts[2]);
         $this->assertStringContainsString('Đã xóa lịch sử hội thoại (1 tin nhắn)', $sentTexts[3]);
-        $this->assertStringContainsString('chưa được liên kết', $sentTexts[4]);
-        $this->assertStringContainsString('/link <MÃ_LIÊN_KẾT>', $sentTexts[4]);
+        $this->assertStringContainsString('Để bắt đầu hỏi Bot An Nhà', $sentTexts[4]);
+        $this->assertStringContainsString('/link 0912345678', $sentTexts[4]);
 
         $this->assertSame(0, ZaloMessage::query()->where('chat_id', self::GROUP_CHAT_ID)->count());
         $this->assertSame(1, ZaloMessage::query()->where('chat_id', 'zalo_other_chat')->count());
