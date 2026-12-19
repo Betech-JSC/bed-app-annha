@@ -58,6 +58,7 @@ class FinanceLedgerInspectTool extends Tool
             'project_id' => $schema->integer()->description('ID dự án cần lọc (tùy chọn; tự động lọc theo phạm vi dự án user có quyền xem; không áp dụng cho company_costs).'),
             'cost_group_id' => $schema->integer()->description('ID nhóm chi phí cần lọc (tùy chọn; áp dụng cho costs, company_costs, budgets, invoices đầu ra).'),
             'status' => $schema->string()->description('Lọc theo trạng thái bản ghi (tùy chọn).'),
+            'include_cancelled' => $schema->boolean()->description('Có bao gồm bản ghi đã hủy (cancelled) hoặc bị từ chối (rejected) hay không (mặc định false; bỏ qua nếu đã truyền status cụ thể).'),
             'search' => $schema->string()->description('Từ khóa tìm kiếm theo tên, mô tả, mã phiếu, số hóa đơn, ghi chú (tùy chọn).'),
             'from_date' => $schema->string()->description('Ngày bắt đầu lọc (YYYY-MM-DD, tùy chọn).'),
             'to_date' => $schema->string()->description('Ngày kết thúc lọc (YYYY-MM-DD, tùy chọn).'),
@@ -122,6 +123,7 @@ class FinanceLedgerInspectTool extends Tool
         }
 
         $status = $this->normalizeString($request->get('status'));
+        $includeCancelled = filter_var($request->get('include_cancelled', false), FILTER_VALIDATE_BOOLEAN);
         $search = $this->normalizeString($request->get('search'));
         $page = max(1, (int) $request->get('page', 1));
         $perPage = max(1, min(100, (int) $request->get('per_page', 20)));
@@ -130,6 +132,7 @@ class FinanceLedgerInspectTool extends Tool
             'project_id' => $projectId,
             'cost_group_id' => $costGroupId,
             'status' => $status,
+            'include_cancelled' => $includeCancelled,
             'search' => $search,
             'from_date' => $fromDate,
             'to_date' => $toDate,
@@ -183,6 +186,8 @@ class FinanceLedgerInspectTool extends Tool
 
         if ($filters['status'] !== null) {
             $query->where('status', $filters['status']);
+        } elseif (! $filters['include_cancelled']) {
+            $query->where(fn (Builder $sq) => $sq->whereNull('status')->orWhereNotIn('status', ['cancelled', 'rejected']));
         }
 
         if ($filters['from_date'] !== null) {
@@ -288,6 +293,8 @@ class FinanceLedgerInspectTool extends Tool
 
         if ($filters['status'] !== null) {
             $query->where('status', $filters['status']);
+        } elseif (! $filters['include_cancelled']) {
+            $query->where(fn (Builder $sq) => $sq->whereNull('status')->orWhereNotIn('status', ['cancelled', 'rejected']));
         }
 
         if ($filters['from_date'] !== null) {
@@ -387,6 +394,8 @@ class FinanceLedgerInspectTool extends Tool
 
         if ($filters['status'] !== null) {
             $query->where('status', $filters['status']);
+        } elseif (! $filters['include_cancelled']) {
+            $query->where(fn (Builder $sq) => $sq->whereNull('status')->orWhereNotIn('status', ['cancelled', 'rejected']));
         }
 
         if ($filters['from_date'] !== null) {
@@ -500,6 +509,8 @@ class FinanceLedgerInspectTool extends Tool
 
         if ($filters['status'] !== null) {
             $query->where('status', $filters['status']);
+        } elseif (! $filters['include_cancelled']) {
+            $query->where(fn (Builder $sq) => $sq->whereNull('status')->orWhereNotIn('status', ['cancelled', 'rejected']));
         }
 
         if ($filters['from_date'] !== null) {
@@ -623,6 +634,8 @@ class FinanceLedgerInspectTool extends Tool
 
         if ($filters['status'] !== null) {
             $query->where('status', $filters['status']);
+        } elseif (! $filters['include_cancelled']) {
+            $query->where(fn (Builder $sq) => $sq->whereNull('status')->orWhereNotIn('status', ['cancelled', 'rejected']));
         }
 
         if ($filters['from_date'] !== null) {

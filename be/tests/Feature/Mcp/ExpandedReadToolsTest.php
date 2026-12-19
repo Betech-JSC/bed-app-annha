@@ -32,6 +32,8 @@ use App\Models\Subcontractor;
 use App\Models\SubcontractorContract;
 use App\Models\SubcontractorPayment;
 use App\Models\Supplier;
+use App\Models\SupplierAcceptance;
+use App\Models\SupplierContract;
 use App\Services\ZaloBot\ZaloIntentRouterService;
 use Illuminate\Support\Str;
 
@@ -804,5 +806,233 @@ class ExpandedReadToolsTest extends McpTestCase
                 "Prompt '{$prompt}' routed to '{$profile->name}' which does not include '{$expectedTool}'."
             );
         }
+    }
+
+    public function test_read_tools_exclude_cancelled_and_rejected_by_default_and_reveal_with_include_cancelled(): void
+    {
+        $this->configureMcpFlags(enabled: true);
+
+        $owner = $this->createMcpUser([], true);
+        $token = $this->createMcpToken($owner, ['mcp:read']);
+        $project = $this->createMcpProject($owner);
+
+        // 1. SubcontractorInspectTool: active vs cancelled/rejected payment & contract
+        $sub = Subcontractor::create([
+            'project_id' => $project->id,
+            'name' => 'NTP Kiểm Tra Hủy ' . Str::random(4),
+            'category' => 'Nhôm kính',
+            'total_quote' => 50_000_000,
+            'total_paid' => 10_000_000,
+            'progress_status' => 'in_progress',
+            'payment_status' => 'partial',
+        ]);
+
+        $activeSubPay = SubcontractorPayment::withoutEvents(fn () => SubcontractorPayment::create([
+            'uuid' => (string) Str::uuid(),
+            'subcontractor_id' => $sub->id,
+            'project_id' => $project->id,
+            'payment_number' => 'PT-ACTIVE-' . Str::upper(Str::random(4)),
+            'amount' => 10_000_000,
+            'payment_date' => now()->toDateString(),
+            'status' => 'paid',
+            'created_by' => $owner->id,
+        ]));
+
+        $cancelledSubPay = SubcontractorPayment::withoutEvents(fn () => SubcontractorPayment::create([
+            'uuid' => (string) Str::uuid(),
+            'subcontractor_id' => $sub->id,
+            'project_id' => $project->id,
+            'payment_number' => 'PT-CANCEL-' . Str::upper(Str::random(4)),
+            'amount' => 15_000_000,
+            'payment_date' => now()->toDateString(),
+            'status' => 'cancelled',
+            'created_by' => $owner->id,
+        ]));
+
+        $cancelledSubContract = SubcontractorContract::create([
+            'subcontractor_id' => $sub->id,
+            'project_id' => $project->id,
+            'contract_number' => 'HDNTP-CANCEL-' . Str::upper(Str::random(4)),
+            'contract_name' => 'Hợp đồng NTP đã hủy',
+            'contract_date' => now()->toDateString(),
+            'start_date' => now()->toDateString(),
+            'contract_value' => 20_000_000,
+            'status' => 'cancelled',
+            'created_by' => $owner->id,
+        ]);
+
+        $subDefault = $this->decodeToolJson('subcontractor_inspect', ['project_id' => $project->id], $token->plainTextToken);
+        $subRowDefault = collect($subDefault['data'] ?? [])->firstWhere('id', $sub->id);
+        $this->assertNotNull($subRowDefault);
+        $this->assertNotNull(collect($subRowDefault['payments'])->firstWhere('id', $activeSubPay->id));
+        $this->assertNull(collect($subRowDefault['payments'])->firstWhere('id', $cancelledSubPay->id));
+        $this->assertNull(collect($subRowDefault['contracts'])->firstWhere('id', $cancelledSubContract->id));
+
+        $subWithCancelled = $this->decodeToolJson('subcontractor_inspect', [
+            'project_id' => $project->id,
+            'include_cancelled' => true,
+        ], $token->plainTextToken);
+        $subRowWithCancelled = collect($subWithCancelled['data'] ?? [])->firstWhere('id', $sub->id);
+        $this->assertNotNull(collect($subRowWithCancelled['payments'])->firstWhere('id', $cancelledSubPay->id));
+        $this->assertNotNull(collect($subRowWithCancelled['contracts'])->firstWhere('id', $cancelledSubContract->id));
+
+        // 2. FinanceLedgerInspectTool: approved vs rejected cost
+        $activeCost = Cost::create([
+            'project_id' => $project->id,
+            'name' => 'Chi phí hợp lệ Test',
+            'amount' => 5_000_000,
+            'cost_date' => now()->toDateString(),
+            'status' => 'approved',
+            'created_by' => $owner->id,
+        ]);
+        $rejectedCost = Cost::create([
+            'project_id' => $project->id,
+            'name' => 'Chi phí bị từ chối Test',
+            'amount' => 7_000_000,
+            'cost_date' => now()->toDateString(),
+            'status' => 'rejected',
+            'created_by' => $owner->id,
+        ]);
+
+        $costsDefault = $this->decodeToolJson('finance_ledger_inspect', [
+            'section' => 'costs',
+            'project_id' => $project->id,
+        ], $token->plainTextToken);
+        $this->assertNotNull(collect($costsDefault['data'] ?? [])->firstWhere('id', $activeCost->id));
+        $this->assertNull(collect($costsDefault['data'] ?? [])->firstWhere('id', $rejectedCost->id));
+
+        $costsWithCancelled = $this->decodeToolJson('finance_ledger_inspect', [
+            'section' => 'costs',
+            'project_id' => $project->id,
+            'include_cancelled' => true,
+        ], $token->plainTextToken);
+        $this->assertNotNull(collect($costsWithCancelled['data'] ?? [])->firstWhere('id', $rejectedCost->id));
+
+        // Explicit status='rejected' overrides default exclusion
+        $costsExplicit = $this->decodeToolJson('finance_ledger_inspect', [
+            'section' => 'costs',
+            'project_id' => $project->id,
+            'status' => 'rejected',
+        ], $token->plainTextToken);
+        $this->assertNotNull(collect($costsExplicit['data'] ?? [])->firstWhere('id', $rejectedCost->id));
+
+        // 3. SupplierContractInspectTool: active vs cancelled contract & acceptance
+        $supplier = Supplier::create([
+            'name' => 'NCC Kiểm Tra Hủy ' . Str::random(4),
+            'code' => 'NCC-C-' . Str::upper(Str::random(4)),
+            'status' => 'active',
+        ]);
+        $activeSupContract = SupplierContract::create([
+            'supplier_id' => $supplier->id,
+            'project_id' => $project->id,
+            'contract_number' => 'HDNCC-OK-' . Str::upper(Str::random(4)),
+            'contract_name' => 'HĐ NCC hợp lệ',
+            'contract_date' => now()->toDateString(),
+            'start_date' => now()->toDateString(),
+            'contract_value' => 30_000_000,
+            'status' => 'active',
+            'created_by' => $owner->id,
+        ]);
+        $cancelledSupContract = SupplierContract::create([
+            'supplier_id' => $supplier->id,
+            'project_id' => $project->id,
+            'contract_number' => 'HDNCC-CAN-' . Str::upper(Str::random(4)),
+            'contract_name' => 'HĐ NCC đã hủy',
+            'contract_date' => now()->toDateString(),
+            'start_date' => now()->toDateString(),
+            'contract_value' => 12_000_000,
+            'status' => 'cancelled',
+            'created_by' => $owner->id,
+        ]);
+        $rejectedAcceptance = SupplierAcceptance::create([
+            'supplier_id' => $supplier->id,
+            'project_id' => $project->id,
+            'acceptance_number' => 'NT-REJ-' . Str::upper(Str::random(4)),
+            'acceptance_name' => 'Nghiệm thu bị từ chối',
+            'acceptance_date' => now()->toDateString(),
+            'accepted_amount' => 4_000_000,
+            'status' => 'rejected',
+            'created_by' => $owner->id,
+        ]);
+
+        $supDefault = $this->decodeToolJson('supplier_contract_inspect', ['supplier_id' => $supplier->id], $token->plainTextToken);
+        $supRowDefault = collect($supDefault['data'] ?? [])->firstWhere('id', $supplier->id);
+        $this->assertNotNull(collect($supRowDefault['contracts'])->firstWhere('id', $activeSupContract->id));
+        $this->assertNull(collect($supRowDefault['contracts'])->firstWhere('id', $cancelledSupContract->id));
+        $this->assertNull(collect($supRowDefault['acceptances'])->firstWhere('id', $rejectedAcceptance->id));
+
+        $supWithCancelled = $this->decodeToolJson('supplier_contract_inspect', [
+            'supplier_id' => $supplier->id,
+            'include_cancelled' => true,
+        ], $token->plainTextToken);
+        $supRowWithCancelled = collect($supWithCancelled['data'] ?? [])->firstWhere('id', $supplier->id);
+        $this->assertNotNull(collect($supRowWithCancelled['contracts'])->firstWhere('id', $cancelledSupContract->id));
+        $this->assertNotNull(collect($supRowWithCancelled['acceptances'])->firstWhere('id', $rejectedAcceptance->id));
+
+        // 4. WarehouseInventoryInspectTool: approved vs rejected MaterialBill
+        $approvedBill = MaterialBill::create([
+            'project_id' => $project->id,
+            'supplier_id' => $supplier->id,
+            'bill_number' => 'PN-OK-' . Str::upper(Str::random(4)),
+            'bill_date' => now()->toDateString(),
+            'total_amount' => 8_000_000,
+            'status' => 'approved',
+            'created_by' => $owner->id,
+        ]);
+        $rejectedBill = MaterialBill::create([
+            'project_id' => $project->id,
+            'supplier_id' => $supplier->id,
+            'bill_number' => 'PN-REJ-' . Str::upper(Str::random(4)),
+            'bill_date' => now()->toDateString(),
+            'total_amount' => 9_000_000,
+            'status' => 'rejected',
+            'created_by' => $owner->id,
+        ]);
+
+        $whDefault = $this->decodeToolJson('warehouse_inventory_inspect', [
+            'project_id' => $project->id,
+            'include_bills' => true,
+        ], $token->plainTextToken);
+        $this->assertNotNull(collect($whDefault['bills'] ?? [])->firstWhere('id', $approvedBill->id));
+        $this->assertNull(collect($whDefault['bills'] ?? [])->firstWhere('id', $rejectedBill->id));
+
+        $whWithCancelled = $this->decodeToolJson('warehouse_inventory_inspect', [
+            'project_id' => $project->id,
+            'include_bills' => true,
+            'include_cancelled' => true,
+        ], $token->plainTextToken);
+        $this->assertNotNull(collect($whWithCancelled['bills'] ?? [])->firstWhere('id', $rejectedBill->id));
+
+        // 5. OperationsCashflowInspectTool: completed vs rejected PettyCashTransaction
+        $completedPetty = PettyCashTransaction::create([
+            'code' => 'PC-OK-' . Str::upper(Str::random(4)),
+            'type' => 'outflow',
+            'amount' => 1_000_000,
+            'transaction_date' => now()->toDateString(),
+            'status' => 'completed',
+            'description' => 'Chi quỹ hợp lệ',
+            'created_by' => $owner->id,
+        ]);
+        $rejectedPetty = PettyCashTransaction::create([
+            'code' => 'PC-REJ-' . Str::upper(Str::random(4)),
+            'type' => 'outflow',
+            'amount' => 2_000_000,
+            'transaction_date' => now()->toDateString(),
+            'status' => 'rejected',
+            'description' => 'Chi quỹ bị từ chối',
+            'created_by' => $owner->id,
+        ]);
+
+        $pettyDefault = $this->decodeToolJson('operations_cashflow_inspect', [
+            'section' => 'petty_cash',
+        ], $token->plainTextToken);
+        $this->assertNotNull(collect($pettyDefault['data'] ?? [])->firstWhere('id', $completedPetty->id));
+        $this->assertNull(collect($pettyDefault['data'] ?? [])->firstWhere('id', $rejectedPetty->id));
+
+        $pettyWithCancelled = $this->decodeToolJson('operations_cashflow_inspect', [
+            'section' => 'petty_cash',
+            'include_cancelled' => true,
+        ], $token->plainTextToken);
+        $this->assertNotNull(collect($pettyWithCancelled['data'] ?? [])->firstWhere('id', $rejectedPetty->id));
     }
 }

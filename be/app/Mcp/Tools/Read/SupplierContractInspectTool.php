@@ -39,6 +39,7 @@ class SupplierContractInspectTool extends Tool
             'project_id' => $schema->integer()->description('Lọc hợp đồng / nghiệm thu theo ID dự án (tùy chọn).'),
             'supplier_id' => $schema->integer()->description('Lọc theo ID nhà cung cấp cụ thể (tùy chọn).'),
             'status' => $schema->string()->description('Lọc theo trạng thái nhà cung cấp (tùy chọn).'),
+            'include_cancelled' => $schema->boolean()->description('Có bao gồm hợp đồng / nghiệm thu đã hủy (cancelled) hoặc bị từ chối (rejected) hay không (mặc định false).'),
             'search' => $schema->string()->description('Tìm kiếm theo tên, mã, người liên hệ hoặc số điện thoại nhà cung cấp.'),
             'page' => $schema->integer()->description('Số trang (mặc định 1).')->min(1),
             'per_page' => $schema->integer()->description('Số bản ghi mỗi trang (mặc định 20, tối đa 100).')->min(1)->max(100),
@@ -76,20 +77,27 @@ class SupplierContractInspectTool extends Tool
         $perPage = max(1, min(100, (int) $request->get('per_page', 20)));
         $supplierId = $request->get('supplier_id') !== null ? (int) $request->get('supplier_id') : null;
         $status = $request->get('status');
+        $includeCancelled = filter_var($request->get('include_cancelled', false), FILTER_VALIDATE_BOOLEAN);
         $search = $request->get('search');
 
         // CRITICAL: Read-only Eloquent query — NEVER call SupplierService::getSuppliers()
         // because it invokes $supplier->recalculateFinancials() which writes to DB!
         $query = Supplier::query()->with([
-            'contracts' => function ($q) use ($project) {
+            'contracts' => function ($q) use ($project, $includeCancelled) {
                 if ($project instanceof Project) {
                     $q->where('project_id', $project->id);
                 }
+                if (! $includeCancelled) {
+                    $q->where(fn ($sq) => $sq->whereNull('status')->orWhereNotIn('status', ['cancelled', 'rejected']));
+                }
                 $q->orderByDesc('contract_date');
             },
-            'acceptances' => function ($q) use ($project) {
+            'acceptances' => function ($q) use ($project, $includeCancelled) {
                 if ($project instanceof Project) {
                     $q->where('project_id', $project->id);
+                }
+                if (! $includeCancelled) {
+                    $q->where(fn ($sq) => $sq->whereNull('status')->orWhereNotIn('status', ['cancelled', 'rejected']));
                 }
                 $q->orderByDesc('acceptance_date');
             },
@@ -100,9 +108,18 @@ class SupplierContractInspectTool extends Tool
         }
 
         if ($project instanceof Project) {
-            $query->where(function ($q) use ($project) {
-                $q->whereHas('contracts', fn ($cq) => $cq->where('project_id', $project->id))
-                    ->orWhereHas('acceptances', fn ($aq) => $aq->where('project_id', $project->id));
+            $query->where(function ($q) use ($project, $includeCancelled) {
+                $q->whereHas('contracts', function ($cq) use ($project, $includeCancelled) {
+                    $cq->where('project_id', $project->id);
+                    if (! $includeCancelled) {
+                        $cq->where(fn ($sq) => $sq->whereNull('status')->orWhereNotIn('status', ['cancelled', 'rejected']));
+                    }
+                })->orWhereHas('acceptances', function ($aq) use ($project, $includeCancelled) {
+                    $aq->where('project_id', $project->id);
+                    if (! $includeCancelled) {
+                        $aq->where(fn ($sq) => $sq->whereNull('status')->orWhereNotIn('status', ['cancelled', 'rejected']));
+                    }
+                });
             });
         }
 

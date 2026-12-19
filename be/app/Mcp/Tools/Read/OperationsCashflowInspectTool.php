@@ -56,6 +56,7 @@ class OperationsCashflowInspectTool extends Tool
             'search' => $schema->string()->description('Từ khóa tìm kiếm (tùy chọn).'),
             'type' => $schema->string()->description('Lọc loại giao dịch (inflow / outflow) cho petty_cash hoặc cashflow (tùy chọn).'),
             'status' => $schema->string()->description('Lọc trạng thái cho petty_cash hoặc shareholders (tùy chọn).'),
+            'include_cancelled' => $schema->boolean()->description('Có bao gồm giao dịch quỹ / cổ đông đã hủy (cancelled) hoặc bị từ chối (rejected) hay không (mặc định false; bỏ qua nếu đã truyền status cụ thể).'),
             'page' => $schema->integer()->description('Số trang (>= 1, mặc định 1).')->min(1),
             'per_page' => $schema->integer()->description('Số bản ghi mỗi trang (1..100, mặc định 20).')->min(1)->max(100),
         ];
@@ -107,6 +108,7 @@ class OperationsCashflowInspectTool extends Tool
         $search = $this->normalizeString($request->get('search'));
         $type = $this->normalizeString($request->get('type'));
         $status = $this->normalizeString($request->get('status'));
+        $includeCancelled = filter_var($request->get('include_cancelled', false), FILTER_VALIDATE_BOOLEAN);
         $page = max(1, (int) $request->get('page', 1));
         $perPage = max(1, min(100, (int) $request->get('per_page', 20)));
 
@@ -116,6 +118,7 @@ class OperationsCashflowInspectTool extends Tool
             'search' => $search,
             'type' => $type,
             'status' => $status,
+            'include_cancelled' => $includeCancelled,
             'page' => $page,
             'per_page' => $perPage,
         ];
@@ -299,6 +302,8 @@ class OperationsCashflowInspectTool extends Tool
 
         if ($filters['status'] !== null) {
             $query->where('status', $filters['status']);
+        } elseif (! $filters['include_cancelled']) {
+            $query->where(fn (Builder $sq) => $sq->whereNull('status')->orWhereNotIn('status', ['cancelled', 'rejected']));
         }
 
         if ($filters['from_date'] !== null) {
@@ -394,6 +399,8 @@ class OperationsCashflowInspectTool extends Tool
 
         if ($filters['status'] !== null) {
             $query->where('status', $filters['status']);
+        } elseif (! $filters['include_cancelled']) {
+            $query->where(fn (Builder $sq) => $sq->whereNull('status')->orWhereNotIn('status', ['cancelled', 'rejected']));
         }
 
         if ($filters['from_date'] !== null) {

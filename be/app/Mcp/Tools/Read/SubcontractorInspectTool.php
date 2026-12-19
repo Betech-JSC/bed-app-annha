@@ -45,6 +45,7 @@ class SubcontractorInspectTool extends Tool
             'include_contracts' => $schema->boolean()->description('Có kèm danh sách hợp đồng nhà thầu phụ hay không (mặc định true).'),
             'include_payments' => $schema->boolean()->description('Có kèm lịch sử thanh toán nhà thầu phụ hay không (mặc định true).'),
             'include_progress' => $schema->boolean()->description('Có kèm lịch sử báo cáo tiến độ nhà thầu phụ hay không (mặc định false).'),
+            'include_cancelled' => $schema->boolean()->description('Có bao gồm hợp đồng / phiếu thanh toán đã hủy (cancelled) hoặc bị từ chối (rejected) hay không (mặc định false).'),
             'page' => $schema->integer()->description('Số trang (mặc định 1).')->min(1),
             'per_page' => $schema->integer()->description('Số bản ghi mỗi trang (mặc định 20, tối đa 100).')->min(1)->max(100),
         ];
@@ -113,6 +114,7 @@ class SubcontractorInspectTool extends Tool
         $includeContracts = (bool) $request->get('include_contracts', true);
         $includePayments = (bool) $request->get('include_payments', true);
         $includeProgress = (bool) $request->get('include_progress', false);
+        $includeCancelled = filter_var($request->get('include_cancelled', false), FILTER_VALIDATE_BOOLEAN);
 
         $eagerLoads = [
             'project:id,code,name',
@@ -120,13 +122,19 @@ class SubcontractorInspectTool extends Tool
         ];
 
         if ($includeContracts) {
-            $eagerLoads['contracts'] = function ($q) {
+            $eagerLoads['contracts'] = function ($q) use ($includeCancelled) {
+                if (! $includeCancelled) {
+                    $q->where(fn ($sq) => $sq->whereNull('status')->orWhereNotIn('status', ['cancelled', 'rejected']));
+                }
                 $q->orderByDesc('contract_date')->orderByDesc('id');
             };
         }
 
         if ($includePayments) {
-            $eagerLoads['payments'] = function ($q) {
+            $eagerLoads['payments'] = function ($q) use ($includeCancelled) {
+                if (! $includeCancelled) {
+                    $q->where(fn ($sq) => $sq->whereNull('status')->orWhereNotIn('status', ['cancelled', 'rejected']));
+                }
                 $q->orderByDesc('payment_date')->orderByDesc('id');
             };
         }

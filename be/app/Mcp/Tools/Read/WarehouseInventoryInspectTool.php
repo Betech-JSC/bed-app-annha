@@ -45,6 +45,7 @@ class WarehouseInventoryInspectTool extends Tool
             'include_warnings' => $schema->boolean()->description('Có kèm cảnh báo vượt định mức / tồn kho thấp hay không (mặc định true, chỉ áp dụng khi có project_id).'),
             'include_bills' => $schema->boolean()->description('Có kèm danh sách phiếu mua/nhập vật tư gần nhất (MaterialBill) kèm chi tiết đơn giá hay không (mặc định false).'),
             'include_transactions' => $schema->boolean()->description('Có kèm lịch sử giao dịch nhập/xuất/chuyển kho gần nhất (MaterialTransaction) hay không (mặc định false).'),
+            'include_cancelled' => $schema->boolean()->description('Có bao gồm phiếu nhập vật tư / giao dịch kho đã hủy (cancelled) hoặc bị từ chối (rejected) hay không (mặc định false).'),
             'page' => $schema->integer()->description('Số trang phân trang danh sách tồn kho (mặc định 1).')->min(1),
             'per_page' => $schema->integer()->description('Số bản ghi tồn kho mỗi trang (mặc định 20, tối đa 100).')->min(1)->max(100),
         ];
@@ -83,6 +84,7 @@ class WarehouseInventoryInspectTool extends Tool
         $includeWarnings = (bool) $request->get('include_warnings', true);
         $includeBills = (bool) $request->get('include_bills', false);
         $includeTransactions = (bool) $request->get('include_transactions', false);
+        $includeCancelled = filter_var($request->get('include_cancelled', false), FILTER_VALIDATE_BOOLEAN);
 
         // Read-only Eloquent query (avoids MaterialQuotaService::getInventory() which calls syncAllInventory() on empty)
         $inventoryQuery = MaterialInventory::query()
@@ -214,6 +216,10 @@ class WarehouseInventoryInspectTool extends Tool
                 $billsQuery->whereNull('project_id');
             }
 
+            if (! $includeCancelled) {
+                $billsQuery->where(fn ($sq) => $sq->whereNull('status')->orWhereNotIn('status', ['cancelled', 'rejected']));
+            }
+
             if ($search !== null) {
                 $billsQuery->where(function ($q) use ($search) {
                     $q->where('bill_number', 'like', "%{$search}%")
@@ -279,6 +285,10 @@ class WarehouseInventoryInspectTool extends Tool
                 });
             } else {
                 $txQuery->whereNull('project_id');
+            }
+
+            if (! $includeCancelled) {
+                $txQuery->where(fn ($sq) => $sq->whereNull('status')->orWhereNotIn('status', ['cancelled', 'rejected']));
             }
 
             if ($search !== null) {
