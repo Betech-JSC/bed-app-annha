@@ -233,6 +233,28 @@ class ZaloIntentRouterService
     ];
 
     /**
+     * Strong visual report / chart signals that justify sending the Power BI Fast Ack message.
+     *
+     * @var array<int, string>
+     */
+    private const VISUAL_REPORT_FAST_ACK_PHRASES = [
+        'bao cao',
+        'bc',
+        'bieu do',
+        'do thi',
+        'dashboard',
+        'power bi',
+        've bieu do',
+        've do thi',
+        've dashboard',
+        've bao cao',
+        've chart',
+        'chart',
+        'graph',
+        'report',
+    ];
+
+    /**
      * @var array<int, string>
      */
     private const QUICK_LOOKUP_PHRASES = [
@@ -289,7 +311,7 @@ class ZaloIntentRouterService
         }
 
         if ($this->matchesReportAnalytics($normalized, $rawLower)) {
-            return $this->reportAnalyticsProfile();
+            return $this->reportAnalyticsProfile($this->matchesVisualReportRequest($normalized, $rawLower));
         }
 
         if ($this->matchesQuickLookup($normalized)) {
@@ -330,6 +352,24 @@ class ZaloIntentRouterService
     private function matchesReportAnalytics(string $normalized, string $rawLower = ''): bool
     {
         if ($this->containsAnyPhrase($normalized, self::REPORT_ANALYTICS_PHRASES)) {
+            return true;
+        }
+
+        // Match Vietnamese "vẽ" specifically (avoiding false positives on "về" after ASCII folding).
+        if ($rawLower !== '' && preg_match('/(?<![\p{L}\p{N}_])vẽ(?![\p{L}\p{N}_])/u', $rawLower) === 1) {
+            return true;
+        }
+
+        return false;
+    }
+
+    private function matchesVisualReportRequest(string $normalized, string $rawLower = ''): bool
+    {
+        if (str_starts_with($normalized, '/bc') || preg_match('/(?:^|\s)\/bc(?:\s|$)/', $normalized) === 1) {
+            return true;
+        }
+
+        if ($this->containsAnyPhrase($normalized, self::VISUAL_REPORT_FAST_ACK_PHRASES)) {
             return true;
         }
 
@@ -386,18 +426,20 @@ class ZaloIntentRouterService
         );
     }
 
-    private function reportAnalyticsProfile(): AgentProfile
+    private function reportAnalyticsProfile(bool $isVisualReportRequest = true): AgentProfile
     {
         $defaultModel = $this->defaultModel();
         $model = $this->configuredModel('zalo_bot.models.reasoning', $defaultModel);
+
+        $sendFastAck = $isVisualReportRequest && (bool) config('zalo_bot.fast_ack_enabled', true);
 
         return new AgentProfile(
             name: self::PROFILE_REPORT_ANALYTICS,
             model: $model,
             maxRounds: 8,
-            maxTokens: 3072,
-            sendFastAck: (bool) config('zalo_bot.fast_ack_enabled', true),
-            fastAckMessage: self::REPORT_FAST_ACK_MESSAGE,
+            maxTokens: 6144,
+            sendFastAck: $sendFastAck,
+            fastAckMessage: $sendFastAck ? self::REPORT_FAST_ACK_MESSAGE : null,
             allowedTools: self::REPORT_ANALYTICS_TOOLS,
             skillTags: ['report', 'analytics', 'finance', 'chart'],
             extraSystemHint: 'CHẾ ĐỘ CHỈ HÌNH ẢNH POWER BI (Power BI Visual-Only Mode — BẮT BUỘC): '

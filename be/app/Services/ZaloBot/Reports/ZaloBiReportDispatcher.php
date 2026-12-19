@@ -210,7 +210,8 @@ class ZaloBiReportDispatcher
             ];
         }
 
-        $caption = trim((string) ($render['caption'] ?? ''));
+        $specCaption = trim((string) ($spec['caption'] ?? ''));
+        $caption = $specCaption !== '' ? $specCaption : trim((string) ($render['caption'] ?? ''));
         if ($caption === '') {
             $title = (string) ($spec['title'] ?? 'Báo cáo BED CRM');
             $periodLabel = trim((string) ($spec['period_label'] ?? ''));

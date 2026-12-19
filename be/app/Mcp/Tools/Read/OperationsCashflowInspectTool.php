@@ -146,10 +146,10 @@ class OperationsCashflowInspectTool extends Tool
         $totalIssuedShares = (int) ShareIssuance::sum('shares_count');
 
         // 2. Contract & Operating Costs summary
-        $totalContractValue = round((float) Contract::sum('contract_value'), 2);
+        $totalContractValue = round((float) Contract::whereHas('project')->sum('contract_value'), 2);
         $completedProjectsValue = round((float) Contract::whereHas('project', fn (Builder $q) => $q->where('status', 'completed'))->sum('contract_value'), 2);
 
-        $projectCostsQuery = Cost::projectCosts()->where('status', '!=', 'rejected');
+        $projectCostsQuery = Cost::projectCosts()->whereHas('project')->where('status', '!=', 'rejected');
         $operatingCostsQuery = Cost::companyCosts()->where('status', '!=', 'rejected');
 
         if ($filters['from_date'] !== null) {
@@ -172,13 +172,14 @@ class OperationsCashflowInspectTool extends Tool
             ->toArray();
 
         // 3. Petty cash summary (matches CrmPettyCashController::index())
-        $pettyInflow = round((float) PettyCashTransaction::where('type', 'inflow')->where('status', 'completed')->sum('amount'), 2);
-        $pettyOutflow = round((float) PettyCashTransaction::where('type', 'outflow')->where('status', 'completed')->sum('amount'), 2);
+        $activePettyScope = static fn (Builder $q) => $q->whereNull('project_id')->orWhereHas('project');
+        $pettyInflow = round((float) PettyCashTransaction::where($activePettyScope)->where('type', 'inflow')->where('status', 'completed')->sum('amount'), 2);
+        $pettyOutflow = round((float) PettyCashTransaction::where($activePettyScope)->where('type', 'outflow')->where('status', 'completed')->sum('amount'), 2);
         $pettyBalance = round($pettyInflow - $pettyOutflow, 2);
-        $pettyPendingCount = (int) PettyCashTransaction::whereIn('status', ['draft', 'pending_approval'])->count();
+        $pettyPendingCount = (int) PettyCashTransaction::where($activePettyScope)->whereIn('status', ['draft', 'pending_approval'])->count();
 
         // 4. CashFlow summary
-        $cfQuery = CashFlow::query();
+        $cfQuery = CashFlow::query()->whereHas('project');
         $this->applyCashflowDateFilter($cfQuery, $filters['from_date'], $filters['to_date']);
         $cfInflows = round((float) (clone $cfQuery)->where('type', 'inflow')->sum('amount'), 2);
         $cfOutflows = round((float) (clone $cfQuery)->where('type', 'outflow')->sum('amount'), 2);
@@ -222,6 +223,7 @@ class OperationsCashflowInspectTool extends Tool
                 'month' => $month->format('Y-m'),
                 'label' => $month->format('m/Y'),
                 'project_costs' => round((float) Cost::projectCosts()
+                    ->whereHas('project')
                     ->where('status', '!=', 'rejected')
                     ->whereDate('cost_date', '>=', $start)
                     ->whereDate('cost_date', '<=', $end)
@@ -280,7 +282,10 @@ class OperationsCashflowInspectTool extends Tool
         // Matches CrmPettyCashController::index()
         $authorizer->authorize($ctx, 'mcp:read', Permissions::OPERATIONS_DASHBOARD_VIEW);
 
+        $activePettyScope = static fn (Builder $q) => $q->whereNull('project_id')->orWhereHas('project');
+
         $query = PettyCashTransaction::query()
+            ->where($activePettyScope)
             ->with([
                 'project:id,code,name',
                 'user:id,name',
@@ -321,10 +326,10 @@ class OperationsCashflowInspectTool extends Tool
         $filteredOutflow = round((float) (clone $query)->where('type', 'outflow')->sum('amount'), 2);
 
         // Global petty cash balance (completed transactions, matching CrmPettyCashController)
-        $completedInflow = round((float) PettyCashTransaction::where('type', 'inflow')->where('status', 'completed')->sum('amount'), 2);
-        $completedOutflow = round((float) PettyCashTransaction::where('type', 'outflow')->where('status', 'completed')->sum('amount'), 2);
+        $completedInflow = round((float) PettyCashTransaction::where($activePettyScope)->where('type', 'inflow')->where('status', 'completed')->sum('amount'), 2);
+        $completedOutflow = round((float) PettyCashTransaction::where($activePettyScope)->where('type', 'outflow')->where('status', 'completed')->sum('amount'), 2);
         $currentBalance = round($completedInflow - $completedOutflow, 2);
-        $pendingCount = (int) PettyCashTransaction::whereIn('status', ['draft', 'pending_approval'])->count();
+        $pendingCount = (int) PettyCashTransaction::where($activePettyScope)->whereIn('status', ['draft', 'pending_approval'])->count();
 
         $paginator = $query
             ->orderByDesc('transaction_date')
@@ -504,6 +509,7 @@ class OperationsCashflowInspectTool extends Tool
         }
 
         $query = CashFlow::query()
+            ->whereHas('project')
             ->with([
                 'project:id,code,name',
                 'creator:id,name',

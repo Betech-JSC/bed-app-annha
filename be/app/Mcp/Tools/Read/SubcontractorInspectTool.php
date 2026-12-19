@@ -147,6 +147,8 @@ class SubcontractorInspectTool extends Tool
             $query->where('project_id', $project->id);
         } elseif ($accessibleProjectIds !== null) {
             $query->whereIn('project_id', $accessibleProjectIds);
+        } else {
+            $query->whereHas('project');
         }
 
         if (is_string($progressStatus) && trim($progressStatus) !== '') {

@@ -38,10 +38,16 @@ class KpiCostBiReport
 
         $query = Kpi::query()->with(['project:id,code,name', 'user:id,name']);
 
-        if (! $isGlobal) {
+        if ($isGlobal) {
+            $query->where(fn ($q) => $q->whereNull('project_id')->orWhereHas('project'));
+        } else {
             $query->where(function ($q) use ($user, $projectIds) {
-                $q->where('user_id', $user->id)
-                    ->orWhere('created_by', $user->id);
+                $q->where(function ($personal) use ($user) {
+                    $personal->where(function ($ownerQ) use ($user) {
+                        $ownerQ->where('user_id', $user->id)
+                            ->orWhere('created_by', $user->id);
+                    })->where(fn ($pq) => $pq->whereNull('project_id')->orWhereHas('project'));
+                });
                 if (! empty($projectIds)) {
                     $q->orWhereIn('project_id', $projectIds);
                 }

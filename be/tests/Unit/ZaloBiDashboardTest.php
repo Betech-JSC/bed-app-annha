@@ -290,4 +290,94 @@ class ZaloBiDashboardTest extends TestCase
         $bothZero = BiFormattingHelper::computeDelta(0, 0);
         $this->assertSame('neutral', $bothZero['trend']);
     }
+
+    public function test_mcp_tool_bridge_bi_schema_and_runtime_guards_for_project_code_include_payables_and_caption(): void
+    {
+        config(['zalo_bot.bi_enabled' => true]);
+
+        $dispatcher = Mockery::mock(ZaloBiReportDispatcher::class);
+        $bridge = new ZaloMcpToolBridgeService(
+            chartGenerator: null,
+            userPreferenceService: null,
+            biRenderer: null,
+            biReportDispatcher: $dispatcher,
+        );
+
+        $user = new User(['name' => 'Boss', 'email' => 'boss@annha.test', 'owner' => true]);
+
+        // 1. Verify updated schema: include_payables, project_code scope, custom_spec layout/headers
+        $tools = $bridge->anthropicToolsForUser($user, [ZaloMcpToolBridgeService::VIRTUAL_TOOL_RENDER_BI_DASHBOARD]);
+        $this->assertCount(1, $tools);
+        $props = $tools[0]['input_schema']['properties'] ?? [];
+        $this->assertArrayHasKey('include_payables', $props);
+        $this->assertSame('boolean', $props['include_payables']['type'] ?? null);
+        $this->assertStringContainsString('taichinh', (string) ($props['project_code']['description'] ?? ''));
+        $this->assertStringContainsString('duan', (string) ($props['project_code']['description'] ?? ''));
+        $this->assertSame(
+            ['mobile_portrait', 'landscape'],
+            $props['custom_spec']['properties']['layout']['enum'] ?? null
+        );
+        $this->assertStringContainsString(
+            'headers',
+            (string) ($props['custom_spec']['properties']['table']['description'] ?? '')
+        );
+
+        // 2. Runtime guard: project_code rejected on company-wide-only presets
+        foreach (['congno', 'dongtien', 'kpi', 'chiphi'] as $companyOnlyPreset) {
+            $res = $bridge->executeTool(
+                user: $user,
+                toolName: ZaloMcpToolBridgeService::VIRTUAL_TOOL_RENDER_BI_DASHBOARD,
+                input: [
+                    'report_type' => $companyOnlyPreset,
+                    'project_code' => 'DA-2026-006',
+                ],
+                chatId: 'chat_guard_1',
+                zaloUserId: 'zuser_guard_1',
+            );
+            $this->assertTrue($res['is_error'], "Expected error for project_code on {$companyOnlyPreset}");
+            $this->assertStringContainsString('toàn công ty', $res['content']);
+            $this->assertNull($res['attachment']);
+        }
+
+        // 3. include_payables forwarded & company-wide caption protected against misleading project_code caption
+        $dispatcher->shouldReceive('renderPresetDashboard')
+            ->once()
+            ->with('taichinh', $user, ['include_payables' => true])
+            ->andReturn([
+                'caption' => 'Báo cáo Tài chính Công ty (đã tính công nợ NCC & NTP) — Tháng 12/2026',
+                'spec' => ['title' => 'Báo cáo Tài chính Công ty'],
+                'render' => [
+                    'success' => true,
+                    'driver' => 'playwright',
+                    'uuid' => 'uuid-test-1',
+                    'url' => 'https://erp.test/api/zalo-bot/charts/uuid-test-1',
+                    'path' => '/tmp/uuid-test-1.png',
+                ],
+                'attachment' => [
+                    'type' => 'photo',
+                    'uuid' => 'uuid-test-1',
+                    'url' => 'https://erp.test/api/zalo-bot/charts/uuid-test-1',
+                    'path' => '/tmp/uuid-test-1.png',
+                    'caption' => 'Báo cáo Tài chính Công ty (đã tính công nợ NCC & NTP) — Tháng 12/2026',
+                ],
+            ]);
+
+        $okRes = $bridge->executeTool(
+            user: $user,
+            toolName: ZaloMcpToolBridgeService::VIRTUAL_TOOL_RENDER_BI_DASHBOARD,
+            input: [
+                'report_type' => 'taichinh',
+                'include_payables' => true,
+                'caption' => 'Báo cáo doanh thu — DA-2026-006 (sai phạm vi)',
+            ],
+            chatId: 'chat_guard_2',
+            zaloUserId: 'zuser_guard_2',
+        );
+
+        $this->assertFalse($okRes['is_error']);
+        $this->assertSame(
+            'Báo cáo Tài chính Công ty (đã tính công nợ NCC & NTP) — Tháng 12/2026',
+            $okRes['attachment']['caption'] ?? null
+        );
+    }
 }

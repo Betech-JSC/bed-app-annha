@@ -10,11 +10,13 @@ use App\Models\Approval;
 use App\Models\Contract;
 use App\Models\Cost;
 use App\Models\Defect;
+use App\Models\MaterialBill;
 use App\Models\Project;
 use App\Models\ProjectPayment;
 use App\Models\ProjectPersonnel;
 use App\Models\ProjectRisk;
 use App\Models\Subcontractor;
+use App\Models\SupplierAcceptance;
 use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
@@ -67,7 +69,8 @@ class AggregateProjectReportService
         $financeProjectIds = $this->resolveFinanceAuthorizedProjectIds($user, $visibleProjects, $rbac);
         $financeProjectIdMap = array_flip($financeProjectIds);
 
-        $financialMap = $this->aggregateProjectFinancials($financeProjectIds, $startCarbon, $endCarbon, false);
+        $financialMap = $this->aggregateProjectFinancials($financeProjectIds, $startCarbon, $endCarbon, true);
+        $supplierPayables = $this->aggregateSupplierPayables($financeProjectIds, $this->hasGlobalFinanceAccess($rbac));
         $opsMap = $this->aggregateOperationalCounts($visibleProjectIds);
 
         $statusBreakdown = [];
@@ -81,6 +84,7 @@ class AggregateProjectReportService
         $sumRevenue = 0.0;
         $sumCosts = 0.0;
         $sumPaid = 0.0;
+        $sumRemainingSubcontractorCosts = 0.0;
 
         $projectRows = [];
 
@@ -121,12 +125,13 @@ class AggregateProjectReportService
             ];
 
             if ($canViewFinance) {
-                $fin = $financialMap[$pid] ?? $this->emptyProjectFinance(false);
+                $fin = $financialMap[$pid] ?? $this->emptyProjectFinance(true);
                 $sumContractValue += $fin['contract_value'];
                 $sumAdditionalCosts += $fin['additional_costs'];
                 $sumRevenue += $fin['total_revenue'];
                 $sumCosts += $fin['total_costs'];
                 $sumPaid += $fin['total_paid'];
+                $sumRemainingSubcontractorCosts += (float) ($fin['cost_breakdown']['remaining_subcontractor_costs'] ?? 0.0);
 
                 $row['finance'] = [
                     'total_revenue' => $fin['total_revenue'],
@@ -150,6 +155,9 @@ class AggregateProjectReportService
         $sumProfit = $sumRevenue - $sumCosts;
         $sumReceivable = $sumRevenue - $sumPaid;
         $sumProfitMargin = $sumRevenue > 0 ? round(($sumProfit / $sumRevenue) * 100, 2) : 0.0;
+        $sumRemainingSupplierCosts = $supplierPayables['total'];
+        $totalPayables = $sumRemainingSupplierCosts + $sumRemainingSubcontractorCosts;
+        $projectedProfit = $sumProfit - $totalPayables;
 
         return [
             'filters' => [
@@ -178,6 +186,10 @@ class AggregateProjectReportService
                 'profit_margin' => $sumProfitMargin,
                 'total_paid' => round($sumPaid, 2),
                 'receivable' => round($sumReceivable, 2),
+                'remaining_supplier_costs' => round($sumRemainingSupplierCosts, 2),
+                'remaining_subcontractor_costs' => round($sumRemainingSubcontractorCosts, 2),
+                'total_payables' => round($totalPayables, 2),
+                'projected_profit' => round($projectedProfit, 2),
             ],
             'projects' => $returnedProjects,
         ];
@@ -218,6 +230,7 @@ class AggregateProjectReportService
         $financialMap = $this->aggregateProjectFinancials($financeProjectIds, $startCarbon, $endCarbon, true);
 
         $canViewCompanyCosts = $this->hasGlobalFinanceAccess($rbac);
+        $supplierPayables = $this->aggregateSupplierPayables($financeProjectIds, $includeCompanyCosts && $canViewCompanyCosts);
         $companyOverhead = [
             'included' => false,
             'redacted' => false,
@@ -291,6 +304,9 @@ class AggregateProjectReportService
             $sumCosts += $fin['total_costs'];
             $sumPaid += $fin['total_paid'];
 
+            $projectBreakdown = $fin['cost_breakdown'];
+            $projectBreakdown['remaining_supplier_costs'] = round((float) ($supplierPayables['by_project'][$pid] ?? 0.0), 2);
+
             $projectRows[] = [
                 'id' => $pid,
                 'code' => $project->code,
@@ -301,7 +317,7 @@ class AggregateProjectReportService
                 'additional_costs' => $fin['additional_costs'],
                 'total_revenue' => $fin['total_revenue'],
                 'total_costs' => $fin['total_costs'],
-                'cost_breakdown' => $fin['cost_breakdown'],
+                'cost_breakdown' => $projectBreakdown,
                 'profit' => $fin['profit'],
                 'profit_margin' => $fin['profit_margin'],
                 'total_paid' => $fin['total_paid'],
@@ -335,6 +351,13 @@ class AggregateProjectReportService
         $sumProfit = $sumRevenue - $sumCosts;
         $sumReceivable = $sumRevenue - $sumPaid;
         $sumProfitMargin = $sumRevenue > 0 ? round(($sumProfit / $sumRevenue) * 100, 2) : 0.0;
+        $sumRemainingSupplierCosts = $supplierPayables['total'];
+        $totalPayables = $sumRemainingSupplierCosts + $sumRemainingSubcontractorCosts;
+        $projectedProfit = $sumProfit - $totalPayables;
+        $overheadAmount = ($companyOverhead['included'] ?? false)
+            ? (float) ($companyOverhead['total_amount'] ?? 0.0)
+            : 0.0;
+        $projectedProfitAfterOverhead = $projectedProfit - $overheadAmount;
 
         return [
             'filters' => [
@@ -358,6 +381,7 @@ class AggregateProjectReportService
                     'subcontractor_costs' => round($sumSubcontractorCosts, 2),
                     'committed_subcontractor_costs' => round($sumCommittedSubcontractorCosts, 2),
                     'remaining_subcontractor_costs' => round($sumRemainingSubcontractorCosts, 2),
+                    'remaining_supplier_costs' => round($sumRemainingSupplierCosts, 2),
                     'payroll_costs' => round($sumPayrollCosts, 2),
                     'other_costs' => round($sumOtherCosts, 2),
                 ],
@@ -365,6 +389,11 @@ class AggregateProjectReportService
                 'profit_margin' => $sumProfitMargin,
                 'total_paid' => round($sumPaid, 2),
                 'receivable' => round($sumReceivable, 2),
+                'remaining_supplier_costs' => round($sumRemainingSupplierCosts, 2),
+                'remaining_subcontractor_costs' => round($sumRemainingSubcontractorCosts, 2),
+                'total_payables' => round($totalPayables, 2),
+                'projected_profit' => round($projectedProfit, 2),
+                'projected_profit_after_overhead' => round($projectedProfitAfterOverhead, 2),
             ],
             'company_overhead_costs' => $companyOverhead,
             'projects' => $returnedProjects,
@@ -720,6 +749,125 @@ class AggregateProjectReportService
         }
 
         return $result;
+    }
+
+    /**
+     * Aggregate remaining supplier payables across authorized projects (and optionally company-level)
+     * in 3 grouped queries per chunk, excluding soft-deleted Suppliers and excluded document statuses.
+     *
+     * @param  array<int, int>  $projectIds
+     * @return array{by_project: array<int, float>, company_level: float, total: float}
+     */
+    protected function aggregateSupplierPayables(array $projectIds, bool $includeCompanyLevel = false): array
+    {
+        if ($projectIds === [] && ! $includeCompanyLevel) {
+            return ['by_project' => [], 'company_level' => 0.0, 'total' => 0.0];
+        }
+
+        $excluded = ['draft', 'rejected', 'cancelled'];
+        $chunks = $projectIds !== [] ? array_chunk($projectIds, self::PROJECT_ID_CHUNK_SIZE) : [[]];
+        $byProject = [];
+        $companyLevel = 0.0;
+        $total = 0.0;
+
+        foreach ($chunks as $chunkIndex => $chunkIds) {
+            $includeNullInChunk = $includeCompanyLevel && $chunkIndex === 0;
+            $applyProjectScope = static function ($query) use ($chunkIds, $includeNullInChunk): void {
+                if ($chunkIds !== [] && $includeNullInChunk) {
+                    $query->where(fn ($q) => $q->whereNull('project_id')->orWhereIn('project_id', $chunkIds));
+                } elseif ($chunkIds !== []) {
+                    $query->whereIn('project_id', $chunkIds);
+                } else {
+                    $query->whereNull('project_id');
+                }
+            };
+
+            $createdByKey = [];
+            $paidByKey = [];
+
+            $billQuery = MaterialBill::query()
+                ->whereNotNull('supplier_id')
+                ->whereHas('supplier')
+                ->whereNotIn('status', $excluded);
+            $applyProjectScope($billQuery);
+
+            foreach (
+                $billQuery
+                    ->selectRaw(
+                        "project_id, supplier_id, "
+                        . "COALESCE(SUM(total_amount), 0) as created_total, "
+                        . "COALESCE(SUM(CASE WHEN status = 'approved' THEN total_amount ELSE 0 END), 0) as paid_total"
+                    )
+                    ->groupBy('project_id', 'supplier_id')
+                    ->toBase()
+                    ->get() as $row
+            ) {
+                $key = ($row->project_id === null ? 'null' : (string) ((int) $row->project_id)) . ':' . ((int) $row->supplier_id);
+                $createdByKey[$key] = ($createdByKey[$key] ?? 0.0) + (float) $row->created_total;
+                $paidByKey[$key] = ($paidByKey[$key] ?? 0.0) + (float) $row->paid_total;
+            }
+
+            $acceptQuery = SupplierAcceptance::query()
+                ->whereNotNull('supplier_id')
+                ->whereHas('supplier')
+                ->whereNotIn('status', $excluded);
+            $applyProjectScope($acceptQuery);
+
+            foreach (
+                $acceptQuery
+                    ->selectRaw('project_id, supplier_id, COALESCE(SUM(accepted_amount), 0) as created_total')
+                    ->groupBy('project_id', 'supplier_id')
+                    ->toBase()
+                    ->get() as $row
+            ) {
+                $key = ($row->project_id === null ? 'null' : (string) ((int) $row->project_id)) . ':' . ((int) $row->supplier_id);
+                $createdByKey[$key] = ($createdByKey[$key] ?? 0.0) + (float) $row->created_total;
+            }
+
+            $costQuery = Cost::query()
+                ->whereNotNull('supplier_id')
+                ->whereHas('supplier')
+                ->whereNull('material_bill_id')
+                ->whereNotIn('status', $excluded);
+            $applyProjectScope($costQuery);
+
+            foreach (
+                $costQuery
+                    ->selectRaw(
+                        "project_id, supplier_id, "
+                        . "COALESCE(SUM(amount), 0) as created_total, "
+                        . "COALESCE(SUM(CASE WHEN status = 'approved' THEN amount ELSE 0 END), 0) as paid_total"
+                    )
+                    ->groupBy('project_id', 'supplier_id')
+                    ->toBase()
+                    ->get() as $row
+            ) {
+                $key = ($row->project_id === null ? 'null' : (string) ((int) $row->project_id)) . ':' . ((int) $row->supplier_id);
+                $createdByKey[$key] = ($createdByKey[$key] ?? 0.0) + (float) $row->created_total;
+                $paidByKey[$key] = ($paidByKey[$key] ?? 0.0) + (float) $row->paid_total;
+            }
+
+            foreach ($createdByKey as $key => $created) {
+                $debt = max(0.0, $created - ($paidByKey[$key] ?? 0.0));
+                if ($debt <= 0.0) {
+                    continue;
+                }
+                [$pidStr] = explode(':', $key, 2);
+                if ($pidStr === 'null') {
+                    $companyLevel += $debt;
+                } else {
+                    $pidInt = (int) $pidStr;
+                    $byProject[$pidInt] = ($byProject[$pidInt] ?? 0.0) + $debt;
+                }
+                $total += $debt;
+            }
+        }
+
+        return [
+            'by_project' => $byProject,
+            'company_level' => round($companyLevel, 2),
+            'total' => round($total, 2),
+        ];
     }
 
     /**

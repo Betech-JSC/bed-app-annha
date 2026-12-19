@@ -241,15 +241,17 @@ class ClaudeZaloAgentReliabilityTest extends McpTestCase
         $this->assertArrayHasKey('tools', $capturedRequests[1]);
         $this->assertArrayNotHasKey('tools', $capturedRequests[2]);
 
-        // Verify Anthropic role alternation on synthesis request
+        // Verify Anthropic role alternation and sanitized tool-less messages on synthesis request
         $synthesisMessages = $capturedRequests[2]['messages'] ?? [];
         $this->assertValidAnthropicRoleAlternation($synthesisMessages);
+        foreach ($synthesisMessages as $msg) {
+            $this->assertIsString($msg['content'] ?? null, 'Tool-less synthesis messages must be flattened to plain text');
+        }
         $lastMessage = end($synthesisMessages);
         $this->assertSame('user', $lastMessage['role'] ?? null);
-        $this->assertIsArray($lastMessage['content'] ?? null);
-        $lastBlockTypes = array_column($lastMessage['content'], 'type');
-        $this->assertContains('tool_result', $lastBlockTypes);
-        $this->assertContains('text', $lastBlockTypes);
+        $this->assertStringContainsString('[Kết quả công cụ projects_list]:', (string) ($lastMessage['content'] ?? ''));
+        $this->assertStringContainsString('ZALO-SYN-01', (string) ($lastMessage['content'] ?? ''));
+        $this->assertStringContainsString('Không gọi thêm công cụ nào nữa.', (string) ($lastMessage['content'] ?? ''));
 
         $this->assertSame('Báo cáo tổng quan dự án ZALO-SYN-01: đang thi công đúng tiến độ.', $result['reply']);
         $this->assertStringNotContainsString('Xin lỗi, tôi chưa có câu trả lời phù hợp', $result['reply']);
@@ -711,14 +713,118 @@ class ClaudeZaloAgentReliabilityTest extends McpTestCase
         $this->assertStringContainsString('Thời gian hiện tại: '.now()->format('Y-m-d'), $dynamicSystemText);
         $this->assertDoesNotMatchRegularExpression('/Thời gian hiện tại:\s*\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/', $dynamicSystemText);
 
-        // Rule 6: Unicode bar chart fallback
+        // Rule 6: Unicode bar chart fallback + project_code / include_payables / chart instructions
         $this->assertStringContainsString('█', $staticSystemText);
         $this->assertStringContainsString('░', $staticSystemText);
         $this->assertStringContainsString('biểu đồ cột ngang', $staticSystemText);
+        $this->assertStringContainsString('include_payables=true', $staticSystemText);
+        $this->assertStringContainsString('bằng biểu đồ', $staticSystemText);
 
         // Rule 7: Default company-wide overview when scope is unspecified
         $this->assertStringContainsString('MẶC ĐỊNH', $staticSystemText);
-        $this->assertStringContainsString('tổng quan toàn công ty', $staticSystemText);
+        $this->assertStringContainsString('company_overview_report', $staticSystemText);
+    }
+
+    public function test_final_synthesis_strips_thinking_blocks_and_flattens_tool_blocks_to_prevent_http_400(): void
+    {
+        $user = $this->createMcpUser();
+        $this->grantGlobalPermissions($user, [Permissions::PROJECT_VIEW]);
+        $this->createMcpProject($user, [
+            'name' => 'Dự án Thinking Sanitize',
+            'code' => 'DA-2026-006',
+            'status' => 'in_progress',
+        ]);
+
+        Http::fake([
+            self::ANTHROPIC_URL => Http::sequence()
+                ->push([
+                    'id' => 'msg_thk_1',
+                    'type' => 'message',
+                    'role' => 'assistant',
+                    'stop_reason' => 'tool_use',
+                    'usage' => ['input_tokens' => 150, 'output_tokens' => 80],
+                    'content' => [
+                        [
+                            'type' => 'thinking',
+                            'thinking' => 'Internal reasoning bound to tools signature...',
+                            'signature' => 'sig_bound_to_original_tools_list',
+                        ],
+                        [
+                            'type' => 'tool_use',
+                            'id' => 'toolu_thk_1',
+                            'name' => 'projects_list',
+                            'input' => ['search' => 'DA-2026-006'],
+                        ],
+                    ],
+                ], 200)
+                ->push([
+                    'id' => 'msg_thk_2',
+                    'type' => 'message',
+                    'role' => 'assistant',
+                    'stop_reason' => 'max_tokens',
+                    'usage' => ['input_tokens' => 300, 'output_tokens' => 3072],
+                    'content' => [
+                        [
+                            'type' => 'thinking',
+                            'thinking' => 'Thinking truncated before finishing tool call...',
+                            'signature' => 'sig_round_2',
+                        ],
+                        [
+                            'type' => 'tool_use',
+                            'id' => 'toolu_thk_2',
+                            'name' => 'projects_list',
+                            'input' => [],
+                        ],
+                    ],
+                ], 200)
+                ->push([
+                    'id' => 'msg_thk_3',
+                    'type' => 'message',
+                    'role' => 'assistant',
+                    'stop_reason' => 'end_turn',
+                    'usage' => ['input_tokens' => 280, 'output_tokens' => 60],
+                    'content' => [
+                        ['type' => 'text', 'text' => 'Tổng hợp dự án DA-2026-006 đang thi công bình thường.'],
+                    ],
+                ], 200),
+        ]);
+
+        /** @var ClaudeZaloAgentService $agent */
+        $agent = app(ClaudeZaloAgentService::class);
+        $result = $agent->handleMessage(
+            user: $user,
+            chatId: 'zalo_thk_chat_1',
+            chatType: 'PRIVATE',
+            zaloUserId: 'zuser_thk_1',
+            senderName: 'Boss',
+            text: 'Báo cáo doanh thu dự án DA-2026-006'
+        );
+
+        $capturedRequests = [];
+        Http::assertSent(function (HttpClientRequest $req) use (&$capturedRequests): bool {
+            if ($req->url() === self::ANTHROPIC_URL) {
+                $capturedRequests[] = $req->data();
+            }
+
+            return true;
+        });
+
+        $this->assertCount(3, $capturedRequests);
+        $this->assertArrayNotHasKey('tools', $capturedRequests[2]);
+
+        $synthesisMessages = $capturedRequests[2]['messages'] ?? [];
+        $this->assertValidAnthropicRoleAlternation($synthesisMessages);
+        $encoded = json_encode($synthesisMessages, JSON_UNESCAPED_UNICODE);
+        $this->assertIsString($encoded);
+        $this->assertStringNotContainsString('sig_bound_to_original_tools_list', $encoded);
+        $this->assertStringNotContainsString('Internal reasoning bound to tools signature', $encoded);
+        $this->assertStringNotContainsString('"type":"thinking"', $encoded);
+        $this->assertStringNotContainsString('"type":"tool_use"', $encoded);
+        $this->assertStringNotContainsString('"type":"tool_result"', $encoded);
+        $this->assertStringContainsString('[Đã gọi công cụ projects_list:', $encoded);
+        $this->assertStringContainsString('[Kết quả công cụ projects_list]:', $encoded);
+
+        $this->assertSame('Tổng hợp dự án DA-2026-006 đang thi công bình thường.', $result['reply']);
     }
 
     public function test_retry_after_failed_attempt_delivers_reply_while_completed_message_is_skipped_and_failed_notifies_user(): void

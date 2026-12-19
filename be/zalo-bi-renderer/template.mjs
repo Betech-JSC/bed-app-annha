@@ -298,8 +298,11 @@ function extractCellText(cell) {
 }
 
 function renderTableHtml(table) {
-  if (!table || !Array.isArray(table.headers) || table.headers.length === 0) return '';
-  const headers = table.headers;
+  if (!table) return '';
+  const headers = Array.isArray(table.headers)
+    ? table.headers
+    : (Array.isArray(table.columns) ? table.columns : []);
+  if (headers.length === 0) return '';
   const alignments = Array.isArray(table.alignments) ? table.alignments : [];
   const rows = Array.isArray(table.rows) ? table.rows : [];
   const summaryRow = Array.isArray(table.summary_row) ? table.summary_row : null;

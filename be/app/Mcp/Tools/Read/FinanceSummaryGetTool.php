@@ -94,6 +94,19 @@ class FinanceSummaryGetTool extends Tool
             ->orderByDesc('id')
             ->first();
 
+        $revenue = $financialCalculationService->calculateRevenue($project, $startCarbon, $endCarbon);
+        $costs = $financialCalculationService->calculateTotalCosts($project, $startCarbon, $endCarbon);
+        $profit = $financialCalculationService->calculateProfit($project, $startCarbon, $endCarbon);
+        $subcontractorDebt = $financeService->getSubcontractorDebt($project->id);
+        $supplierDebt = $financeService->getSupplierDebt($project->id);
+
+        $totalRevenue = (float) ($revenue['total_revenue'] ?? 0);
+        $approvedCosts = (float) ($costs['total_costs'] ?? 0);
+        $supplierDebtRemaining = (float) ($supplierDebt['summary']['total_remaining'] ?? 0);
+        $subcontractorDebtRemaining = (float) ($subcontractorDebt['summary']['total_remaining'] ?? 0);
+        $totalPayables = round($supplierDebtRemaining + $subcontractorDebtRemaining, 2);
+        $projectedProfit = round($totalRevenue - $approvedCosts - $supplierDebtRemaining - $subcontractorDebtRemaining, 2);
+
         return Response::json([
             'project' => [
                 'id' => $project->id,
@@ -102,15 +115,24 @@ class FinanceSummaryGetTool extends Tool
                 'status' => $project->status,
             ],
             'financial_calculation' => [
-                'revenue' => $financialCalculationService->calculateRevenue($project, $startCarbon, $endCarbon),
-                'costs' => $financialCalculationService->calculateTotalCosts($project, $startCarbon, $endCarbon),
-                'profit' => $financialCalculationService->calculateProfit($project, $startCarbon, $endCarbon),
+                'revenue' => $revenue,
+                'costs' => $costs,
+                'profit' => $profit,
+            ],
+            'projected_profit' => [
+                'total_revenue' => round($totalRevenue, 2),
+                'approved_costs' => round($approvedCosts, 2),
+                'supplier_debt_remaining' => round($supplierDebtRemaining, 2),
+                'subcontractor_debt_remaining' => round($subcontractorDebtRemaining, 2),
+                'total_payables' => $totalPayables,
+                'projected_profit' => $projectedProfit,
+                'formula' => 'revenue - approved_costs - supplier_debt_remaining - subcontractor_debt_remaining',
             ],
             'profit_loss' => $financeService->getProfitLoss($project->id),
             'budget_vs_actual' => $financeService->getBudgetVsActual($project->id),
             'cash_flow' => $financeService->getCashFlow($project->id, $fromDate, $toDate),
-            'subcontractor_debt' => $financeService->getSubcontractorDebt($project->id),
-            'supplier_debt' => $financeService->getSupplierDebt($project->id),
+            'subcontractor_debt' => $subcontractorDebt,
+            'supplier_debt' => $supplierDebt,
             'latest_evm' => $latestEvm ? [
                 'calculation_date' => $latestEvm->calculation_date?->toDateString(),
                 'planned_value' => (float) $latestEvm->planned_value,

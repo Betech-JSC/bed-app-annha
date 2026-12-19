@@ -90,6 +90,7 @@ class CompanyFinancialReportService
 
         // Thanh toán đã nhận trong kỳ
         $paidPayments = ProjectPayment::where('status', 'paid')
+            ->whereHas('project')
             ->whereBetween('paid_date', [$startDate, $endDate])
             ->sum('amount');
 
@@ -101,6 +102,7 @@ class CompanyFinancialReportService
 
         // Thanh toán đã nhận tổng cộng
         $totalPaidPayments = ProjectPayment::where('status', 'paid')
+            ->whereHas('project')
             ->sum('amount');
 
         return [
@@ -120,6 +122,7 @@ class CompanyFinancialReportService
     {
         // Chi phí dự án đã approved trong kỳ
         $costsQuery = Cost::whereNotNull('project_id')
+            ->whereHas('project')
             ->where('status', 'approved')
             ->whereBetween('cost_date', [$startDate, $endDate]);
 
@@ -142,24 +145,28 @@ class CompanyFinancialReportService
 
         // Chi phí theo loại
         $materialCosts = Cost::whereNotNull('project_id')
+            ->whereHas('project')
             ->whereNotNull('material_id')
             ->where('status', 'approved')
             ->whereBetween('cost_date', [$startDate, $endDate])
             ->sum('amount');
 
         $equipmentCosts = Cost::whereNotNull('project_id')
+            ->whereHas('project')
             ->whereNotNull('equipment_allocation_id')
             ->where('status', 'approved')
             ->whereBetween('cost_date', [$startDate, $endDate])
             ->sum('amount');
 
         $subcontractorCosts = Cost::whereNotNull('project_id')
+            ->whereHas('project')
             ->whereNotNull('subcontractor_payment_id') // CHỈ tính các khoản thực chi
             ->where('status', 'approved')
             ->whereBetween('cost_date', [$startDate, $endDate])
             ->sum('amount');
 
         $otherCosts = Cost::whereNotNull('project_id')
+            ->whereHas('project')
             ->whereNull('material_id')
             ->whereNull('equipment_allocation_id')
             ->whereNull('subcontractor_payment_id') // Loại trừ payment thầu phụ (đã tính ở trên)

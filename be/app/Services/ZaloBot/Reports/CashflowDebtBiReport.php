@@ -451,7 +451,9 @@ class CashflowDebtBiReport
         }
 
         $query = PettyCashTransaction::where('status', 'completed');
-        if (! $isGlobal) {
+        if ($isGlobal) {
+            $query->where(fn ($q) => $q->whereNull('project_id')->orWhereHas('project'));
+        } else {
             $query->whereIn('project_id', $projectIds);
         }
 
@@ -617,17 +619,17 @@ class CashflowDebtBiReport
             return $q->whereIn('project_id', $projectIds);
         };
 
-        $bills = $scope(MaterialBill::whereNotNull('supplier_id')->whereNotIn('status', $excluded))
+        $bills = $scope(MaterialBill::whereNotNull('supplier_id')->whereHas('supplier')->whereNotIn('status', $excluded))
             ->selectRaw('supplier_id, SUM(total_amount) as total')
             ->groupBy('supplier_id')
             ->pluck('total', 'supplier_id');
 
-        $accepts = $scope(SupplierAcceptance::whereNotNull('supplier_id')->whereNotIn('status', $excluded))
+        $accepts = $scope(SupplierAcceptance::whereNotNull('supplier_id')->whereHas('supplier')->whereNotIn('status', $excluded))
             ->selectRaw('supplier_id, SUM(accepted_amount) as total')
             ->groupBy('supplier_id')
             ->pluck('total', 'supplier_id');
 
-        $costs = $scope(Cost::whereNotNull('supplier_id')->whereNull('material_bill_id')->whereNotIn('status', $excluded))
+        $costs = $scope(Cost::whereNotNull('supplier_id')->whereHas('supplier')->whereNull('material_bill_id')->whereNotIn('status', $excluded))
             ->selectRaw('supplier_id, SUM(amount) as total')
             ->groupBy('supplier_id')
             ->pluck('total', 'supplier_id');

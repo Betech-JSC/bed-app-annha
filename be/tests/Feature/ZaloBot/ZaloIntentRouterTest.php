@@ -95,6 +95,38 @@ class ZaloIntentRouterTest extends McpTestCase
         $this->assertFalse($general->sendFastAck);
     }
 
+    public function test_report_analytics_uses_6144_max_tokens_and_gates_power_bi_fast_ack_to_visual_requests(): void
+    {
+        /** @var ZaloIntentRouterService $router */
+        $router = app(ZaloIntentRouterService::class);
+
+        // Explicit report/chart requests -> sendFastAck = true, maxTokens = 6144
+        foreach ([
+            'Báo cáo doanh thu dự án DA-2026-006',
+            'Vẽ biểu đồ doanh thu và công nợ toàn công ty',
+            'Cho tôi xem dashboard tài chính tháng này',
+            'Doanh thu của An Nhà tính luôn nợ NCC và NTP bằng biểu đồ',
+        ] as $visualPrompt) {
+            $profile = $router->route($visualPrompt);
+            $this->assertSame(ZaloIntentRouterService::PROFILE_REPORT_ANALYTICS, $profile->name);
+            $this->assertSame(6144, $profile->maxTokens);
+            $this->assertTrue($profile->sendFastAck, "Expected Fast Ack for visual prompt: {$visualPrompt}");
+            $this->assertNotEmpty($profile->fastAckMessage);
+        }
+
+        // Pure text formula / calculation questions -> report_analytics (6144 tokens) WITHOUT Power BI Fast Ack
+        foreach ([
+            'Bạn phải lấy doanh thu - chi phí - chi phí nợ nhà cung cấp và nhà thầu phụ',
+            'Doanh thu và chi phí dự án DA-2026-006 hiện tại là bao nhiêu?',
+        ] as $textFormulaPrompt) {
+            $profile = $router->route($textFormulaPrompt);
+            $this->assertSame(ZaloIntentRouterService::PROFILE_REPORT_ANALYTICS, $profile->name);
+            $this->assertSame(6144, $profile->maxTokens);
+            $this->assertFalse($profile->sendFastAck, "Did not expect Power BI Fast Ack for text formula prompt: {$textFormulaPrompt}");
+            $this->assertNull($profile->fastAckMessage);
+        }
+    }
+
     public function test_quick_lookup_sends_at_most_ten_tools_and_fast_model_to_anthropic(): void
     {
         $user = $this->createMcpUser();

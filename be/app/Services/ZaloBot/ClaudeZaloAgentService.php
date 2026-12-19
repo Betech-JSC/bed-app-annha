@@ -175,6 +175,8 @@ class ClaudeZaloAgentService
         $primaryFailedWithRefusal = false;
         $maxTokensEmptyWithoutTools = false;
         $lastHttpErrorStatus = null;
+        $synthesisFailed = false;
+        $synthesisFailedStatus = null;
         $fallbackAttempted = false;
 
         for ($round = 0; $round <= $maxToolRounds; $round++) {
@@ -486,13 +488,13 @@ class ClaudeZaloAgentService
             break;
         }
 
-        // 1-Shot Final Synthesis Call (omitting `tools`) when tool results were collected but no final text was returned.
+        // 1-Shot Final Synthesis Call (omitting `tools` with sanitized toolless messages) when tool results were collected but no final text was returned.
         if ($needsSynthesis && $hasToolResults && trim($replyText) === '') {
             $synthesisPrompt = $attachments !== []
                 ? 'Ảnh Power BI Dashboard/biểu đồ đã được tạo ở trên. CHỈ trả lời DUY NHẤT 1 dòng chú thích ngắn gọn (VD: "Báo cáo <Tên> — <Kỳ>"). TUYỆT ĐỐI KHÔNG viết phân tích, nhận xét hay khuyến nghị. Không gọi thêm công cụ nào nữa.'
                 : 'Dựa trên toàn bộ dữ liệu công cụ ERP đã thu thập ở trên, hãy tổng hợp ngay câu trả lời tiếng Việt đầy đủ, ngắn gọn dưới 1.800 ký tự cho người dùng. Không gọi thêm công cụ nào nữa.';
             $synthesisMessages = $this->appendUserInstructionSafely(
-                $this->stripTrailingAssistantMessages($messages),
+                $this->sanitizeMessagesForToollessCall($messages),
                 $synthesisPrompt
             );
             $synthesisModel = ($fallbackModel !== '' && $fallbackOnEmpty) ? $fallbackModel : $activeModel;
@@ -546,6 +548,9 @@ class ClaudeZaloAgentService
                         : $synthText;
                 }
             } else {
+                $synthesisFailed = true;
+                $synthesisFailedStatus = $synthResult['status'] !== null ? (int) $synthResult['status'] : null;
+
                 Log::warning('Zalo Bot final synthesis call failed', [
                     'trace_id' => $traceId,
                     'zalo_message_id' => $normalizedZaloMessageId,
@@ -556,6 +561,9 @@ class ClaudeZaloAgentService
                     'status' => $synthResult['status'],
                     'body' => $synthResult['body'] !== null ? mb_substr((string) $synthResult['body'], 0, 500, 'UTF-8') : null,
                     'error' => $synthResult['error'],
+                    'used_tools' => array_values(array_unique($usedTools)),
+                    'attachments_count' => count($attachments),
+                    'messages_count' => count($synthesisMessages),
                 ]);
             }
         }
@@ -575,7 +583,7 @@ class ClaudeZaloAgentService
 
         if ($shouldTryModelFallback) {
             $fallbackAttempted = true;
-            $cleanMessages = $this->stripTrailingAssistantMessages($messages);
+            $cleanMessages = $this->sanitizeMessagesForToollessCall($messages);
             $fallbackMessages = $hasToolResults
                 ? $this->appendUserInstructionSafely(
                     $cleanMessages,
@@ -646,12 +654,15 @@ class ClaudeZaloAgentService
                     'status' => $fallbackResult['status'],
                     'body' => $fallbackResult['body'] !== null ? mb_substr((string) $fallbackResult['body'], 0, 500, 'UTF-8') : null,
                     'error' => $fallbackResult['error'],
+                    'used_tools' => array_values(array_unique($usedTools)),
+                    'attachments_count' => count($attachments),
+                    'messages_count' => count($fallbackMessages),
                 ]);
             }
         }
 
         // Terminal fallback notices when primary + recovery produced no text.
-        if (trim($replyText) === '') {
+        if (trim($replyText) === '' && $attachments === [] && $pendingActions === []) {
             if ($primaryFailedWithRefusal) {
                 $replyText = '⚠️ Yêu cầu này bị mô hình AI từ chối xử lý. Vui lòng diễn đạt lại cụ thể hơn theo dữ liệu ERP.';
                 $recoveryMode = 'refusal_notice';
@@ -659,6 +670,10 @@ class ClaudeZaloAgentService
                 $replyText = '⚠️ Không thể kết nối tới AI lúc này. Vui lòng thử lại sau ít phút.';
             } elseif ($lastHttpErrorStatus !== null) {
                 $replyText = '⚠️ AI trả về lỗi (HTTP '.$lastHttpErrorStatus.'). Vui lòng thử lại sau.';
+            } elseif ($synthesisFailed) {
+                $replyText = $synthesisFailedStatus !== null
+                    ? '⚠️ Đã thu thập dữ liệu ERP nhưng AI gặp lỗi khi tổng hợp phản hồi (HTTP '.$synthesisFailedStatus.'). Vui lòng thử lại hoặc thu hẹp phạm vi câu hỏi.'
+                    : '⚠️ Đã thu thập dữ liệu ERP nhưng không thể hoàn tất tổng hợp phản hồi lúc này. Vui lòng thử lại hoặc thu hẹp phạm vi câu hỏi.';
             } elseif ($maxTokensEmptyWithoutTools) {
                 $replyText = '⚠️ Phản hồi vượt quá giới hạn độ dài cho phép trước khi tạo nội dung. Vui lòng thu hẹp phạm vi câu hỏi và thử lại.';
                 $recoveryMode = 'max_tokens_empty_notice';
@@ -865,8 +880,11 @@ QUY TẮC TRẢ LỜI TRÊN ZALO:
 5. Khi gọi công cụ thay đổi dữ liệu hoặc phê duyệt và nhận kết quả `awaiting_human_confirmation`, hãy tóm tắt rõ nội dung chạy thử (dry-run) và nhắc người tạo lệnh nhắn `XN <MÃ>` để thực thi hoặc `HUY <MÃ>` để hủy.
 6. Khi người dùng yêu cầu báo cáo, biểu đồ, dashboard, so sánh trực quan hoặc xem số liệu tài chính/công nợ/dòng tiền/dự án/KPI/chi phí trên Zalo:
    - LUÔN ƯU TIÊN gọi công cụ `zalo_render_bi_dashboard` (nếu công cụ khả dụng và người dùng không chọn chỉ text/none):
-     • Ưu tiên dùng chế độ preset `report_type` (`taichinh` | `congno` | `dongtien` | `duan` | `kpi` | `chiphi`) kèm `period` / `project_code` (nếu có) khi yêu cầu khớp 6 nhóm báo cáo có sẵn (nhanh, số liệu DB trực tiếp chính xác 100%).
-     • Dùng chế độ `custom_spec` (`title`, `subtitle`, `period_label`, `layout`, `kpis`, `charts`, `table`) sau khi đã gọi công cụ ERP MCP lấy số liệu thật cho các yêu cầu báo cáo/so sánh tùy chỉnh.
+     • Ưu tiên dùng chế độ preset `report_type` (`taichinh` | `congno` | `dongtien` | `duan` | `kpi` | `chiphi`) kèm `period` khi yêu cầu khớp 6 nhóm báo cáo có sẵn (nhanh, số liệu DB trực tiếp chính xác 100%).
+     • Báo cáo tài chính/doanh thu/lợi nhuận cho **1 dự án cụ thể**: dùng `zalo_render_bi_dashboard(report_type="taichinh", project_code="DA-...", include_payables=...)` hoặc `report_type="duan"` kèm `project_code="DA-..."`. KHÔNG truyền `project_code` cho các preset toàn công ty (`congno`, `dongtien`, `kpi`, `chiphi`).
+     • Khi khách yêu cầu tính luôn **nợ phải trả nhà cung cấp & nợ phải trả nhà thầu phụ** (`doanh thu - chi phí - nợ NCC - nợ NTP`, lợi nhuận dự kiến sau công nợ): truyền `include_payables=true` vào `report_type="taichinh"` (áp dụng được cho cả toàn công ty lẫn 1 dự án cụ thể kèm `project_code`).
+     • Dùng chế độ `custom_spec` (`title`, `subtitle`, `period_label`, `layout` = `"mobile_portrait"|"landscape"`, `kpis`, `charts`, `table` với `headers`/`rows`) sau khi đã gọi công cụ ERP MCP lấy số liệu thật cho các yêu cầu báo cáo/so sánh tùy chỉnh.
+     • Khi khách yêu cầu **"bằng biểu đồ"** / **"vẽ biểu đồ"** / **"xem biểu đồ"**: BẮT BUỘC gọi `zalo_render_bi_dashboard` tạo ảnh biểu đồ trước khi kết thúc, tuyệt đối không chỉ trả lời văn bản thuần.
      • Chỉ dùng `zalo_render_chart` khi `zalo_render_bi_dashboard` không khả dụng hoặc gặp lỗi.
    - CHẾ ĐỘ CHỈ HÌNH ẢNH POWER BI (ZERO COMMENTARY — BẮT BUỘC): Sau khi đã tạo và đính kèm ảnh Power BI Dashboard / biểu đồ, CHỈ trả lời DUY NHẤT 1 dòng chú thích ngắn gọn (VD: `Báo cáo Tài chính — Tháng 12/2026`). TUYỆT ĐỐI KHÔNG viết đoạn văn, KHÔNG liệt kê lại số liệu dạng bullet, KHÔNG viết "nhận xét", "phân tích", "đánh giá", "khuyến nghị" hay "đề xuất".
    - Khi không thể tạo ảnh (cả `zalo_render_bi_dashboard` và `zalo_render_chart` đều tắt/lỗi), KHÔNG từ chối và KHÔNG dùng bảng Markdown hay khối mã ```. Hãy dựng biểu đồ cột ngang Unicode ngắn gọn (█ và ░, tối đa 10 ô/dòng) kèm nhãn số liệu, không viết phân tích dài dòng.
@@ -1107,6 +1125,123 @@ PROMPT;
         }
 
         return $messages;
+    }
+
+    /**
+     * Sanitize conversation messages for a tool-less Anthropic call (Final Synthesis / Model Fallback):
+     * - Drops all `thinking` and `redacted_thinking` blocks (whose signatures are bound to the original `tools` list).
+     * - Flattens `tool_use` and `tool_result` blocks into plain text summaries so `tools: []` never triggers HTTP 400.
+     * - Preserves strict alternating `user` / `assistant` roles starting with `user`, and strips trailing assistant turns.
+     *
+     * @param  array<int, array<string, mixed>>  $messages
+     * @return array<int, array{role: string, content: string}>
+     */
+    private function sanitizeMessagesForToollessCall(array $messages): array
+    {
+        $sanitized = [];
+        /** @var array<string, string> $toolUseNamesById */
+        $toolUseNamesById = [];
+
+        foreach ($messages as $message) {
+            $role = ($message['role'] ?? null) === 'assistant' ? 'assistant' : 'user';
+            $content = $message['content'] ?? '';
+            $text = '';
+
+            if (is_string($content)) {
+                $text = trim($content);
+            } elseif (is_array($content)) {
+                $parts = [];
+                foreach ($content as $block) {
+                    if (! is_array($block)) {
+                        continue;
+                    }
+
+                    $type = (string) ($block['type'] ?? '');
+                    if ($type === 'thinking' || $type === 'redacted_thinking') {
+                        continue;
+                    }
+
+                    if ($type === 'text') {
+                        $blockText = trim((string) ($block['text'] ?? ''));
+                        if ($blockText !== '') {
+                            $parts[] = $blockText;
+                        }
+                        continue;
+                    }
+
+                    if ($type === 'tool_use') {
+                        $toolId = (string) ($block['id'] ?? '');
+                        $toolName = (string) ($block['name'] ?? 'unknown_tool');
+                        if ($toolId !== '') {
+                            $toolUseNamesById[$toolId] = $toolName;
+                        }
+
+                        $rawInput = $block['input'] ?? [];
+                        $inputJson = json_encode($rawInput, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                        if (! is_string($inputJson)) {
+                            $inputJson = '{}';
+                        } elseif (mb_strlen($inputJson, 'UTF-8') > 500) {
+                            $inputJson = mb_substr($inputJson, 0, 500, 'UTF-8').'...';
+                        }
+
+                        $parts[] = "[Đã gọi công cụ {$toolName}: {$inputJson}]";
+                        continue;
+                    }
+
+                    if ($type === 'tool_result') {
+                        $toolUseId = (string) ($block['tool_use_id'] ?? '');
+                        $toolName = $toolUseNamesById[$toolUseId] ?? ($toolUseId !== '' ? $toolUseId : 'tool');
+                        $isError = (bool) ($block['is_error'] ?? false);
+                        $rawResult = $block['content'] ?? '';
+
+                        if (is_string($rawResult)) {
+                            $resultText = trim($rawResult);
+                        } elseif (is_array($rawResult)) {
+                            $nestedTexts = [];
+                            foreach ($rawResult as $item) {
+                                if (is_array($item) && ($item['type'] ?? null) === 'text' && is_string($item['text'] ?? null)) {
+                                    $nestedTexts[] = trim($item['text']);
+                                } elseif (is_string($item)) {
+                                    $nestedTexts[] = trim($item);
+                                }
+                            }
+                            $resultText = trim(implode("\n", array_filter($nestedTexts)));
+                            if ($resultText === '') {
+                                $encoded = json_encode($rawResult, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                                $resultText = is_string($encoded) ? $encoded : '';
+                            }
+                        } else {
+                            $resultText = trim((string) $rawResult);
+                        }
+
+                        $errorTag = $isError ? ' (LỖI)' : '';
+                        $parts[] = "[Kết quả công cụ {$toolName}{$errorTag}]:\n{$resultText}";
+                    }
+                }
+
+                $text = trim(implode("\n\n", array_filter($parts, static fn (string $part): bool => $part !== '')));
+            }
+
+            if ($text === '') {
+                continue;
+            }
+
+            if ($sanitized === [] && $role !== 'user') {
+                continue;
+            }
+
+            $lastIndex = count($sanitized) - 1;
+            if ($lastIndex >= 0 && $sanitized[$lastIndex]['role'] === $role) {
+                $sanitized[$lastIndex]['content'] .= "\n\n".$text;
+            } else {
+                $sanitized[] = [
+                    'role' => $role,
+                    'content' => $text,
+                ];
+            }
+        }
+
+        return $this->stripTrailingAssistantMessages($sanitized);
     }
 
     /**

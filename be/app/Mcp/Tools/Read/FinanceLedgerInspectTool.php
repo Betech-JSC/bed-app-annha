@@ -847,6 +847,8 @@ class FinanceLedgerInspectTool extends Tool
                         $q->orWhereNull('project_id');
                     }
                 });
+            } else {
+                $inQuery->where(fn (Builder $q) => $q->whereNull('project_id')->orWhereHas('project'));
             }
 
             if ($filters['status'] !== null && $filters['status'] !== 'input') {
@@ -1044,11 +1046,19 @@ class FinanceLedgerInspectTool extends Tool
     /**
      * @param  array{all: bool, project_ids: array<int, int>, error: string|null}  $scope
      */
-    protected function applyProjectScopeFilter(Builder $query, array $scope): void
+    protected function applyProjectScopeFilter(Builder $query, array $scope, bool $allowNullProject = false): void
     {
-        if (! $scope['all']) {
-            $query->whereIn('project_id', $scope['project_ids']);
+        if ($scope['all']) {
+            if ($allowNullProject) {
+                $query->where(fn (Builder $q) => $q->whereNull('project_id')->orWhereHas('project'));
+            } else {
+                $query->whereHas('project');
+            }
+
+            return;
         }
+
+        $query->whereIn('project_id', $scope['project_ids']);
     }
 
     protected function normalizeString(mixed $value): ?string

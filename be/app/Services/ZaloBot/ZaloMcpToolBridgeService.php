@@ -521,7 +521,7 @@ class ZaloMcpToolBridgeService
     {
         return [
             'name' => self::VIRTUAL_TOOL_RENDER_BI_DASHBOARD,
-            'description' => 'Tạo ảnh Power BI Dashboard chất lượng cao gửi trực tiếp qua Zalo. Hỗ trợ 2 chế độ: (1) Preset nhanh & chính xác 100% từ DB live qua `report_type` (`taichinh`, `congno`, `dongtien`, `duan`, `kpi`, `chiphi`) kèm tùy chọn `period`/`project_code`; hoặc (2) `custom_spec` cho yêu cầu báo cáo/biểu đồ tùy chỉnh theo ngôn ngữ tự nhiên sau khi đã tra cứu dữ liệu thật từ ERP MCP.',
+            'description' => 'Tạo ảnh Power BI Dashboard chất lượng cao gửi trực tiếp qua Zalo. Hỗ trợ 2 chế độ: (1) Preset nhanh & chính xác 100% từ DB live qua `report_type` (`taichinh`, `congno`, `dongtien`, `duan`, `kpi`, `chiphi`) kèm tùy chọn `period`, `project_code` (CHỈ dùng cho `taichinh` hoặc `duan`), `include_payables` (cho `taichinh`); hoặc (2) `custom_spec` cho yêu cầu báo cáo/biểu đồ tùy chỉnh theo ngôn ngữ tự nhiên sau khi đã tra cứu dữ liệu thật từ ERP MCP.',
             'input_schema' => [
                 'type' => 'object',
                 'properties' => [
@@ -536,7 +536,11 @@ class ZaloMcpToolBridgeService
                     ],
                     'project_code' => [
                         'type' => 'string',
-                        'description' => 'Tùy chọn mã dự án cần lọc cho chế độ preset (VD: "DA-01").',
+                        'description' => 'Tùy chọn mã dự án cần lọc (VD: "DA-2026-006"). CHỈ dùng cho `report_type="taichinh"` hoặc `report_type="duan"`. Các preset khác (`congno`, `dongtien`, `kpi`, `chiphi`) chỉ hỗ trợ toàn công ty.',
+                    ],
+                    'include_payables' => [
+                        'type' => 'boolean',
+                        'description' => 'Đặt true khi người dùng yêu cầu tính luôn khoản tương lai phải chi như nợ phải trả nhà cung cấp và nợ phải trả nhà thầu phụ vào lợi nhuận dự kiến (áp dụng cho report_type="taichinh").',
                     ],
                     'custom_spec' => [
                         'type' => 'object',
@@ -556,7 +560,8 @@ class ZaloMcpToolBridgeService
                             ],
                             'layout' => [
                                 'type' => 'string',
-                                'description' => 'Bố cục dashboard (tùy chọn, VD: "executive", "comparison", "grid").',
+                                'enum' => ['mobile_portrait', 'landscape'],
+                                'description' => 'Bố cục dashboard: "mobile_portrait" (mặc định, tối ưu xem trên điện thoại) hoặc "landscape".',
                             ],
                             'kpis' => [
                                 'type' => 'array',
@@ -574,7 +579,7 @@ class ZaloMcpToolBridgeService
                             ],
                             'table' => [
                                 'type' => 'object',
-                                'description' => 'Bảng dữ liệu chi tiết (title, columns, rows).',
+                                'description' => 'Bảng dữ liệu chi tiết (title, headers, rows, summary_row).',
                             ],
                         ],
                     ],
@@ -623,11 +628,34 @@ class ZaloMcpToolBridgeService
                 if (is_string($input['period'] ?? null) && trim($input['period']) !== '') {
                     $params['period'] = trim($input['period']);
                 }
-                if (is_string($input['project_code'] ?? null) && trim($input['project_code']) !== '') {
-                    $params['project_code'] = trim($input['project_code']);
+
+                $projectCode = is_string($input['project_code'] ?? null) ? trim($input['project_code']) : '';
+                if ($projectCode !== '') {
+                    if (! in_array($reportType, ['taichinh', 'duan'], true)) {
+                        return [
+                            'is_error' => true,
+                            'content' => "Preset report_type=\"{$reportType}\" chỉ hỗ trợ phạm vi toàn công ty, không hỗ trợ lọc theo project_code=\"{$projectCode}\". Hãy dùng report_type=\"taichinh\" hoặc report_type=\"duan\" kèm project_code=\"{$projectCode}\", hoặc tra cứu dữ liệu dự án rồi dựng custom_spec.",
+                            'pending_action' => null,
+                            'attachment' => null,
+                        ];
+                    }
+                    $params['project_code'] = $projectCode;
+                }
+
+                if (array_key_exists('include_payables', $input)) {
+                    $params['include_payables'] = filter_var($input['include_payables'], FILTER_VALIDATE_BOOLEAN);
                 }
 
                 $preset = $this->biReportDispatcher()->renderPresetDashboard($reportType, $user, $params);
+                if (! empty($preset['error'])) {
+                    return [
+                        'is_error' => true,
+                        'content' => 'Không thể tạo Power BI Dashboard ('.$reportType.'): '.(string) $preset['error'],
+                        'pending_action' => null,
+                        'attachment' => null,
+                    ];
+                }
+
                 $render = is_array($preset['render'] ?? null) ? $preset['render'] : [];
                 $rawAttachment = is_array($preset['attachment'] ?? null) ? $preset['attachment'] : [];
 
@@ -641,8 +669,18 @@ class ZaloMcpToolBridgeService
                 }
 
                 $driver = (string) ($render['driver'] ?? $rawAttachment['driver'] ?? '');
-                if ($caption === '') {
-                    $caption = trim((string) ($preset['caption'] ?? $rawAttachment['caption'] ?? $render['caption'] ?? ''));
+                $presetCaption = trim((string) ($preset['caption'] ?? $rawAttachment['caption'] ?? $render['caption'] ?? ''));
+                $specTitle = is_array($preset['spec'] ?? null) ? trim((string) ($preset['spec']['title'] ?? '')) : '';
+
+                if ($projectCode === '') {
+                    // Company-wide preset: prevent LLM-supplied project-code captions from misleading the user.
+                    if ($presetCaption !== '') {
+                        $caption = $presetCaption;
+                    } elseif ($specTitle !== '' && ($caption === '' || preg_match('/\bDA-[A-Z0-9-]+\b/i', $caption) === 1)) {
+                        $caption = $specTitle;
+                    }
+                } elseif ($caption === '') {
+                    $caption = $presetCaption !== '' ? $presetCaption : $specTitle;
                 }
 
                 $attachment = [
