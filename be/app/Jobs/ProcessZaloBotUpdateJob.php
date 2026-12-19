@@ -511,6 +511,7 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
                 ."- /chatid : Xem Chat ID và loại hội thoại\n"
                 ."- /rule list | add <nội dung> | on/off/del <id> : Quản lý quy tắc bot\n"
                 ."- /skill list | add <Tiêu đề> | <Nội dung> | install/import <GitHub URL> | route <id> <always|on_demand> | <triggers> | <tags> | sync/on/off/del <id> : Quản lý kỹ năng bot\n"
+                ."- /member [list | code <email> | link <email> <zalo_id> | on/off <email>] : Quản lý thành viên hỏi Bot (chỉ Admin/Owner)\n"
                 ."- XN <MÃ> / HUY <MÃ> : Xác nhận hoặc hủy thao tác ghi/duyệt\n"
                 .'- /help : Xem hướng dẫn này';
 
@@ -632,6 +633,12 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
 
         if ($command === 'skill') {
             $this->handleSkillCommand($argument, $chatId, $fromId, $zalo, $skillImporter);
+
+            return true;
+        }
+
+        if ($command === 'member' || $command === 'members') {
+            $this->handleMemberCommand($argument, $chatId, $fromId, $zalo);
 
             return true;
         }
@@ -1447,6 +1454,313 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
         )));
 
         return $items !== [] ? $items : null;
+    }
+
+    private function handleMemberCommand(
+        string $argument,
+        string $chatId,
+        string $fromId,
+        ZaloBotApiService $zalo
+    ): void {
+        // Strict Admin/Owner role guard: reject unlinked, locked, or non-admin users immediately.
+        /** @var ZaloLink|null $actorLink */
+        $actorLink = ZaloLink::query()
+            ->with('user')
+            ->where('zalo_user_id', $fromId)
+            ->where('is_active', true)
+            ->first();
+
+        if (! $actorLink instanceof ZaloLink || $actorLink->user === null || ! $this->isBotAdmin($actorLink->user, $fromId)) {
+            $zalo->sendMessage(
+                $chatId,
+                '⛔ Bạn không có quyền quản lý thành viên Bot (chỉ dành cho Admin/Owner).'
+            );
+
+            return;
+        }
+
+        $actor = $actorLink->user;
+        $trimmed = trim($argument);
+
+        if ($trimmed === '') {
+            $sub = 'help';
+            $rest = '';
+        } else {
+            $parts = preg_split('/\s+/u', $trimmed, 2) ?: [$trimmed];
+            $sub = strtolower(trim($parts[0] ?? 'help'));
+            $rest = trim($parts[1] ?? '');
+        }
+
+        if ($sub === 'help') {
+            $zalo->sendMessage(
+                $chatId,
+                "👥 Quản lý thành viên hỏi Bot (Admin/Owner):\n"
+                ."- /member list : Xem danh sách thành viên đã liên kết\n"
+                ."- /member code <email> : Tạo mã /link <MÃ> (hiệu lực 15 phút) gửi nhân viên\n"
+                ."- /member link <email> <zalo_user_id> : Gắn trực tiếp Zalo ID vào tài khoản ERP\n"
+                ."- /member off <email> : Khóa quyền hỏi Bot & vô hiệu mã /link cũ (alias: lock, disable)\n"
+                .'- /member on <email> : Mở lại quyền hỏi Bot cho tài khoản đã liên kết (alias: unlock, enable)'
+            );
+
+            return;
+        }
+
+        if ($sub === 'list') {
+            $links = ZaloLink::query()
+                ->with(['user.roles'])
+                ->whereNotNull('zalo_user_id')
+                ->orderByDesc('is_active')
+                ->orderByDesc('linked_at')
+                ->orderByDesc('id')
+                ->get();
+
+            if ($links->isEmpty()) {
+                $zalo->sendMessage(
+                    $chatId,
+                    '📋 Chưa có thành viên nào liên kết Zalo với ERP. Dùng /member code <email> để cấp mã.'
+                );
+
+                return;
+            }
+
+            $lines = ["👥 Danh sách thành viên Bot ({$links->count()} liên kết):"];
+            foreach ($links as $idx => $row) {
+                $target = $row->user;
+                $name = $target instanceof User ? $target->name : '(User đã xóa)';
+                $email = $target instanceof User ? $target->email : '-';
+                $roleLabel = $target instanceof User ? $this->resolveMemberRoleLabel($target) : '-';
+                $status = $row->is_active ? '🟢 Hoạt động' : '🔴 Đã khóa';
+                $entry = ($idx + 1).". {$name} ({$email}) | Role: {$roleLabel} | {$status} | Zalo ID: {$row->zalo_user_id}";
+
+                if (mb_strlen(implode("\n", $lines)."\n".$entry, 'UTF-8') > 1750) {
+                    $remaining = $links->count() - $idx;
+                    $lines[] = "... và còn {$remaining} liên kết khác.";
+                    break;
+                }
+
+                $lines[] = $entry;
+            }
+
+            $zalo->sendMessage($chatId, implode("\n", $lines));
+
+            return;
+        }
+
+        if ($sub === 'code') {
+            $email = trim($rest);
+            if ($email === '') {
+                $zalo->sendMessage($chatId, '⚠️ Cú pháp: /member code <email>');
+
+                return;
+            }
+
+            $targetUser = $this->findErpUserByEmail($email);
+            if (! $targetUser instanceof User) {
+                $zalo->sendMessage($chatId, "❌ Không tìm thấy tài khoản ERP với email: {$email}");
+
+                return;
+            }
+
+            $code = strtoupper(Str::random(8));
+            $expiresAt = now()->addMinutes(15);
+
+            ZaloLink::query()->updateOrCreate(
+                [
+                    'user_id' => $targetUser->id,
+                    'zalo_user_id' => null,
+                ],
+                [
+                    'link_code' => $code,
+                    'link_code_expires_at' => $expiresAt,
+                    'is_active' => true,
+                ]
+            );
+
+            $expiresDisplay = $expiresAt->copy()->timezone('Asia/Ho_Chi_Minh')->format('H:i d/m/Y');
+            $zalo->sendMessage(
+                $chatId,
+                "🔑 Đã tạo mã liên kết cho {$targetUser->name} ({$targetUser->email}):\n\n"
+                ."/link {$code}\n\n"
+                ."⏳ Hiệu lực 15 phút (đến {$expiresDisplay}).\n"
+                ."Hãy gửi dòng /link {$code} cho nhân viên nhắn vào Bot để kích hoạt."
+            );
+
+            return;
+        }
+
+        if ($sub === 'link') {
+            $args = preg_split('/\s+/u', $rest, 2) ?: [];
+            $email = trim($args[0] ?? '');
+            $targetZaloId = trim($args[1] ?? '');
+
+            if ($email === '' || $targetZaloId === '') {
+                $zalo->sendMessage($chatId, '⚠️ Cú pháp: /member link <email> <zalo_user_id>');
+
+                return;
+            }
+
+            $targetUser = $this->findErpUserByEmail($email);
+            if (! $targetUser instanceof User) {
+                $zalo->sendMessage($chatId, "❌ Không tìm thấy tài khoản ERP với email: {$email}");
+
+                return;
+            }
+
+            ZaloLink::query()->updateOrCreate(
+                ['zalo_user_id' => $targetZaloId],
+                [
+                    'user_id' => $targetUser->id,
+                    'link_code' => null,
+                    'link_code_expires_at' => null,
+                    'is_active' => true,
+                    'linked_at' => now(),
+                ]
+            );
+
+            // Clear any leftover unlinked code row for this user.
+            ZaloLink::query()
+                ->where('user_id', $targetUser->id)
+                ->whereNull('zalo_user_id')
+                ->whereNotNull('link_code')
+                ->update([
+                    'link_code' => null,
+                    'link_code_expires_at' => null,
+                    'is_active' => false,
+                ]);
+
+            $roleLabel = $this->resolveMemberRoleLabel($targetUser);
+            $zalo->sendMessage(
+                $chatId,
+                "✅ Đã liên kết trực tiếp thành viên Bot:\n"
+                ."- Tài khoản ERP: {$targetUser->name} ({$targetUser->email})\n"
+                ."- Quyền ERP: {$roleLabel}\n"
+                ."- Zalo ID: {$targetZaloId}\n"
+                .'- Trạng thái: 🟢 Hoạt động'
+            );
+
+            return;
+        }
+
+        if (in_array($sub, ['off', 'lock', 'disable'], true)) {
+            $email = trim($rest);
+            if ($email === '') {
+                $zalo->sendMessage($chatId, '⚠️ Cú pháp: /member off <email>');
+
+                return;
+            }
+
+            $targetUser = $this->findErpUserByEmail($email);
+            if (! $targetUser instanceof User) {
+                $zalo->sendMessage($chatId, "❌ Không tìm thấy tài khoản ERP với email: {$email}");
+
+                return;
+            }
+
+            if ((int) $targetUser->id === (int) $actor->id) {
+                $zalo->sendMessage($chatId, '⚠️ Bạn không thể tự khóa quyền hỏi Bot của chính mình.');
+
+                return;
+            }
+
+            $affected = ZaloLink::query()
+                ->where('user_id', $targetUser->id)
+                ->update([
+                    'is_active' => false,
+                    'link_code' => null,
+                    'link_code_expires_at' => null,
+                ]);
+
+            if ($affected === 0) {
+                $zalo->sendMessage(
+                    $chatId,
+                    "ℹ️ Tài khoản {$targetUser->name} ({$targetUser->email}) chưa có liên kết Zalo nào để khóa."
+                );
+
+                return;
+            }
+
+            $zalo->sendMessage(
+                $chatId,
+                "🔒 Đã khóa quyền hỏi Bot của {$targetUser->name} ({$targetUser->email}) và vô hiệu hóa toàn bộ mã /link cũ."
+            );
+
+            return;
+        }
+
+        if (in_array($sub, ['on', 'unlock', 'enable'], true)) {
+            $email = trim($rest);
+            if ($email === '') {
+                $zalo->sendMessage($chatId, '⚠️ Cú pháp: /member on <email>');
+
+                return;
+            }
+
+            $targetUser = $this->findErpUserByEmail($email);
+            if (! $targetUser instanceof User) {
+                $zalo->sendMessage($chatId, "❌ Không tìm thấy tài khoản ERP với email: {$email}");
+
+                return;
+            }
+
+            $affected = ZaloLink::query()
+                ->where('user_id', $targetUser->id)
+                ->whereNotNull('zalo_user_id')
+                ->update([
+                    'is_active' => true,
+                ]);
+
+            if ($affected === 0) {
+                $zalo->sendMessage(
+                    $chatId,
+                    "ℹ️ Tài khoản {$targetUser->name} ({$targetUser->email}) chưa từng liên kết Zalo ID nào. Hãy dùng /member code {$targetUser->email} hoặc /member link {$targetUser->email} <zalo_user_id>."
+                );
+
+                return;
+            }
+
+            $zalo->sendMessage(
+                $chatId,
+                "🔓 Đã mở lại quyền hỏi Bot cho {$targetUser->name} ({$targetUser->email})."
+            );
+
+            return;
+        }
+
+        $zalo->sendMessage(
+            $chatId,
+            "⚠️ Lệnh không hợp lệ: /member {$sub}. Gõ /member help để xem hướng dẫn."
+        );
+    }
+
+    private function findErpUserByEmail(string $email): ?User
+    {
+        $clean = strtolower(trim($email));
+        if ($clean === '') {
+            return null;
+        }
+
+        /** @var User|null $user */
+        $user = User::query()->whereRaw('LOWER(email) = ?', [$clean])->first();
+
+        return $user;
+    }
+
+    private function resolveMemberRoleLabel(User $user): string
+    {
+        if ((bool) ($user->owner ?? false)) {
+            return 'Owner';
+        }
+
+        $roleNames = $user->roles->pluck('name')->filter()->values()->all();
+        if ($roleNames !== []) {
+            return implode(', ', array_map('strval', $roleNames));
+        }
+
+        if (is_string($user->role ?? null) && trim((string) $user->role) !== '') {
+            return trim((string) $user->role);
+        }
+
+        return 'Nhân viên';
     }
 
     private function requireBotAdmin(string $fromId, string $chatId, ZaloBotApiService $zalo): ?User
