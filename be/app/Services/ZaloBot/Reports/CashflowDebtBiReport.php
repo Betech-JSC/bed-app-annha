@@ -224,10 +224,16 @@ class CashflowDebtBiReport
         if (! empty($topReceivables)) {
             $charts[] = [
                 'title' => 'Công nợ Phải thu Khách hàng theo Dự án (Top 6)',
-                'type' => 'grouped_bar',
+                'type' => 'horizontal_bar',
                 'unit' => $recChartUnit['unit'],
                 'labels' => array_map(
-                    static fn ($r) => BiFormattingHelper::truncate($r['code'] ?: $r['name'], 14),
+                    static function ($r): string {
+                        $code = trim((string) ($r['code'] ?? ''));
+                        $name = trim((string) ($r['name'] ?? ''));
+                        $full = ($code !== '' && $name !== '' && $code !== $name) ? "{$code} — {$name}" : ($name ?: $code);
+
+                        return BiFormattingHelper::truncate($full, 120);
+                    },
                     $topReceivables
                 ),
                 'series' => [
@@ -247,7 +253,7 @@ class CashflowDebtBiReport
             $charts[] = [
                 'title' => 'Tổng hợp Công nợ Phải thu vs Phải trả',
                 'type' => 'bar',
-                'unit' => 'tr VNĐ',
+                'unit' => 'VNĐ',
                 'labels' => ['Phải thu KH', 'Đã thu KH', 'Phải trả ĐT'],
                 'series' => [
                     [
@@ -265,7 +271,7 @@ class CashflowDebtBiReport
                 'type' => 'horizontal_bar',
                 'unit' => $payChartUnit['unit'],
                 'labels' => array_map(
-                    static fn ($p) => BiFormattingHelper::truncate("[{$p['type']}] {$p['name']}", 22),
+                    static fn ($p) => BiFormattingHelper::truncate("[{$p['type']}] {$p['name']}", 120),
                     $topPayables
                 ),
                 'series' => [
@@ -282,8 +288,11 @@ class CashflowDebtBiReport
         $tableRows = [];
         foreach (array_slice($receivableRows, 0, 5) as $r) {
             $pct = $r['total_value'] > 0 ? round(($r['paid'] / $r['total_value']) * 100, 1) : 0.0;
+            $code = trim((string) ($r['code'] ?? ''));
+            $name = trim((string) ($r['name'] ?? ''));
+            $fullName = ($code !== '' && $name !== '' && $code !== $name) ? "{$code} — {$name}" : ($name ?: $code);
             $tableRows[] = [
-                BiFormattingHelper::truncate($r['name'], 22),
+                BiFormattingHelper::truncate($fullName, 120),
                 'Phải thu',
                 BiFormattingHelper::formatVndTable($r['total_value']),
                 BiFormattingHelper::formatVndTable($r['paid']),
@@ -294,7 +303,7 @@ class CashflowDebtBiReport
         foreach (array_slice($allPayables, 0, 5) as $p) {
             $pct = $p['total_quote'] > 0 ? round(($p['paid'] / $p['total_quote']) * 100, 1) : 0.0;
             $tableRows[] = [
-                BiFormattingHelper::truncate($p['name'], 22),
+                BiFormattingHelper::truncate($p['name'], 120),
                 'Trả ' . $p['type'],
                 BiFormattingHelper::formatVndTable($p['total_quote']),
                 BiFormattingHelper::formatVndTable($p['paid']),

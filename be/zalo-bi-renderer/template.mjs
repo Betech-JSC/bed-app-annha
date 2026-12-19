@@ -36,20 +36,10 @@ export function formatViNumber(val) {
   const num = Number(val);
   if (!Number.isFinite(num)) return '0';
 
-  const abs = Math.abs(num);
-  if (abs >= 1_000_000_000) {
-    return `${trimTrailingZeros((num / 1_000_000_000).toFixed(2).replace('.', ','))} tỷ`;
-  }
-  if (abs >= 1_000_000) {
-    return `${trimTrailingZeros((num / 1_000_000).toFixed(1).replace('.', ','))} tr`;
-  }
-  if (abs >= 1_000) {
-    return new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 1 }).format(num);
-  }
   if (Math.abs(num - Math.round(num)) < 0.001) {
-    return String(Math.round(num));
+    return new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 0 }).format(Math.round(num));
   }
-  return trimTrailingZeros(num.toFixed(2).replace('.', ','));
+  return trimTrailingZeros(new Intl.NumberFormat('vi-VN', { minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(num));
 }
 
 function trimTrailingZeros(str) {
@@ -158,6 +148,8 @@ function renderKpisHtml(kpis, layout) {
     const label = escapeHtml(kpi.label ?? `Chỉ số ${idx + 1}`);
     const rawVal = kpi.value ?? '0';
     const valStr = typeof rawVal === 'number' ? formatViNumber(rawVal) : escapeHtml(String(rawVal));
+    const plainValLen = String(typeof rawVal === 'number' ? formatViNumber(rawVal) : rawVal).length;
+    const valSizeClass = plainValLen >= 15 ? ' kpi-value--xl' : (plainValLen >= 12 ? ' kpi-value--lg' : '');
     const unit = kpi.unit ? `<span class="kpi-unit">${escapeHtml(kpi.unit)}</span>` : '';
     const delta = resolveKpiDelta(kpi);
     const deltaHtml = delta
@@ -170,7 +162,7 @@ function renderKpisHtml(kpis, layout) {
         <div class="kpi-accent" style="background:${accentColor};"></div>
         <div class="kpi-label">${label}</div>
         <div class="kpi-value-row">
-          <span class="kpi-value">${valStr}</span>${unit}
+          <span class="kpi-value${valSizeClass}">${valStr}</span>${unit}
         </div>
         ${deltaHtml}
       </div>
@@ -208,15 +200,15 @@ function buildChartHeight(chart, layout) {
   const labelsCount = Array.isArray(chart.labels) ? chart.labels.length : 0;
 
   if (type === 'horizontal_bar') {
-    return Math.max(320, Math.min(680, labelsCount * 48 + 96));
+    return Math.max(340, Math.min(920, labelsCount * 58 + 108));
   }
   if (type === 'pie' || type === 'donut') {
-    return layout === 'landscape' ? 380 : 410;
+    return layout === 'landscape' ? 400 : 440;
   }
   if (type === 'gauge') {
     return 320;
   }
-  return layout === 'landscape' ? 390 : 420;
+  return layout === 'landscape' ? 420 : 450;
 }
 
 function renderChartsHtml(charts, layout) {
@@ -531,12 +523,21 @@ export function buildDashboardHtml(spec) {
     }
 
     .kpi-value {
-      font-size: ${layout === 'landscape' ? '30px' : '32px'};
+      font-size: ${layout === 'landscape' ? '28px' : '30px'};
       font-weight: 800;
       color: #0F172A;
-      line-height: 1.15;
+      line-height: 1.18;
       font-variant-numeric: tabular-nums;
       letter-spacing: -0.02em;
+      white-space: nowrap;
+    }
+
+    .kpi-value--lg {
+      font-size: ${layout === 'landscape' ? '22px' : '24px'};
+    }
+
+    .kpi-value--xl {
+      font-size: ${layout === 'landscape' ? '19px' : '21px'};
     }
 
     .kpi-unit {
@@ -660,8 +661,8 @@ export function buildDashboardHtml(spec) {
       border-top: 2px solid #93C5FD;
     }
 
-    .align-left { text-align: left; }
-    .align-right { text-align: right; }
+    .align-left { text-align: left; white-space: normal; word-break: break-word; }
+    .align-right { text-align: right; white-space: nowrap; }
     .align-center { text-align: center; }
 
     .cell-tone--positive {
@@ -731,17 +732,30 @@ export function buildDashboardHtml(spec) {
       function fmtNum(val) {
         const num = Number(val);
         if (!Number.isFinite(num)) return '0';
-        const abs = Math.abs(num);
-        if (abs >= 1e9) return trimZeros((num / 1e9).toFixed(2).replace('.', ',')) + ' tỷ';
-        if (abs >= 1e6) return trimZeros((num / 1e6).toFixed(1).replace('.', ',')) + ' tr';
-        if (abs >= 1e3) return new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 1 }).format(num);
-        if (Math.abs(num - Math.round(num)) < 0.001) return String(Math.round(num));
-        return trimZeros(num.toFixed(2).replace('.', ','));
+        if (Math.abs(num - Math.round(num)) < 0.001) {
+          return new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 0 }).format(Math.round(num));
+        }
+        return trimZeros(new Intl.NumberFormat('vi-VN', { minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(num));
       }
 
-      function truncateLabel(str, maxLen) {
-        const s = String(str || '');
-        return s.length > maxLen ? s.slice(0, maxLen - 1) + '…' : s;
+      function wrapLabel(str, maxLineChars) {
+        const text = String(str || '').trim();
+        if (text.length <= maxLineChars) return text;
+        const words = text.split(/\\s+/);
+        const lines = [];
+        let current = '';
+        for (const word of words) {
+          if (!current) {
+            current = word;
+          } else if (current.length + 1 + word.length <= maxLineChars) {
+            current += ' ' + word;
+          } else {
+            lines.push(current);
+            current = word;
+          }
+        }
+        if (current) lines.push(current);
+        return lines.join('\\n');
       }
 
       function buildOption(cfg) {
@@ -823,6 +837,9 @@ export function buildDashboardHtml(spec) {
           const total = items.reduce((acc, it) => acc + it.value, 0);
           const isDonut = type === 'donut';
 
+          const totalText = fmtNum(total);
+          const donutTotalFontSize = totalText.length > 12 ? 14 : (totalText.length > 9 ? 17 : 21);
+
           return {
             animation: false,
             textStyle: baseTextStyle,
@@ -831,9 +848,9 @@ export function buildDashboardHtml(spec) {
               left: 'center',
               itemWidth: 12,
               itemHeight: 12,
-              itemGap: 16,
-              textStyle: { fontSize: 13, color: '#334155' },
-              formatter: (name) => truncateLabel(name, 22),
+              itemGap: 14,
+              textStyle: { fontSize: 12.5, color: '#334155' },
+              formatter: (name) => String(name || ''),
             },
             graphic: isDonut ? [
               {
@@ -843,7 +860,7 @@ export function buildDashboardHtml(spec) {
                 style: {
                   text: 'Tổng cộng',
                   fill: '#64748B',
-                  fontSize: 13,
+                  fontSize: 12.5,
                   fontWeight: 600,
                   textAlign: 'center',
                 },
@@ -853,9 +870,9 @@ export function buildDashboardHtml(spec) {
                 left: 'center',
                 top: '44%',
                 style: {
-                  text: fmtNum(total),
+                  text: totalText,
                   fill: '#0F172A',
-                  fontSize: 22,
+                  fontSize: donutTotalFontSize,
                   fontWeight: 800,
                   textAlign: 'center',
                 },
@@ -864,8 +881,8 @@ export function buildDashboardHtml(spec) {
             series: [{
               name: firstSeries.name || 'Tỷ trọng',
               type: 'pie',
-              radius: isDonut ? ['44%', '70%'] : '66%',
-              center: ['50%', '43%'],
+              radius: isDonut ? ['46%', '70%'] : '64%',
+              center: ['50%', '42%'],
               avoidLabelOverlap: true,
               itemStyle: {
                 borderColor: '#FFFFFF',
@@ -874,10 +891,11 @@ export function buildDashboardHtml(spec) {
               },
               label: {
                 show: true,
-                fontSize: 12.5,
+                fontSize: 12,
                 fontWeight: 600,
+                lineHeight: 16,
                 color: '#1E293B',
-                formatter: (p) => truncateLabel(p.name, 24) + ': ' + p.percent.toFixed(1).replace('.', ',') + '%',
+                formatter: (p) => wrapLabel(p.name, 26) + '\\n' + p.percent.toFixed(1).replace('.', ',') + '%',
               },
               labelLine: {
                 length: 14,
@@ -908,7 +926,7 @@ export function buildDashboardHtml(spec) {
               show: true,
               position: 'right',
               distance: 8,
-              fontSize: 12.5,
+              fontSize: 12,
               fontWeight: 700,
               color: '#1E293B',
               formatter: (p) => fmtNum(p.value),
@@ -928,7 +946,7 @@ export function buildDashboardHtml(spec) {
             } : undefined,
             grid: {
               left: 16,
-              right: 76,
+              right: 145,
               top: showLegend ? 44 : 16,
               bottom: 18,
               containLabel: true,
@@ -936,15 +954,15 @@ export function buildDashboardHtml(spec) {
             xAxis: {
               type: 'value',
               splitLine: { lineStyle: { color: '#E2E8F0', type: 'dashed' } },
-              axisLabel: { color: '#64748B', fontSize: 12, formatter: (v) => fmtNum(v) },
+              axisLabel: { color: '#64748B', fontSize: 11.5, formatter: (v) => fmtNum(v) },
             },
             yAxis: {
               type: 'category',
               inverse: true,
-              data: labels.map((l) => truncateLabel(l, 26)),
+              data: labels.map((l) => wrapLabel(l, 32)),
               axisLine: { lineStyle: { color: '#CBD5E1' } },
               axisTick: { show: false },
-              axisLabel: { color: '#1E293B', fontSize: 13, fontWeight: 600 },
+              axisLabel: { color: '#1E293B', fontSize: 12.5, fontWeight: 600, lineHeight: 16 },
             },
             series: eSeries,
           };
@@ -1012,11 +1030,12 @@ export function buildDashboardHtml(spec) {
                 show: totalBars <= 24,
                 position: 'top',
                 distance: 6,
-                fontSize: 12,
+                fontSize: 11,
                 fontWeight: 700,
                 color: '#0F172A',
                 formatter: (p) => fmtNum(p.value) + (yAxisIndex === 1 && (!cfg.secondary_unit || cfg.secondary_unit === '%') ? '%' : ''),
               },
+              labelLayout: { hideOverlap: true },
               data: s.data,
             };
           }
@@ -1039,7 +1058,7 @@ export function buildDashboardHtml(spec) {
               show: isStacked ? (totalBars <= 20) : (totalBars <= 22),
               position: isStacked ? 'inside' : 'top',
               distance: 5,
-              fontSize: seriesList.length > 2 ? 11 : 12,
+              fontSize: seriesList.length > 2 ? 10 : 11,
               fontWeight: 700,
               color: isStacked ? '#FFFFFF' : '#1E293B',
               formatter: (p) => {
@@ -1047,6 +1066,7 @@ export function buildDashboardHtml(spec) {
                 return fmtNum(p.value);
               },
             },
+            labelLayout: { hideOverlap: true },
             data: s.data.map((v) => ({
               value: v,
               itemStyle: (v < 0 && seriesList.length === 1 && !isStacked)
@@ -1076,15 +1096,16 @@ export function buildDashboardHtml(spec) {
           },
           xAxis: {
             type: 'category',
-            data: labels.map((l) => truncateLabel(l, needsRotate ? 16 : 18)),
+            data: labels.map((l) => wrapLabel(l, needsRotate ? 20 : 18)),
             axisLine: { lineStyle: { color: '#CBD5E1' } },
             axisTick: { show: false },
             axisLabel: {
               color: '#475569',
-              fontSize: 12.5,
+              fontSize: 12,
               fontWeight: 500,
+              lineHeight: 15,
               interval: 0,
-              rotate: needsRotate ? 26 : 0,
+              rotate: needsRotate ? 24 : 0,
               margin: 10,
             },
           },

@@ -129,7 +129,11 @@ class ProjectBudgetEvmBiReport
             $progress = $p['progress_percentage'] !== null ? (float) $p['progress_percentage'] : 0.0;
             $statusLabel = self::STATUS_LABELS[(string) ($p['status'] ?? '')] ?? (string) ($p['status'] ?? '—');
 
-            $chartLabels[] = BiFormattingHelper::truncate($code ?: $name, 12);
+            $fullProjectLabel = ($code !== '' && $name !== '' && $code !== $name)
+                ? "{$code} — {$name}"
+                : ($name ?: $code);
+
+            $chartLabels[] = BiFormattingHelper::truncate($fullProjectLabel, 120);
             $budgetSeries[] = $budget;
             $actualSeries[] = $cost;
 
@@ -137,8 +141,8 @@ class ProjectBudgetEvmBiReport
             $sumActualTop += $cost;
 
             $tableRows[] = [
-                BiFormattingHelper::truncate($code, 10),
-                BiFormattingHelper::truncate($name, 20),
+                trim($code),
+                BiFormattingHelper::truncate($name, 120),
                 $fin !== null ? BiFormattingHelper::formatVndTable($budget) : 'Ẩn',
                 $fin !== null ? BiFormattingHelper::formatVndTable($cost) : 'Ẩn',
                 BiFormattingHelper::formatPercent($progress),
@@ -201,7 +205,7 @@ class ProjectBudgetEvmBiReport
             'charts' => [
                 [
                     'title' => 'Ngân sách / HĐ vs Thực chi theo Dự án (Top 8)',
-                    'type' => 'grouped_bar',
+                    'type' => 'horizontal_bar',
                     'unit' => $chartUnit['unit'],
                     'labels' => $chartLabels,
                     'series' => [
@@ -303,7 +307,7 @@ class ProjectBudgetEvmBiReport
         $groupEstimated = [];
         $groupActual = [];
         foreach ($topGroups as $g) {
-            $groupLabels[] = BiFormattingHelper::truncate($g['name'], 16);
+            $groupLabels[] = BiFormattingHelper::truncate($g['name'], 120);
             $groupEstimated[] = $g['estimated'];
             $groupActual[] = $g['actual'];
         }
@@ -329,7 +333,7 @@ class ProjectBudgetEvmBiReport
             $usedPct = $g['estimated'] > 0 ? round(($g['actual'] / $g['estimated']) * 100, 1) : null;
 
             $tableRows[] = [
-                BiFormattingHelper::truncate($g['name'], 22),
+                BiFormattingHelper::truncate($g['name'], 120),
                 BiFormattingHelper::formatVndTable($g['estimated']),
                 BiFormattingHelper::formatVndTable($g['actual']),
                 BiFormattingHelper::formatVndTable($var, true),
@@ -346,7 +350,7 @@ class ProjectBudgetEvmBiReport
         $statusLabel = self::STATUS_LABELS[(string) $project->status] ?? (string) $project->status;
 
         return [
-            'title' => 'Dự án: ' . BiFormattingHelper::truncate((string) ($project->name ?: $project->code), 34),
+            'title' => 'Dự án: ' . BiFormattingHelper::truncate((string) ($project->name ?: $project->code), 120),
             'subtitle' => "Mã: {$project->code} • Trạng thái: {$statusLabel} • Ngân sách vs Thực chi & EVM",
             'period_label' => 'Tính đến ' . Carbon::now()->format('d/m/Y'),
             'layout' => 'mobile_portrait',

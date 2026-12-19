@@ -151,8 +151,8 @@ class ZaloChartDeliveryTest extends McpTestCase
             $this->generatedChartPaths[] = $result['path'];
 
             $this->assertFileExists($result['path'], "Missing PNG file for chart type {$type}");
-            $this->assertSame(1000, $result['width']);
-            $this->assertSame(600, $result['height']);
+            $this->assertGreaterThanOrEqual(1000, $result['width']);
+            $this->assertGreaterThanOrEqual(600, $result['height']);
             $this->assertNotEmpty($result['uuid']);
             $this->assertStringContainsString('/api/zalo-bot/charts/'.$result['uuid'], $result['url']);
 
@@ -162,10 +162,31 @@ class ZaloChartDeliveryTest extends McpTestCase
 
             $imageInfo = @getimagesize($result['path']);
             $this->assertIsArray($imageInfo);
-            $this->assertSame(1000, $imageInfo[0]);
-            $this->assertSame(600, $imageInfo[1]);
+            $this->assertSame($result['width'], $imageInfo[0]);
+            $this->assertSame($result['height'], $imageInfo[1]);
             $this->assertSame('image/png', $imageInfo['mime']);
         }
+
+        // Verify long Vietnamese supplier/project names auto-expand to horizontal bar (1200px width) with full VND values
+        $longBarResult = $generator->generate([
+            'type' => 'bar',
+            'title' => 'Công nợ nhà cung cấp còn phải trả',
+            'unit' => 'VNĐ',
+            'labels' => [
+                'NCC-016 Thế Giới Vật Liệu Xây Dựng Miền Trung',
+                'NCC-025 Thái Hòa Phát — Vật Tư Điện Nước',
+                'NCC-003 Công Ty TNHH Bê Tông Tươi Đắk Lắk',
+                'NCC-012 Cửa Hàng Sắt Thép Minh Long',
+                'NCC-019 Đại Lý Sơn Dulux Hoàng Gia',
+                'NCC-028 Công Ty Gạch Men Cao Cấp An Phát',
+                'NCC-031 Vật Liệu Hoàn Thiện Xuân Thành',
+            ],
+            'values' => [10_630_000, 5_310_000, 4_250_000, 2_180_000, 1_450_000, 890_000, 315_900],
+        ]);
+        $this->generatedChartPaths[] = $longBarResult['path'];
+        $this->assertFileExists($longBarResult['path']);
+        $this->assertSame(1200, $longBarResult['width']);
+        $this->assertGreaterThanOrEqual(600, $longBarResult['height']);
     }
 
     public function test_signed_chart_route_returns_200_for_valid_403_for_tampered_and_404_for_missing(): void

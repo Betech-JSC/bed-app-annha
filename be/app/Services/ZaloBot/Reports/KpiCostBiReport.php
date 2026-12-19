@@ -96,7 +96,7 @@ class KpiCostBiReport
         usort($items, static fn ($a, $b) => $b['pct'] <=> $a['pct']);
 
         $topItems = array_slice($items, 0, 8);
-        $chartLabels = array_map(static fn ($i) => BiFormattingHelper::truncate($i['title'], 24), $topItems);
+        $chartLabels = array_map(static fn ($i) => BiFormattingHelper::truncate($i['title'], 120), $topItems);
         $chartData = array_map(static fn ($i) => min(150.0, max(0.0, $i['pct'])), $topItems);
 
         if (empty($chartLabels)) {
@@ -108,7 +108,7 @@ class KpiCostBiReport
         foreach ($topItems as $i) {
             $unitSuffix = $i['unit'] !== '' ? (' ' . $i['unit']) : '';
             $tableRows[] = [
-                BiFormattingHelper::truncate($i['title'], 24),
+                BiFormattingHelper::truncate($i['title'], 120),
                 BiFormattingHelper::formatNumber($i['target']) . $unitSuffix,
                 BiFormattingHelper::formatNumber($i['current']) . $unitSuffix,
                 BiFormattingHelper::formatPercent($i['pct']),
@@ -239,7 +239,7 @@ class KpiCostBiReport
         usort($groupList, static fn ($a, $b) => $b['current'] <=> $a['current'] ?: ($b['previous'] <=> $a['previous']));
 
         $topGroup = $groupList[0] ?? null;
-        $topGroupName = $topGroup ? BiFormattingHelper::truncate($topGroup['name'], 18) : 'Chưa có';
+        $topGroupName = $topGroup ? BiFormattingHelper::truncate($topGroup['name'], 120) : 'Chưa có';
         $topGroupVal = $topGroup ? (float) $topGroup['current'] : 0.0;
         $topGroupShare = $totalCurrent > 0 ? round(($topGroupVal / $totalCurrent) * 100, 1) : 0.0;
 
@@ -252,7 +252,7 @@ class KpiCostBiReport
                 continue;
             }
             if (count($donutLabels) < 6) {
-                $donutLabels[] = BiFormattingHelper::truncate($g['name'], 18);
+                $donutLabels[] = BiFormattingHelper::truncate($g['name'], 120);
                 $donutValues[] = $g['current'];
             } else {
                 $otherSum += $g['current'];
@@ -270,7 +270,7 @@ class KpiCostBiReport
 
         // Chart 2: Grouped bar comparison Current vs Previous (top 6 groups)
         $topCompare = array_slice($groupList, 0, 6);
-        $cmpLabels = array_map(static fn ($g) => BiFormattingHelper::truncate($g['name'], 14), $topCompare);
+        $cmpLabels = array_map(static fn ($g) => BiFormattingHelper::truncate($g['name'], 120), $topCompare);
         $cmpCurrent = array_column($topCompare, 'current');
         $cmpPrev = array_column($topCompare, 'previous');
         if (empty($cmpLabels)) {
@@ -285,7 +285,7 @@ class KpiCostBiReport
         foreach (array_slice($groupList, 0, 8) as $g) {
             $d = BiFormattingHelper::computeDelta($g['current'], $g['previous']);
             $tableRows[] = [
-                BiFormattingHelper::truncate($g['name'], 22),
+                BiFormattingHelper::truncate($g['name'], 120),
                 BiFormattingHelper::formatVndTable($g['current']),
                 BiFormattingHelper::formatVndTable($g['previous']),
                 $d['delta_label'],

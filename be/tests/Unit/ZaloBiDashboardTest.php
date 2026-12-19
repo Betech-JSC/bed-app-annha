@@ -280,9 +280,20 @@ class ZaloBiDashboardTest extends TestCase
 
     public function test_bi_formatting_helper_formats_vnd_and_zero_safe_deltas(): void
     {
-        $this->assertSame('1,25 tỷ', BiFormattingHelper::formatVnd(1_250_000_000));
-        $this->assertSame('450,5 tr', BiFormattingHelper::formatVnd(450_500_000));
+        $this->assertSame('1.250.000.000 đ', BiFormattingHelper::formatVnd(1_250_000_000));
+        $this->assertSame('450.500.000 đ', BiFormattingHelper::formatVnd(450_500_000));
+        $this->assertSame('-74.523.800 đ', BiFormattingHelper::formatVnd(-74_523_800));
         $this->assertSame('0 đ', BiFormattingHelper::formatVnd(0));
+        $this->assertSame('0 đ', BiFormattingHelper::formatVndTable(0));
+
+        $unit = BiFormattingHelper::chooseChartUnit([1_250_000_000, 450_500_000]);
+        $this->assertSame(1.0, $unit['divisor']);
+        $this->assertSame('VNĐ', $unit['unit']);
+        $this->assertSame(' đ', $unit['suffix']);
+        $this->assertSame([1_250_000_000.0, 450_500_000.0], BiFormattingHelper::scaleSeries([1_250_000_000, 450_500_000], $unit));
+
+        $longName = 'DA-2026-006 — Dự án Thảo, Krong Pắc (Cải tạo hoàn thiện nội thất)';
+        $this->assertSame($longName, BiFormattingHelper::truncate($longName, 20));
 
         $zeroDelta = BiFormattingHelper::computeDelta(100_000_000, 0);
         $this->assertSame('up', $zeroDelta['trend']);

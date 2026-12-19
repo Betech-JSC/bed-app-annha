@@ -103,7 +103,42 @@ class ZaloChartGeneratorService
             // Opportunistic cleanup must never block chart generation.
         }
 
-        $image = imagecreatetruecolor(self::WIDTH, self::HEIGHT);
+        $fontPath = $this->resolveFontPath();
+        $isVndUnit = $this->isVndUnit($unit);
+
+        $maxLabelLen = 0;
+        foreach ($labels as $lbl) {
+            $maxLabelLen = max($maxLabelLen, mb_strlen($lbl, 'UTF-8'));
+        }
+        $useHorizontalBar = ($type === 'bar') && ($maxLabelLen > 14 || (count($labels) > 5 && $maxLabelLen > 10));
+
+        // Dynamic canvas dimensions so full Vietnamese labels & full VND numbers never clip or overlap.
+        $canvasWidth = ($useHorizontalBar || $type === 'pie') ? 1200 : self::WIDTH;
+        $titleLines = $this->wrapText($title, $canvasWidth >= 1200 ? 74 : 62, 2);
+        $subtitleLines = $subtitleLine !== '' ? $this->wrapText($subtitleLine, $canvasWidth >= 1200 ? 110 : 92, 2) : [];
+
+        $headerBottom = 40 + (count($titleLines) - 1) * 26;
+        if ($subtitleLines !== []) {
+            $headerBottom += 24 + (count($subtitleLines) - 1) * 18;
+        }
+
+        $showLegend = ($type === 'grouped_bar') || ($type === 'line' && count($series) > 1);
+        $plotTop = $headerBottom + 24;
+        if ($showLegend) {
+            $plotTop += 30;
+        }
+
+        $canvasHeight = self::HEIGHT;
+        if ($useHorizontalBar) {
+            $rowHeight = $maxLabelLen > 34 ? 56 : 46;
+            $canvasHeight = max(self::HEIGHT, $plotTop + 16 + count($labels) * $rowHeight + 76);
+        } elseif ($type === 'pie') {
+            $canvasHeight = max(self::HEIGHT, $plotTop + 20 + min(count($labels), 16) * 44 + 60);
+        } elseif ($maxLabelLen > 12) {
+            $canvasHeight = max(self::HEIGHT, 640);
+        }
+
+        $image = imagecreatetruecolor($canvasWidth, $canvasHeight);
         if ($image === false) {
             throw new RuntimeException('Failed to initialize GD canvas.');
         }
@@ -118,8 +153,6 @@ class ZaloChartGeneratorService
                 @imageantialias($image, true);
             }
 
-            $fontPath = $this->resolveFontPath();
-
             // Colors
             $bg = $this->alloc($image, 255, 255, 255);
             $cardBorder = $this->alloc($image, 226, 232, 240);
@@ -129,45 +162,66 @@ class ZaloChartGeneratorService
             $axisColor = $this->alloc($image, 148, 163, 184);
 
             // Background + outer subtle frame
-            imagefilledrectangle($image, 0, 0, self::WIDTH - 1, self::HEIGHT - 1, $bg);
-            imagerectangle($image, 0, 0, self::WIDTH - 1, self::HEIGHT - 1, $cardBorder);
+            imagefilledrectangle($image, 0, 0, $canvasWidth - 1, $canvasHeight - 1, $bg);
+            imagerectangle($image, 0, 0, $canvasWidth - 1, $canvasHeight - 1, $cardBorder);
 
             // Top accent bar
             $accentBar = $this->alloc($image, 37, 99, 235);
-            imagefilledrectangle($image, 0, 0, self::WIDTH - 1, 5, $accentBar);
+            imagefilledrectangle($image, 0, 0, $canvasWidth - 1, 5, $accentBar);
 
-            // Header: Title & Subtitle
-            $this->drawText($image, $fontPath, 18, 44, 42, $titleColor, $this->truncate($title, 68));
-            if ($subtitleLine !== '') {
-                $this->drawText($image, $fontPath, 11, 44, 66, $mutedColor, $this->truncate($subtitleLine, 95));
+            // Header: Title & Subtitle (word-wrapped, never aggressively truncated)
+            $cursorY = 40;
+            foreach ($titleLines as $tLine) {
+                $this->drawText($image, $fontPath, 17, 44, $cursorY, $titleColor, $tLine);
+                $cursorY += 26;
+            }
+            if ($subtitleLines !== []) {
+                $cursorY += 2;
+                foreach ($subtitleLines as $sLine) {
+                    $this->drawText($image, $fontPath, 11, 44, $cursorY, $mutedColor, $sLine);
+                    $cursorY += 18;
+                }
             }
 
-            $showLegend = ($type === 'grouped_bar') || ($type === 'line' && count($series) > 1);
-            $plotTop = $subtitleLine !== '' ? 92 : 76;
-
             if ($showLegend) {
-                $this->drawHorizontalLegend($image, $fontPath, $series, 44, $plotTop, $titleColor);
-                $plotTop += 28;
+                $this->drawHorizontalLegend($image, $fontPath, $series, 44, $plotTop - 16, $canvasWidth, $titleColor);
             }
 
             $plotArea = [
-                'left' => 96,
+                'left' => 120,
                 'top' => $plotTop + 12,
-                'right' => self::WIDTH - 44,
-                'bottom' => self::HEIGHT - 86,
+                'right' => $canvasWidth - 44,
+                'bottom' => $canvasHeight - ($maxLabelLen > 12 && ! $useHorizontalBar ? 112 : 86),
             ];
 
-            match ($type) {
-                'bar' => $this->renderBarChart($image, $fontPath, $plotArea, $labels, $series[0], $gridColor, $axisColor, $titleColor, $mutedColor),
-                'grouped_bar' => $this->renderGroupedBarChart($image, $fontPath, $plotArea, $labels, $series, $gridColor, $axisColor, $titleColor, $mutedColor),
-                'line' => $this->renderLineChart($image, $fontPath, $plotArea, $labels, $series, $gridColor, $axisColor, $titleColor, $mutedColor),
-                'pie' => $this->renderPieChart($image, $fontPath, $plotTop, $labels, $series[0], $titleColor, $mutedColor),
-            };
+            if ($useHorizontalBar) {
+                $this->renderHorizontalBarChart(
+                    $image,
+                    $fontPath,
+                    $canvasWidth,
+                    $plotTop + 8,
+                    $canvasHeight - 54,
+                    $labels,
+                    $series[0],
+                    $isVndUnit,
+                    $gridColor,
+                    $axisColor,
+                    $titleColor,
+                    $mutedColor
+                );
+            } else {
+                match ($type) {
+                    'bar' => $this->renderBarChart($image, $fontPath, $plotArea, $labels, $series[0], $isVndUnit, $gridColor, $axisColor, $titleColor, $mutedColor),
+                    'grouped_bar' => $this->renderGroupedBarChart($image, $fontPath, $plotArea, $labels, $series, $isVndUnit, $gridColor, $axisColor, $titleColor, $mutedColor),
+                    'line' => $this->renderLineChart($image, $fontPath, $plotArea, $labels, $series, $isVndUnit, $gridColor, $axisColor, $titleColor, $mutedColor),
+                    'pie' => $this->renderPieChart($image, $fontPath, $canvasWidth, $canvasHeight, $plotTop, $labels, $series[0], $isVndUnit, $titleColor, $mutedColor),
+                };
+            }
 
-            // Footer watermark
-            $footer = 'An Nhà ERP • '.now()->format('d/m/Y H:i');
+            // Footer watermark (Asia/Ho_Chi_Minh timezone)
+            $footer = 'An Nhà ERP • '.now('Asia/Ho_Chi_Minh')->format('d/m/Y H:i');
             $footerWidth = $this->measureTextWidth($fontPath, 9, $footer);
-            $this->drawText($image, $fontPath, 9, self::WIDTH - 44 - $footerWidth, self::HEIGHT - 16, $mutedColor, $footer);
+            $this->drawText($image, $fontPath, 9, $canvasWidth - 44 - $footerWidth, $canvasHeight - 16, $mutedColor, $footer);
 
             $saved = imagepng($image, $path, 6);
             if (! $saved || ! is_file($path)) {
@@ -187,8 +241,8 @@ class ZaloChartGeneratorService
             'uuid' => $uuid,
             'path' => $path,
             'url' => $url,
-            'width' => self::WIDTH,
-            'height' => self::HEIGHT,
+            'width' => $canvasWidth,
+            'height' => $canvasHeight,
         ];
     }
 
@@ -267,6 +321,124 @@ class ZaloChartGeneratorService
     }
 
     /**
+     * Render a clean horizontal bar chart for long Vietnamese project/supplier/subcontractor names
+     * with full VND values displayed neatly beside each bar.
+     *
+     * @param  array<int, string>  $labels
+     * @param  array{name: string, values: array<int, float>, rgb: array{0: int, 1: int, 2: int}}  $series
+     */
+    private function renderHorizontalBarChart(
+        GdImage $image,
+        ?string $fontPath,
+        int $canvasWidth,
+        int $plotTop,
+        int $plotBottom,
+        array $labels,
+        array $series,
+        bool $isVndUnit,
+        int $gridColor,
+        int $axisColor,
+        int $titleColor,
+        int $mutedColor
+    ): void {
+        [$minVal, $maxVal, $step] = $this->computeNiceValueRange([$series]);
+
+        // Measure wrapped labels and full value labels to size left/right margins dynamically.
+        $wrappedLabels = [];
+        $maxLabelWidthPx = 0;
+        foreach ($labels as $label) {
+            $lines = $this->wrapText($label, 38, 2);
+            $wrappedLabels[] = $lines;
+            foreach ($lines as $line) {
+                $maxLabelWidthPx = max($maxLabelWidthPx, $this->measureTextWidth($fontPath, 10, $line));
+            }
+        }
+
+        $maxValWidthPx = 0;
+        foreach ($series['values'] as $v) {
+            $formattedVal = $this->formatNumber($v, $isVndUnit);
+            $maxValWidthPx = max($maxValWidthPx, $this->measureTextWidth($fontPath, 10, $formattedVal));
+        }
+
+        $plotLeft = max(210, min(460, 44 + $maxLabelWidthPx + 18));
+        $plotRight = $canvasWidth - max(140, $maxValWidthPx + 36);
+        if ($plotRight - $plotLeft < 260) {
+            $plotLeft = 360;
+            $plotRight = $canvasWidth - 180;
+        }
+
+        $axisY = $plotBottom - 24;
+        $range = max(0.0001, $maxVal - $minVal);
+        $ticks = max(1, (int) round($range / $step));
+
+        // Vertical gridlines + X-axis tick labels
+        for ($i = 0; $i <= $ticks; $i++) {
+            $val = $minVal + $i * $step;
+            $x = $this->valueToX($val, $minVal, $maxVal, $plotLeft, $plotRight);
+            imageline($image, $x, $plotTop, $x, $axisY, $i === 0 ? $axisColor : $gridColor);
+
+            $tickLabel = $this->formatNumber($val, false);
+            $tw = $this->measureTextWidth($fontPath, 8, $tickLabel);
+            $this->drawText($image, $fontPath, 8, $x - (int) floor($tw / 2), $axisY + 18, $mutedColor, $tickLabel);
+        }
+
+        // Bottom X-axis line
+        imageline($image, $plotLeft, $axisY, $plotRight, $axisY, $axisColor);
+
+        $zeroX = $this->valueToX(0.0, $minVal, $maxVal, $plotLeft, $plotRight);
+        if ($minVal < 0.0 && $maxVal > 0.0) {
+            imageline($image, $zeroX, $plotTop, $zeroX, $axisY, $axisColor);
+        }
+
+        $count = count($labels);
+        $usableHeight = max(1, $axisY - $plotTop);
+        $rowSlot = $usableHeight / max(1, $count);
+        $barHeight = (int) max(16, min(28, $rowSlot * 0.54));
+
+        foreach ($labels as $i => $label) {
+            $val = $series['values'][$i] ?? 0.0;
+            $centerY = (int) round($plotTop + ($i + 0.5) * $rowSlot);
+            $y1 = $centerY - (int) floor($barHeight / 2);
+            $y2 = $y1 + $barHeight;
+
+            $valX = $this->valueToX($val, $minVal, $maxVal, $plotLeft, $plotRight);
+            $x1 = min($zeroX, $valX);
+            $x2 = max($zeroX, $valX);
+            if ($x2 === $x1) {
+                $x2 = min($plotRight, $x1 + 3);
+            }
+
+            $rgb = $val < 0 ? [239, 68, 68] : self::PALETTE[$i % count(self::PALETTE)];
+            $barColor = $this->alloc($image, $rgb[0], $rgb[1], $rgb[2]);
+            imagefilledrectangle($image, $x1, $y1, $x2, $y2, $barColor);
+
+            // Full wrapped label on the left (right-aligned to plotLeft - 14)
+            $lines = $wrappedLabels[$i];
+            $lineHeight = 15;
+            $totalTextH = count($lines) * $lineHeight;
+            $startLineY = $centerY - (int) floor($totalTextH / 2) + 11;
+            foreach ($lines as $lIdx => $lineText) {
+                $lw = $this->measureTextWidth($fontPath, 10, $lineText);
+                $this->drawText(
+                    $image,
+                    $fontPath,
+                    10,
+                    max(24, $plotLeft - 14 - $lw),
+                    $startLineY + $lIdx * $lineHeight,
+                    $titleColor,
+                    $lineText
+                );
+            }
+
+            // Full VND value beside bar tip
+            $formatted = $this->formatNumber($val, $isVndUnit);
+            $vw = $this->measureTextWidth($fontPath, 10, $formatted);
+            $valTextX = $val >= 0 ? ($x2 + 10) : max($plotLeft + 4, $x1 - 10 - $vw);
+            $this->drawText($image, $fontPath, 10, $valTextX, $centerY + 4, $titleColor, $formatted);
+        }
+    }
+
+    /**
      * @param  array{left: int, top: int, right: int, bottom: int}  $plot
      * @param  array<int, string>  $labels
      * @param  array{name: string, values: array<int, float>, rgb: array{0: int, 1: int, 2: int}}  $series
@@ -277,19 +449,21 @@ class ZaloChartGeneratorService
         array $plot,
         array $labels,
         array $series,
+        bool $isVndUnit,
         int $gridColor,
         int $axisColor,
         int $titleColor,
         int $mutedColor
     ): void {
-        [$minVal, $maxVal] = $this->computeValueRange([$series]);
-        $zeroY = $this->drawCartesianGrid($image, $fontPath, $plot, $minVal, $maxVal, $gridColor, $axisColor, $mutedColor);
+        [$minVal, $maxVal, $step] = $this->computeNiceValueRange([$series]);
+        $plot['left'] = $this->computeDynamicLeftMargin($fontPath, $minVal, $maxVal, $step, $plot['left']);
+        $zeroY = $this->drawCartesianGrid($image, $fontPath, $plot, $minVal, $maxVal, $step, $gridColor, $axisColor, $mutedColor);
 
         $count = count($labels);
         $plotWidth = $plot['right'] - $plot['left'];
         $slotWidth = $plotWidth / max(1, $count);
         $barWidth = (int) max(14, min(68, $slotWidth * 0.56));
-        $maxLabelChars = $count > 10 ? 8 : ($count > 6 ? 12 : 16);
+        $maxLineChars = max(10, (int) floor($slotWidth / 7.5));
 
         foreach ($labels as $i => $label) {
             $val = $series['values'][$i] ?? 0.0;
@@ -309,16 +483,19 @@ class ZaloChartGeneratorService
             }
             imagefilledrectangle($image, $x1, $yTop, $x2, $yBottom, $barColor);
 
-            // Value label
-            $formatted = $this->formatNumber($val);
-            $vw = $this->measureTextWidth($fontPath, 9, $formatted);
+            // Value label (full VND number)
+            $formatted = $this->formatNumber($val, $isVndUnit);
+            $valFontSize = mb_strlen($formatted, 'UTF-8') > 11 ? 8 : 9;
+            $vw = $this->measureTextWidth($fontPath, $valFontSize, $formatted);
             $valTextY = $val >= 0 ? max($plot['top'] - 4, $yTop - 7) : min($plot['bottom'] + 14, $yBottom + 14);
-            $this->drawText($image, $fontPath, 9, $centerX - (int) floor($vw / 2), $valTextY, $titleColor, $formatted);
+            $this->drawText($image, $fontPath, $valFontSize, $centerX - (int) floor($vw / 2), $valTextY, $titleColor, $formatted);
 
-            // X-axis label
-            $shortLabel = $this->truncate($label, $maxLabelChars);
-            $lw = $this->measureTextWidth($fontPath, 9, $shortLabel);
-            $this->drawText($image, $fontPath, 9, $centerX - (int) floor($lw / 2), $plot['bottom'] + 24, $mutedColor, $shortLabel);
+            // Wrapped X-axis label (no aggressive truncation)
+            $wrapped = $this->wrapText($label, $maxLineChars, 3);
+            foreach ($wrapped as $lIdx => $lineText) {
+                $lw = $this->measureTextWidth($fontPath, 9, $lineText);
+                $this->drawText($image, $fontPath, 9, $centerX - (int) floor($lw / 2), $plot['bottom'] + 22 + $lIdx * 15, $mutedColor, $lineText);
+            }
         }
     }
 
@@ -333,13 +510,15 @@ class ZaloChartGeneratorService
         array $plot,
         array $labels,
         array $seriesList,
+        bool $isVndUnit,
         int $gridColor,
         int $axisColor,
         int $titleColor,
         int $mutedColor
     ): void {
-        [$minVal, $maxVal] = $this->computeValueRange($seriesList);
-        $zeroY = $this->drawCartesianGrid($image, $fontPath, $plot, $minVal, $maxVal, $gridColor, $axisColor, $mutedColor);
+        [$minVal, $maxVal, $step] = $this->computeNiceValueRange($seriesList);
+        $plot['left'] = $this->computeDynamicLeftMargin($fontPath, $minVal, $maxVal, $step, $plot['left']);
+        $zeroY = $this->drawCartesianGrid($image, $fontPath, $plot, $minVal, $maxVal, $step, $gridColor, $axisColor, $mutedColor);
 
         $count = count($labels);
         $seriesCount = count($seriesList);
@@ -349,7 +528,7 @@ class ZaloChartGeneratorService
         $barGap = 4;
         $barWidth = (int) max(8, min(36, ($usableGroupWidth - ($seriesCount - 1) * $barGap) / max(1, $seriesCount)));
         $totalBarsWidth = $seriesCount * $barWidth + ($seriesCount - 1) * $barGap;
-        $maxLabelChars = $count > 8 ? 9 : 14;
+        $maxLineChars = max(10, (int) floor($groupWidth / 7.5));
 
         foreach ($labels as $i => $label) {
             $groupCenterX = (int) round($plot['left'] + ($i + 0.5) * $groupWidth);
@@ -373,7 +552,7 @@ class ZaloChartGeneratorService
 
                 // Value label (skip if bars are too narrow to avoid clutter)
                 if ($barWidth >= 18) {
-                    $formatted = $this->formatNumber($val);
+                    $formatted = $this->formatNumber($val, false);
                     $vw = $this->measureTextWidth($fontPath, 8, $formatted);
                     $barCenterX = (int) floor(($x1 + $x2) / 2);
                     $valTextY = $val >= 0 ? max($plot['top'] - 4, $yTop - 6) : min($plot['bottom'] + 13, $yBottom + 13);
@@ -381,9 +560,11 @@ class ZaloChartGeneratorService
                 }
             }
 
-            $shortLabel = $this->truncate($label, $maxLabelChars);
-            $lw = $this->measureTextWidth($fontPath, 9, $shortLabel);
-            $this->drawText($image, $fontPath, 9, $groupCenterX - (int) floor($lw / 2), $plot['bottom'] + 24, $mutedColor, $shortLabel);
+            $wrapped = $this->wrapText($label, $maxLineChars, 3);
+            foreach ($wrapped as $lIdx => $lineText) {
+                $lw = $this->measureTextWidth($fontPath, 9, $lineText);
+                $this->drawText($image, $fontPath, 9, $groupCenterX - (int) floor($lw / 2), $plot['bottom'] + 22 + $lIdx * 15, $mutedColor, $lineText);
+            }
         }
     }
 
@@ -398,19 +579,21 @@ class ZaloChartGeneratorService
         array $plot,
         array $labels,
         array $seriesList,
+        bool $isVndUnit,
         int $gridColor,
         int $axisColor,
         int $titleColor,
         int $mutedColor
     ): void {
-        [$minVal, $maxVal] = $this->computeValueRange($seriesList);
-        $this->drawCartesianGrid($image, $fontPath, $plot, $minVal, $maxVal, $gridColor, $axisColor, $mutedColor);
+        [$minVal, $maxVal, $step] = $this->computeNiceValueRange($seriesList);
+        $plot['left'] = $this->computeDynamicLeftMargin($fontPath, $minVal, $maxVal, $step, $plot['left']);
+        $this->drawCartesianGrid($image, $fontPath, $plot, $minVal, $maxVal, $step, $gridColor, $axisColor, $mutedColor);
 
         $count = count($labels);
         $plotWidth = $plot['right'] - $plot['left'];
         $stepX = $count > 1 ? ($plotWidth / ($count - 1)) : 0.0;
         $white = $this->alloc($image, 255, 255, 255);
-        $maxLabelChars = $count > 10 ? 8 : 13;
+        $maxLineChars = max(10, (int) floor(($plotWidth / max(1, $count)) / 7.5));
 
         foreach ($seriesList as $series) {
             $rgb = $series['rgb'];
@@ -437,21 +620,23 @@ class ZaloChartGeneratorService
                 imagefilledellipse($image, $px, $py, 5, 5, $white);
 
                 if (count($seriesList) <= 2) {
-                    $formatted = $this->formatNumber($val);
+                    $formatted = $this->formatNumber($val, false);
                     $vw = $this->measureTextWidth($fontPath, 8, $formatted);
                     $this->drawText($image, $fontPath, 8, $px - (int) floor($vw / 2), max($plot['top'] - 4, $py - 11), $titleColor, $formatted);
                 }
             }
         }
 
-        // X-axis labels
+        // Wrapped X-axis labels
         foreach ($labels as $i => $label) {
             $x = $count === 1
                 ? (int) round($plot['left'] + $plotWidth / 2)
                 : (int) round($plot['left'] + $i * $stepX);
-            $shortLabel = $this->truncate($label, $maxLabelChars);
-            $lw = $this->measureTextWidth($fontPath, 9, $shortLabel);
-            $this->drawText($image, $fontPath, 9, $x - (int) floor($lw / 2), $plot['bottom'] + 24, $mutedColor, $shortLabel);
+            $wrapped = $this->wrapText($label, $maxLineChars, 3);
+            foreach ($wrapped as $lIdx => $lineText) {
+                $lw = $this->measureTextWidth($fontPath, 9, $lineText);
+                $this->drawText($image, $fontPath, 9, $x - (int) floor($lw / 2), $plot['bottom'] + 22 + $lIdx * 15, $mutedColor, $lineText);
+            }
         }
     }
 
@@ -462,18 +647,21 @@ class ZaloChartGeneratorService
     private function renderPieChart(
         GdImage $image,
         ?string $fontPath,
+        int $canvasWidth,
+        int $canvasHeight,
         int $plotTop,
         array $labels,
         array $series,
+        bool $isVndUnit,
         int $titleColor,
         int $mutedColor
     ): void {
         $positiveValues = array_map(static fn (float $v): float => max(0.0, $v), $series['values']);
         $total = array_sum($positiveValues);
 
-        $centerX = 290;
-        $centerY = (int) round(($plotTop + self::HEIGHT - 44) / 2);
-        $diameter = 340;
+        $centerX = 250;
+        $centerY = (int) round(($plotTop + $canvasHeight - 44) / 2);
+        $diameter = 320;
         $white = $this->alloc($image, 255, 255, 255);
 
         if ($total <= 0.0) {
@@ -529,29 +717,34 @@ class ZaloChartGeneratorService
         }
 
         // Subtle donut hole for modern readability
-        imagefilledellipse($image, $centerX, $centerY, 130, 130, $white);
+        imagefilledellipse($image, $centerX, $centerY, 150, 150, $white);
         $totalLabel = 'Tổng';
-        $totalVal = $this->formatNumber($total);
+        $totalVal = $this->formatNumber($total, false);
+        $totalFontSize = mb_strlen($totalVal, 'UTF-8') > 11 ? 9 : (mb_strlen($totalVal, 'UTF-8') > 8 ? 11 : 12);
         $tlw = $this->measureTextWidth($fontPath, 10, $totalLabel);
-        $tvw = $this->measureTextWidth($fontPath, 13, $totalVal);
+        $tvw = $this->measureTextWidth($fontPath, $totalFontSize, $totalVal);
         $this->drawText($image, $fontPath, 10, $centerX - (int) floor($tlw / 2), $centerY - 6, $mutedColor, $totalLabel);
-        $this->drawText($image, $fontPath, 13, $centerX - (int) floor($tvw / 2), $centerY + 16, $titleColor, $totalVal);
+        $this->drawText($image, $fontPath, $totalFontSize, $centerX - (int) floor($tvw / 2), $centerY + 14, $titleColor, $totalVal);
 
-        // Right-side legend
-        $legendX = 520;
-        $legendY = max($plotTop + 18, $centerY - (int) floor((min(count($slices), 12) * 32) / 2));
+        // Right-side legend with full wrapped names & full VND amounts
+        $legendX = 460;
+        $rowStep = 40;
+        $visibleSlices = array_slice($slices, 0, 16);
+        $legendY = max($plotTop + 18, $centerY - (int) floor((count($visibleSlices) * $rowStep) / 2));
 
-        foreach (array_slice($slices, 0, 12) as $idx => $slice) {
-            $y = $legendY + $idx * 32;
+        foreach ($visibleSlices as $idx => $slice) {
+            $y = $legendY + $idx * $rowStep;
             $swatchColor = $this->alloc($image, $slice['rgb'][0], $slice['rgb'][1], $slice['rgb'][2]);
             imagefilledrectangle($image, $legendX, $y - 11, $legendX + 14, $y + 3, $swatchColor);
 
-            $name = $this->truncate($slice['label'], 24);
-            $detail = sprintf('%s (%.1f%%)', $this->formatNumber($slice['value']), $slice['pct']);
-            $this->drawText($image, $fontPath, 10, $legendX + 24, $y, $titleColor, $name);
-
+            $detail = sprintf('%s (%.1f%%)', $this->formatNumber($slice['value'], $isVndUnit), $slice['pct']);
             $dw = $this->measureTextWidth($fontPath, 10, $detail);
-            $this->drawText($image, $fontPath, 10, self::WIDTH - 44 - $dw, $y, $mutedColor, $detail);
+            $this->drawText($image, $fontPath, 10, $canvasWidth - 44 - $dw, $y, $mutedColor, $detail);
+
+            $nameLines = $this->wrapText($slice['label'], 38, 2);
+            foreach ($nameLines as $lIdx => $nLine) {
+                $this->drawText($image, $fontPath, 10, $legendX + 24, $y + $lIdx * 15, $titleColor, $nLine);
+            }
         }
     }
 
@@ -564,23 +757,24 @@ class ZaloChartGeneratorService
         array $seriesList,
         int $startX,
         int $y,
+        int $canvasWidth,
         int $textColor
     ): void {
         $cursorX = $startX;
         foreach ($seriesList as $series) {
             $swatch = $this->alloc($image, $series['rgb'][0], $series['rgb'][1], $series['rgb'][2]);
             imagefilledrectangle($image, $cursorX, $y - 10, $cursorX + 12, $y + 2, $swatch);
-            $name = $this->truncate($series['name'], 22);
+            $name = $this->truncate($series['name'], 60);
             $this->drawText($image, $fontPath, 10, $cursorX + 18, $y, $textColor, $name);
             $cursorX += 18 + $this->measureTextWidth($fontPath, 10, $name) + 22;
-            if ($cursorX > self::WIDTH - 120) {
+            if ($cursorX > $canvasWidth - 120) {
                 break;
             }
         }
     }
 
     /**
-     * Draw horizontal gridlines, Y-axis tick labels, and return the Y coordinate of the 0 baseline.
+     * Draw horizontal gridlines, Y-axis tick labels with nice rounded steps, and return the Y coordinate of the 0 baseline.
      *
      * @param  array{left: int, top: int, right: int, bottom: int}  $plot
      */
@@ -590,21 +784,21 @@ class ZaloChartGeneratorService
         array $plot,
         float $minVal,
         float $maxVal,
+        float $step,
         int $gridColor,
         int $axisColor,
         int $mutedColor
     ): int {
-        $ticks = 5;
         $range = max(0.0001, $maxVal - $minVal);
+        $ticks = max(1, (int) round($range / max(0.0001, $step)));
 
         for ($i = 0; $i <= $ticks; $i++) {
-            $ratio = $i / $ticks;
-            $val = $minVal + $range * $ratio;
+            $val = $minVal + $step * $i;
             $y = $this->valueToY($val, $minVal, $maxVal, $plot['top'], $plot['bottom']);
 
             imageline($image, $plot['left'], $y, $plot['right'], $y, $i === 0 ? $axisColor : $gridColor);
 
-            $tickLabel = $this->formatNumber($val);
+            $tickLabel = $this->formatNumber($val, false);
             $tw = $this->measureTextWidth($fontPath, 9, $tickLabel);
             $this->drawText($image, $fontPath, 9, $plot['left'] - 10 - $tw, $y + 4, $mutedColor, $tickLabel);
         }
@@ -622,10 +816,12 @@ class ZaloChartGeneratorService
     }
 
     /**
+     * Compute clean human-readable axis range [niceMin, niceMax, niceStep] using 1, 2, 2.5, 5 × 10^n steps.
+     *
      * @param  array<int, array{name: string, values: array<int, float>, rgb: array{0: int, 1: int, 2: int}}>  $seriesList
-     * @return array{0: float, 1: float}
+     * @return array{0: float, 1: float, 2: float}
      */
-    private function computeValueRange(array $seriesList): array
+    private function computeNiceValueRange(array $seriesList, int $targetTicks = 5): array
     {
         $min = 0.0;
         $max = 0.0;
@@ -642,13 +838,66 @@ class ZaloChartGeneratorService
         }
 
         if ($min === 0.0 && $max === 0.0) {
-            return [0.0, 1.0];
+            return [0.0, 5.0, 1.0];
         }
 
-        $max = $max > 0.0 ? $max * 1.12 : 0.0;
-        $min = $min < 0.0 ? $min * 1.12 : 0.0;
+        $rawRange = max(0.0001, $max - $min);
+        $step = $this->niceStep($rawRange / max(1, $targetTicks));
 
-        return [$min, $max];
+        $niceMax = $max > 0.0 ? ceil($max / $step) * $step : 0.0;
+        if ($max > 0.0 && $niceMax < $max * 1.05) {
+            $niceMax += $step;
+        }
+
+        $niceMin = $min < 0.0 ? floor($min / $step) * $step : 0.0;
+        if ($min < 0.0 && $niceMin > $min * 1.05) {
+            $niceMin -= $step;
+        }
+
+        return [$niceMin, $niceMax, $step];
+    }
+
+    private function niceStep(float $roughStep): float
+    {
+        if ($roughStep <= 0.0) {
+            return 1.0;
+        }
+
+        $exponent = floor(log10($roughStep));
+        $magnitude = 10 ** $exponent;
+        $fraction = $roughStep / $magnitude;
+
+        $niceFraction = match (true) {
+            $fraction <= 1.0 => 1.0,
+            $fraction <= 2.0 => 2.0,
+            $fraction <= 2.5 => 2.5,
+            $fraction <= 5.0 => 5.0,
+            default => 10.0,
+        };
+
+        return $niceFraction * $magnitude;
+    }
+
+    private function computeDynamicLeftMargin(?string $fontPath, float $minVal, float $maxVal, float $step, int $minMargin): int
+    {
+        $range = max(0.0001, $maxVal - $minVal);
+        $ticks = max(1, (int) round($range / max(0.0001, $step)));
+        $maxTickWidth = 0;
+
+        for ($i = 0; $i <= $ticks; $i++) {
+            $label = $this->formatNumber($minVal + $step * $i, false);
+            $maxTickWidth = max($maxTickWidth, $this->measureTextWidth($fontPath, 9, $label));
+        }
+
+        return max($minMargin, min(220, $maxTickWidth + 32));
+    }
+
+    private function valueToX(float $value, float $minVal, float $maxVal, int $left, int $right): int
+    {
+        $range = max(0.0001, $maxVal - $minVal);
+        $ratio = ($value - $minVal) / $range;
+
+        return (int) round($left + $ratio * ($right - $left));
     }
 
     private function valueToY(float $value, float $minVal, float $maxVal, int $top, int $bottom): int
@@ -729,23 +978,67 @@ class ZaloChartGeneratorService
         return $subtitle;
     }
 
-    private function formatNumber(float $value): string
+    private function isVndUnit(string $unit): bool
     {
-        $abs = abs($value);
-        if ($abs >= 1_000_000_000) {
-            return $this->trimDecimal(number_format($value / 1_000_000_000, 2, ',', '.')).' tỷ';
-        }
-        if ($abs >= 1_000_000) {
-            return $this->trimDecimal(number_format($value / 1_000_000, 1, ',', '.')).' tr';
-        }
-        if ($abs >= 1_000) {
-            return number_format($value, 0, ',', '.');
-        }
-        if (abs($value - round($value)) < 0.001) {
-            return (string) (int) round($value);
+        $clean = trim($unit);
+        if ($clean === '') {
+            return false;
         }
 
-        return $this->trimDecimal(number_format($value, 2, ',', '.'));
+        return preg_match('/^(vnđ|vnd|đ|đồng)$/iu', $clean) === 1;
+    }
+
+    private function formatNumber(float $value, bool $appendVndSuffix = false): string
+    {
+        $suffix = $appendVndSuffix ? ' đ' : '';
+
+        if (abs($value - round($value)) < 0.001) {
+            return number_format((float) round($value), 0, ',', '.').$suffix;
+        }
+
+        return $this->trimDecimal(number_format($value, 2, ',', '.')).$suffix;
+    }
+
+    /**
+     * Wrap Vietnamese text cleanly by word boundaries into at most $maxLines lines.
+     *
+     * @return array<int, string>
+     */
+    private function wrapText(string $text, int $maxCharsPerLine, int $maxLines = 2): array
+    {
+        $clean = trim(preg_replace('/\s+/u', ' ', $text) ?? $text);
+        if ($clean === '' || mb_strlen($clean, 'UTF-8') <= $maxCharsPerLine) {
+            return [$clean];
+        }
+
+        $words = preg_split('/\s+/u', $clean) ?: [$clean];
+        $lines = [];
+        $current = '';
+
+        foreach ($words as $word) {
+            if ($current === '') {
+                $current = $word;
+            } elseif (mb_strlen($current.' '.$word, 'UTF-8') <= $maxCharsPerLine) {
+                $current .= ' '.$word;
+            } else {
+                $lines[] = $current;
+                $current = $word;
+            }
+        }
+
+        if ($current !== '') {
+            $lines[] = $current;
+        }
+
+        if (count($lines) <= $maxLines) {
+            return $lines;
+        }
+
+        $kept = array_slice($lines, 0, $maxLines - 1);
+        $overflow = implode(' ', array_slice($lines, $maxLines - 1));
+        $kept[] = $this->truncate($overflow, max($maxCharsPerLine + 4, 24));
+
+        return $kept;
     }
 
     private function trimDecimal(string $formatted): string

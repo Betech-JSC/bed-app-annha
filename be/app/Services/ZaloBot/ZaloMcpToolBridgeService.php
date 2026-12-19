@@ -292,12 +292,12 @@ class ZaloMcpToolBridgeService
                     ],
                     'unit' => [
                         'type' => 'string',
-                        'description' => 'Đơn vị hiển thị (VD: tỷ đ, tr đ, %).',
+                        'description' => 'Đơn vị hiển thị (mặc định: "VNĐ"; truyền số tiền VNĐ đầy đủ, KHÔNG chia sang triệu/tỷ).',
                     ],
                     'labels' => [
                         'type' => 'array',
                         'items' => ['type' => 'string'],
-                        'description' => 'Danh sách nhãn trục X hoặc từng phần (tối đa 16 nhãn).',
+                        'description' => 'Danh sách nhãn trục X hoặc từng phần (tối đa 16 nhãn). BẮT BUỘC giữ TÊN DỰ ÁN / NCC / NTP ĐẦY ĐỦ, không viết tắt hay cắt cụt.',
                     ],
                     'series' => [
                         'type' => 'array',
@@ -312,7 +312,7 @@ class ZaloMcpToolBridgeService
                             ],
                             'required' => ['name', 'values'],
                         ],
-                        'description' => 'Danh sách chuỗi dữ liệu (mỗi chuỗi gồm name và mảng values khớp theo labels).',
+                        'description' => 'Danh sách chuỗi dữ liệu (mỗi chuỗi gồm name và mảng values khớp theo labels; với tiền tệ phải truyền số tiền VNĐ đầy đủ VD: 10630000, KHÔNG chia sang triệu/tỷ).',
                     ],
                     'caption' => [
                         'type' => 'string',

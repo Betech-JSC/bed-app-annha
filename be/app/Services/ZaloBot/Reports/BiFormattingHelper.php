@@ -16,8 +16,8 @@ use Carbon\Carbon;
 final class BiFormattingHelper
 {
     /**
-     * Format VND amount into concise Vietnamese notation:
-     * e.g. 1,25 tỷ | 450,5 tr | 850 nghìn | 0 đ
+     * Format full VND amount in Vietnamese notation (no tr/tỷ abbreviation):
+     * e.g. 316.132.335 đ | -74.523.800 đ | 0 đ
      */
     public static function formatVnd(float $amount, bool $withSign = false): string
     {
@@ -28,28 +28,16 @@ final class BiFormattingHelper
         $sign = $amount < 0 ? '-' : ($withSign ? '+' : '');
         $abs = abs($amount);
 
-        if ($abs >= 1_000_000_000) {
-            return $sign . self::trimTrailingZeros(number_format($abs / 1_000_000_000, 2, ',', '.')) . ' tỷ';
-        }
-
-        if ($abs >= 1_000_000) {
-            return $sign . self::trimTrailingZeros(number_format($abs / 1_000_000, 1, ',', '.')) . ' tr';
-        }
-
-        if ($abs >= 1_000) {
-            return $sign . number_format($abs / 1_000, 0, ',', '.') . ' nghìn';
-        }
-
-        return $sign . number_format($abs, 0, ',', '.') . ' đ';
+        return $sign . number_format(round($abs), 0, ',', '.') . ' đ';
     }
 
     /**
-     * Format compact VND for table cells (no "đ" suffix on zero).
+     * Format full VND for table cells (consistent with formatVnd).
      */
     public static function formatVndTable(float $amount, bool $withSign = false): string
     {
         if (abs($amount) < 0.5) {
-            return '0';
+            return '0 đ';
         }
 
         return self::formatVnd($amount, $withSign);
@@ -83,47 +71,28 @@ final class BiFormattingHelper
     }
 
     /**
-     * Choose optimal chart scale unit (tỷ / tr / nghìn / đ) so ECharts axes stay crisp.
+     * Keep full VND values on charts (divisor = 1, unit = 'VNĐ', suffix = ' đ'),
+     * never abbreviating into tr/tỷ.
      *
      * @param  array<int, float|int>  $values
-     * @return array{divisor: float, unit: string, precision: int}
+     * @return array{divisor: float, unit: string, suffix: string, precision: int}
      */
     public static function chooseChartUnit(array $values): array
     {
-        $maxAbs = 0.0;
-        foreach ($values as $val) {
-            $abs = abs((float) $val);
-            if ($abs > $maxAbs) {
-                $maxAbs = $abs;
-            }
-        }
-
-        if ($maxAbs >= 1_000_000_000) {
-            return ['divisor' => 1_000_000_000.0, 'unit' => 'tỷ VNĐ', 'precision' => 2];
-        }
-
-        if ($maxAbs >= 1_000_000) {
-            return ['divisor' => 1_000_000.0, 'unit' => 'tr VNĐ', 'precision' => 1];
-        }
-
-        if ($maxAbs >= 1_000) {
-            return ['divisor' => 1_000.0, 'unit' => 'nghìn VNĐ', 'precision' => 0];
-        }
-
-        return ['divisor' => 1.0, 'unit' => 'VNĐ', 'precision' => 0];
+        return ['divisor' => 1.0, 'unit' => 'VNĐ', 'suffix' => ' đ', 'precision' => 0];
     }
 
     /**
-     * Scale an array of raw VND numbers using a chosen chart unit.
+     * Return raw full VND numbers (rounded to integer when divisor is 1).
      *
      * @param  array<int, float|int>  $values
-     * @param  array{divisor: float, unit: string, precision: int}  $unitSpec
+     * @param  array{divisor: float, unit: string, precision: int, suffix?: string}  $unitSpec
      * @return array<int, float>
      */
     public static function scaleSeries(array $values, array $unitSpec): array
     {
-        $divisor = $unitSpec['divisor'] > 0 ? $unitSpec['divisor'] : 1.0;
-        $precision = $unitSpec['precision'];
+        $divisor = ($unitSpec['divisor'] ?? 1.0) > 0 ? (float) $unitSpec['divisor'] : 1.0;
+        $precision = (int) ($unitSpec['precision'] ?? 0);
 
         return array_map(
             static fn ($v) => round(((float) $v) / $divisor, $precision),
@@ -370,24 +339,26 @@ final class BiFormattingHelper
     }
 
     /**
-     * Truncate UTF-8 label cleanly for chart axes & tables.
+     * Preserve full UTF-8 labels (project / supplier / subcontractor / item names).
+     * Only guards against abnormally long text (> 120 characters).
      */
-    public static function truncate(string $text, int $maxLength = 24): string
+    public static function truncate(string $text, int $maxLength = 120): string
     {
         $clean = trim($text);
-        if (mb_strlen($clean) <= $maxLength) {
+        $limit = max($maxLength, 120);
+        if (mb_strlen($clean) <= $limit) {
             return $clean;
         }
 
-        return mb_substr($clean, 0, max(1, $maxLength - 1)) . '…';
+        return mb_substr($clean, 0, $limit - 1) . '…';
     }
 
     /**
-     * Standard footer note with timestamp.
+     * Standard footer note with Vietnam timezone (Asia/Ho_Chi_Minh) timestamp.
      */
     public static function footerNote(?string $scopeNote = null): string
     {
-        $ts = Carbon::now()->format('H:i d/m/Y');
+        $ts = Carbon::now('Asia/Ho_Chi_Minh')->format('H:i d/m/Y');
         $base = "BED CRM • An Nhà ERP • Cập nhật {$ts}";
 
         return $scopeNote ? "{$base} • {$scopeNote}" : $base;
