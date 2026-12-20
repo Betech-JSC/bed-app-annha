@@ -21,6 +21,10 @@ const text = ref('')
 const messages = ref([])
 
 onMounted(() => {
+  if (!window.Echo) {
+    return
+  }
+
   // Lắng nghe kênh chat.myId.partnerId
   window.Echo.channel(`chat.${props.partnerId}.${props.myId}`).listen('.ChatMessage', (e) => {
     messages.value.push(e)

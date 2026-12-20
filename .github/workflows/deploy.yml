@@ -19,23 +19,10 @@ jobs:
         extensions: mbstring, bcmath, xml, curl, zip, intl
         coverage: none
 
-    - name: Setup Node.js
-      uses: actions/setup-node@v4
-      with:
-        node-version: '18'
-        cache: 'yarn'
-        cache-dependency-path: be/yarn.lock
-
     - name: Install Composer Dependencies
       run: |
         cd be
         composer install --no-dev --optimize-autoloader --no-interaction
-
-    - name: Install JS Dependencies & Build
-      run: |
-        cd be
-        yarn install
-        yarn build
 
     - name: Deploy to VPS via SSH/RSYNC
       uses: easingthemes/ssh-deploy@main
@@ -46,7 +33,7 @@ jobs:
         REMOTE_HOST: ${{ secrets.REMOTE_HOST }}
         REMOTE_USER: ${{ secrets.REMOTE_USER }}
         TARGET: ${{ secrets.REMOTE_PATH }}
-        EXCLUDE: "/node_modules/, /zalo-bi-renderer/node_modules/, /vendor/, /storage/, /tests/, .env"
+        EXCLUDE: "/node_modules/, /zalo-bi-renderer/node_modules/, /vendor/, /storage/, /tests/, /public/build/, /bootstrap/ssr/, .env"
 
     - name: Post Deployment Commands
       uses: appleboy/ssh-action@v1.0.3
@@ -60,6 +47,24 @@ jobs:
           cd ${{ secrets.REMOTE_PATH }}
           # Cài đặt lại vendor trên server để đảm bảo symlinks đúng
           composer install --no-dev --optimize-autoloader --no-interaction
+
+          # Build frontend & SSR trực tiếp trên VPS (nơi đã có .env chứa VITE_REVERB_*)
+          if ! command -v node >/dev/null 2>&1 && [ -s "${HOME:-}/.nvm/nvm.sh" ]; then
+            set +u
+            . "${HOME}/.nvm/nvm.sh"
+            set -u
+          fi
+          if command -v yarn >/dev/null 2>&1; then
+            yarn install
+            yarn build
+          elif command -v npm >/dev/null 2>&1; then
+            npm install --no-audit --no-fund
+            npm run build
+          else
+            echo "ERROR: Neither yarn nor npm is available on VPS to build frontend assets." >&2
+            exit 1
+          fi
+          chmod -R a+rX public/build bootstrap/ssr 2>/dev/null || true
           
           # Database & Cache
           php artisan migrate --force

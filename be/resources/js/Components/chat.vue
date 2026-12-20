@@ -34,6 +34,10 @@ if (!myId.value || !partnerId.value) {
 }
 
 onMounted(() => {
+  if (!window.Echo) {
+    return
+  }
+
   console.log('Subscribing channel: chat.' + partnerId.value + '.' + myId.value)
 
   window.Echo.channel(`chat.${partnerId.value}.${myId.value}`).listen('.ChatMessage', (e) => {
