@@ -609,6 +609,19 @@
                 class="rounded-lg border-gray-200"
                 style="width: 220px;"
               />
+              <a-input
+                v-model:value="costSearchQuery"
+                placeholder="Tìm tên phiếu, nội dung..."
+                size="small"
+                allow-clear
+                class="rounded-lg border-gray-200 w-full sm:w-56"
+                style="min-width: 200px; max-width: 260px;"
+                @pressEnter.prevent
+              >
+                <template #prefix>
+                  <SearchOutlined class="text-gray-400" />
+                </template>
+              </a-input>
             </div>
 
             <div class="flex items-center gap-2">
@@ -622,7 +635,7 @@
               </a-button>
             </div>
           </div>
-          <a-table :columns="costCols" :data-source="filteredCosts" :pagination="{ pageSize: 10, showTotal: (t) => `${t} phiếu` }" row-key="id" size="small" class="crm-table hover-row" :custom-row="(record) => ({ onClick: () => viewCostDrawer(record), style: 'cursor: pointer' })">
+          <a-table :columns="costCols" :data-source="filteredCosts" :pagination="costTablePagination" @change="handleCostTableChange" row-key="id" size="small" class="crm-table hover-row" :custom-row="(record) => ({ onClick: () => viewCostDrawer(record), style: 'cursor: pointer' })">
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'name'">
                 <div class="flex items-center gap-1.5 min-w-0">
@@ -8784,7 +8797,7 @@ import {
   FileAddOutlined, SafetyCertificateOutlined, PaperClipOutlined,
   CalculatorOutlined, NodeIndexOutlined, ToolOutlined, TagsOutlined,
   AlertOutlined, LockOutlined, CloudUploadOutlined, FormOutlined, FileImageOutlined, 
-  UnorderedListOutlined, AuditOutlined, CommentOutlined
+  UnorderedListOutlined, AuditOutlined, CommentOutlined, SearchOutlined
 } from '@ant-design/icons-vue'
 
 defineOptions({ layout: CrmLayout })
@@ -9278,6 +9291,21 @@ const activeTabGroup = ref(getGroupForTab(initialTab))
 const costStatusFilter = ref('all')
 const costDateRange = ref([])
 const costGroupFilter = ref(null)
+const costSearchQuery = ref('')
+const costTablePage = ref(1)
+const costTablePageSize = ref(10)
+const costTablePagination = computed(() => ({
+  current: costTablePage.value,
+  pageSize: costTablePageSize.value,
+  showTotal: (t) => `${t} phiếu`,
+}))
+const handleCostTableChange = (pagination) => {
+  if (pagination?.current) costTablePage.value = pagination.current
+  if (pagination?.pageSize) costTablePageSize.value = pagination.pageSize
+}
+watch([costSearchQuery, costStatusFilter, costGroupFilter, costDateRange], () => {
+  costTablePage.value = 1
+})
 const commentText = ref('')
 const openDefects = computed(() => defects.value.filter(d => d.status === 'open' || d.status === 'in_progress').length)
 const activeRisks = computed(() => risks.value.filter(r => r.status !== 'closed').length)
@@ -9873,6 +9901,46 @@ const filteredCosts = computed(() => {
       if (!d) return false
       const itemDate = dayjs(d)
       return itemDate.isValid() && (itemDate.isAfter(start) || itemDate.isSame(start)) && (itemDate.isBefore(end) || itemDate.isSame(end))
+    })
+  }
+
+  // Text search filter (tên phiếu, nội dung / mô tả, và thông tin phiếu liên kết)
+  const rawSearch = (costSearchQuery.value || '').trim()
+  if (rawSearch) {
+    const q = rawSearch.toLowerCase()
+    const qNorm = removeVietnameseTones(rawSearch)
+    const idMatch = /^#(\d+)$/.exec(rawSearch)
+
+    c = c.filter(item => {
+      if (idMatch && String(item.id) === idMatch[1]) {
+        return true
+      }
+
+      const mb = item.material_bill || item.materialBill
+      const sp = item.subcontractor_payment || item.subcontractorPayment
+      const billItemTexts = Array.isArray(mb?.items)
+        ? mb.items.map(bi => `${bi.material?.name || ''} ${bi.material?.code || ''}`).join(' ')
+        : ''
+
+      const searchableParts = [
+        item.name,
+        item.description,
+        mb?.bill_number,
+        mb?.notes,
+        mb?.supplier?.name,
+        billItemTexts,
+        sp?.payment_number,
+        sp?.payment_stage,
+        sp?.description,
+        item.cost_group?.name || item.costGroup?.name,
+        item.supplier?.name,
+        item.subcontractor?.name,
+        item.material?.name,
+      ]
+
+      const fullText = searchableParts.filter(Boolean).join(' ')
+      if (!fullText) return false
+      return fullText.toLowerCase().includes(q) || removeVietnameseTones(fullText).includes(qNorm)
     })
   }
 
@@ -13428,7 +13496,7 @@ const hasConfirmPaymentTargetAttachments = computed(() => {
 })
 
 // Chuẩn hóa chuỗi tiếng Việt để tìm kiếm không dấu
-const removeVietnameseTones = (str) => {
+function removeVietnameseTones(str) {
   if (!str) return ''
   return String(str)
     .normalize('NFD')

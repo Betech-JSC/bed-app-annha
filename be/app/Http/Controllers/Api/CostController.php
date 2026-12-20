@@ -55,11 +55,37 @@ class CostController extends Controller
             $query->where('status', $status);
         }
 
-        // Search
-        if ($search = $request->query('search')) {
-            $query->where(function ($q) use ($search) {
-                $q->where('name', 'like', "%{$search}%")
-                    ->orWhere('description', 'like', "%{$search}%");
+        // Search (theo tên phiếu, nội dung/mô tả và thông tin phiếu liên kết)
+        if ($search = trim((string) $request->query('search', ''))) {
+            $escaped = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $search);
+            $like = "%{$escaped}%";
+            $idMatch = preg_match('/^#(\d+)$/', $search, $matches) ? (int) $matches[1] : null;
+
+            $query->where(function ($q) use ($like, $idMatch) {
+                $q->where('name', 'like', $like)
+                    ->orWhere('description', 'like', $like)
+                    ->orWhereHas('costGroup', fn ($cg) => $cg->where('name', 'like', $like))
+                    ->orWhereHas('supplier', fn ($s) => $s->where('name', 'like', $like))
+                    ->orWhereHas('subcontractor', fn ($sub) => $sub->where('name', 'like', $like))
+                    ->orWhereHas('material', fn ($m) => $m->where('name', 'like', $like))
+                    ->orWhereHas('materialBill', function ($mb) use ($like) {
+                        $mb->where('bill_number', 'like', $like)
+                            ->orWhere('notes', 'like', $like)
+                            ->orWhereHas('supplier', fn ($s) => $s->where('name', 'like', $like))
+                            ->orWhereHas('items.material', function ($m) use ($like) {
+                                $m->where('name', 'like', $like)
+                                    ->orWhere('code', 'like', $like);
+                            });
+                    })
+                    ->orWhereHas('subcontractorPayment', function ($sp) use ($like) {
+                        $sp->where('payment_number', 'like', $like)
+                            ->orWhere('payment_stage', 'like', $like)
+                            ->orWhere('description', 'like', $like);
+                    });
+
+                if ($idMatch !== null) {
+                    $q->orWhere('id', $idMatch);
+                }
             });
         }
 

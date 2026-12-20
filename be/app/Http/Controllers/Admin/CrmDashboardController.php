@@ -115,6 +115,16 @@ class CrmDashboardController extends Controller
         $totalSupplierDebt = (float) $supplierDebtData['total'];
         $totalPayables = (float) $subDebtData['total'] + $totalSupplierDebt;
 
+        // Lợi nhuận dự kiến = (Tổng thực thu + Nợ phải thu khách) - Tổng thực chi - Nợ phải trả (NPP + Thầu phụ)
+        $expectedRevenueBase = (float) ($paidPayments + $totalReceivables);
+        $expectedProfit = round($expectedRevenueBase - $totalApprovedCosts - $totalPayables, 2);
+        if ($expectedProfit == 0.0) {
+            $expectedProfit = 0.0;
+        }
+        $expectedProfitMargin = $expectedRevenueBase > 0
+            ? round(($expectedProfit / $expectedRevenueBase) * 100, 1)
+            : 0.0;
+
         // Gộp danh sách công nợ đối tác (NPP + Thầu phụ) từ các phiếu chờ Kế toán TT
         $partnerDebts = collect($supplierDebtData['details'])
             ->concat($subDebtData['details'])
@@ -192,6 +202,8 @@ class CrmDashboardController extends Controller
                 'totalReceivables' => $totalReceivables,
                 'totalPayables' => $totalPayables,
                 'cashBalance' => $cashBalance,
+                'expectedProfit' => $expectedProfit,
+                'expectedProfitMargin' => $expectedProfitMargin,
             ]),
             'charts' => array_merge($metrics['charts'], [
                 'revenueChart' => $revenueChart,

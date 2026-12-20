@@ -84,7 +84,15 @@
   <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
     <StatCard :value="fmt(stats.totalPayables || 0)" label="Nợ phải trả (NPP + Thầu Phụ)" icon="DollarOutlined" variant="danger" format="text" />
     <StatCard :value="fmt(stats.totalReceivables || 0)" label="Nợ phải thu (Khách)" icon="DollarOutlined" variant="warning" format="text" />
-    <StatCard :value="fmt(stats.cashBalance || 0)" label="Tiền mặt" icon="BankOutlined" variant="success" format="text" />
+    <StatCard
+      :value="fmt(stats.expectedProfit ?? 0)"
+      label="Lợi nhuận dự kiến"
+      :icon="(stats.expectedProfit ?? 0) >= 0 ? 'RiseOutlined' : 'FallOutlined'"
+      :variant="(stats.expectedProfit ?? 0) >= 0 ? 'success' : 'danger'"
+      :subtext="((stats.paidPayments || 0) + (stats.totalReceivables || 0)) > 0 ? `${stats.expectedProfitMargin ?? 0}%` : ''"
+      :tooltip="`Lợi nhuận dự kiến: ${fmt(stats.expectedProfit ?? 0)} = (Tổng thực thu + Nợ phải thu) - Tổng thực chi - Nợ phải trả (NPP + Thầu phụ)`"
+      format="text"
+    />
   </div>
 
   <!-- STAT CARDS: PROJECT STATUS ROW -->

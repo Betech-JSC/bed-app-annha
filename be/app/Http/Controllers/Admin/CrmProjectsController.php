@@ -283,7 +283,7 @@ class CrmProjectsController extends Controller
                               ]);
                         },
                         'subcontractorPayment' => function($q) {
-                            $q->select('id', 'project_id', 'subcontractor_id', 'payment_number', 'payment_date', 'payment_stage', 'approved_by', 'approved_at', 'paid_by', 'paid_at', 'rejection_reason')
+                            $q->select('id', 'project_id', 'subcontractor_id', 'payment_number', 'payment_date', 'payment_stage', 'description', 'approved_by', 'approved_at', 'paid_by', 'paid_at', 'rejection_reason')
                               ->with(['attachments:id,attachable_id,attachable_type,file_name,original_name,file_size,file_url,mime_type,description']);
                         },
                         'additionalCost.attachments:id,attachable_id,attachable_type,file_name,original_name,file_size,file_url,mime_type,description',
