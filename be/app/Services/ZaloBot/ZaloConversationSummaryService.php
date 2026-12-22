@@ -148,7 +148,7 @@ class ZaloConversationSummaryService
 
         $payload = [
             'model' => $model,
-            'max_tokens' => 400,
+            'max_tokens' => 2048,
             'system' => 'Bạn là trợ lý tóm tắt hội thoại ERP nội bộ bằng tiếng Việt. Gộp bản tóm tắt cũ (nếu có) với các tin nhắn tiếp theo thành 1 đoạn tóm tắt súc tích tối đa 600 ký tự, chỉ giữ lại mã/tên dự án, quyết định, yêu cầu đang theo dõi và số liệu quan trọng. Không bịa đặt, không dùng bảng Markdown.',
             'messages' => [
                 [

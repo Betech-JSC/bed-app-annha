@@ -306,7 +306,7 @@ class ZaloIntentRouterService
             return $this->generalProfile();
         }
 
-        if ($this->matchesApprovalAction($normalized)) {
+        if ($this->matchesApprovalAction($normalized, $rawLower)) {
             return $this->approvalActionProfile();
         }
 
@@ -330,18 +330,26 @@ class ZaloIntentRouterService
         return trim($collapsed);
     }
 
-    private function matchesApprovalAction(string $normalized): bool
+    private function matchesApprovalAction(string $normalized, string $rawLower = ''): bool
     {
         if ($this->containsAnyPhrase($normalized, self::APPROVAL_STRONG_PHRASES)) {
             return true;
         }
 
+        // If the user explicitly requests a visual report/chart without an explicit write/approval verb,
+        // route to report_analytics instead of approval_action.
+        if ($this->matchesVisualReportRequest($normalized, $rawLower)) {
+            return false;
+        }
+
         // Bare "duyet" (e.g. "duyet #123 giup toi") triggers approval_action
-        // UNLESS the user is only asking to view pending approvals ("cho duyet" / "can duyet").
+        // UNLESS the user is only asking to view/filter pending, unapproved, or already-approved items.
         if (
             preg_match('/\bduyet\b/', $normalized) === 1
             && ! str_contains($normalized, 'cho duyet')
             && ! str_contains($normalized, 'can duyet')
+            && ! str_contains($normalized, 'chua duyet')
+            && ! str_contains($normalized, 'da duyet')
         ) {
             return true;
         }
@@ -417,7 +425,7 @@ class ZaloIntentRouterService
             name: self::PROFILE_APPROVAL_ACTION,
             model: $model,
             maxRounds: 6,
-            maxTokens: 2048,
+            maxTokens: 4096,
             sendFastAck: false,
             fastAckMessage: null,
             allowedTools: self::APPROVAL_ACTION_TOOLS,
@@ -457,7 +465,7 @@ class ZaloIntentRouterService
             name: self::PROFILE_QUICK_LOOKUP,
             model: $model,
             maxRounds: 3,
-            maxTokens: 1024,
+            maxTokens: 4096,
             sendFastAck: false,
             fastAckMessage: null,
             allowedTools: self::QUICK_LOOKUP_TOOLS,
@@ -472,7 +480,7 @@ class ZaloIntentRouterService
             name: self::PROFILE_GENERAL,
             model: $this->defaultModel(),
             maxRounds: max(1, (int) config('zalo_bot.max_tool_rounds', 6)),
-            maxTokens: max(256, (int) config('zalo_bot.anthropic_max_tokens', 2048)),
+            maxTokens: max(4096, (int) config('zalo_bot.anthropic_max_tokens', 4096)),
             sendFastAck: false,
             fastAckMessage: null,
             allowedTools: null,

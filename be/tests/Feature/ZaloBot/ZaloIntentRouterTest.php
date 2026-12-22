@@ -127,6 +127,37 @@ class ZaloIntentRouterTest extends McpTestCase
         }
     }
 
+    public function test_unapproved_and_approved_read_queries_do_not_misroute_to_approval_action_and_token_floors_are_enforced(): void
+    {
+        /** @var ZaloIntentRouterService $router */
+        $router = app(ZaloIntentRouterService::class);
+
+        // Real customer query 1 (19/12 10:21): must NOT route to approval_action
+        $unapprovedQuery = $router->route('Có phiếu chi nào chưa duyệt không bạn?');
+        $this->assertNotSame(ZaloIntentRouterService::PROFILE_APPROVAL_ACTION, $unapprovedQuery->name);
+        $this->assertGreaterThanOrEqual(4096, $unapprovedQuery->maxTokens);
+
+        // Real customer query 2 (19/12 14:05): must route to report_analytics (6144 tokens, Fast Ack = true)
+        $unapprovedReportChart = $router->route('Lợi nhuận dự kiến dự án sẽ tính luôn các phiếu chưa duyệt bạn, bạn báo cáo lại công trình Trịnh Tố Tâm và thể hiện bằng biểu đồ');
+        $this->assertSame(ZaloIntentRouterService::PROFILE_REPORT_ANALYTICS, $unapprovedReportChart->name);
+        $this->assertSame(6144, $unapprovedReportChart->maxTokens);
+        $this->assertTrue($unapprovedReportChart->sendFastAck);
+
+        // "đã duyệt" read query must also NOT route to approval_action
+        $approvedReadQuery = $router->route('Tổng chi phí đã duyệt của công trình này là bao nhiêu?');
+        $this->assertNotSame(ZaloIntentRouterService::PROFILE_APPROVAL_ACTION, $approvedReadQuery->name);
+        $this->assertGreaterThanOrEqual(4096, $approvedReadQuery->maxTokens);
+
+        // Genuine approval command still routes to approval_action with 4096 maxTokens
+        $realApproval = $router->route('Duyệt phiếu chi #123 giúp tôi');
+        $this->assertSame(ZaloIntentRouterService::PROFILE_APPROVAL_ACTION, $realApproval->name);
+        $this->assertSame(4096, $realApproval->maxTokens);
+
+        // Quick lookup & general profiles both have >= 4096 maxTokens for extended-thinking models
+        $this->assertSame(4096, $router->route('Danh sách dự án đang thi công')->maxTokens);
+        $this->assertSame(4096, $router->route('Xin chào, bạn có thể hỗ trợ những gì?')->maxTokens);
+    }
+
     public function test_quick_lookup_sends_at_most_ten_tools_and_fast_model_to_anthropic(): void
     {
         $user = $this->createMcpUser();
