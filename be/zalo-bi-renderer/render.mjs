@@ -49,6 +49,8 @@ function resolveChromiumExecutable() {
   }
 
   const cacheRoots = [
+    ...(process.env.PLAYWRIGHT_BROWSERS_PATH ? [process.env.PLAYWRIGHT_BROWSERS_PATH] : []),
+    '/opt/ms-playwright',
     path.join(os.homedir(), 'Library', 'Caches', 'ms-playwright'),
     path.join(os.homedir(), '.cache', 'ms-playwright'),
     '/root/.cache/ms-playwright',
@@ -175,17 +177,29 @@ async function main() {
 
     await page.setContent(html, { waitUntil: 'domcontentloaded' });
     await page.addScriptTag({ path: echartsPath });
+
+    // CRITICAL: Wait for embedded Be Vietnam Pro WOFF2 fonts to finish loading BEFORE
+    // calling ECharts init/paint so Canvas 2D text uses Be Vietnam Pro instead of system fallback.
+    const fontsLoaded = await page.evaluate(async () => {
+      if (document.fonts && typeof document.fonts.load === 'function') {
+        await Promise.all([400, 500, 600, 700, 800].map((w) =>
+          document.fonts.load(`${w} 16px "Be Vietnam Pro"`, 'Báo cáo lợi nhuận 1.470.000 đ').catch(() => [])
+        ));
+      }
+      if (document.fonts && document.fonts.ready) {
+        await document.fonts.ready;
+      }
+      return document.fonts ? document.fonts.size : 0;
+    });
+
     await page.evaluate(() => {
       if (typeof window.renderBiCharts === 'function') {
         window.renderBiCharts();
       }
     });
 
-    // Allow fonts & canvas paint to settle cleanly
+    // Allow ECharts canvas rasterization to settle cleanly
     await page.evaluate(async () => {
-      if (document.fonts && document.fonts.ready) {
-        await document.fonts.ready;
-      }
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     });
 
@@ -209,6 +223,7 @@ async function main() {
       width: viewportWidth * 2,
       height: finalHeight * 2,
       layout,
+      fontsLoaded,
     }) + '\n');
   } finally {
     if (browser) {

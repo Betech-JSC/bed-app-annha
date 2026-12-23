@@ -90,11 +90,23 @@ class CashflowDebtBiReport
 
         $chartUnit = BiFormattingHelper::chooseChartUnit(array_merge($inflows, $outflows, $nets));
 
+        $cfCalloutTone = $current['net'] < 0 ? 'negative' : ($cashBalance < 0 ? 'warning' : 'positive');
+        $cfCalloutText = $current['net'] < 0
+            ? 'Dòng tiền ròng kỳ này âm ' . BiFormattingHelper::formatVnd($current['net'], true) . ' (Thu ' . BiFormattingHelper::formatVnd($current['inflow']) . ' vs Chi ' . BiFormattingHelper::formatVnd($current['outflow']) . '). Tồn quỹ hiện tại: ' . BiFormattingHelper::formatVnd($cashBalance) . '.'
+            : 'Dòng tiền ròng kỳ này dương ' . BiFormattingHelper::formatVnd($current['net'], true) . ', số dư/tồn quỹ hiện đạt ' . BiFormattingHelper::formatVnd($cashBalance) . '.';
+
         return [
             'title' => 'Báo cáo Dòng tiền (Cash Flow)',
             'subtitle' => 'Thực thu Khách hàng vs Thực chi & Tồn quỹ 6 tháng',
             'period_label' => $period['comparison_label'],
+            'scope_badge' => $isGlobal ? 'Toàn công ty' : count($projectIds) . ' dự án',
+            'theme' => (string) config('zalo_bot.bi_renderer.theme', 'executive_light'),
             'layout' => 'mobile_portrait',
+            'callout' => [
+                'tone' => $cfCalloutTone,
+                'title' => 'Tình trạng dòng tiền',
+                'text' => $cfCalloutText,
+            ],
             'kpis' => [
                 [
                     'label' => 'Tổng Thu kỳ',
@@ -122,6 +134,9 @@ class CashflowDebtBiReport
                     'delta_pct' => $netDelta['delta_pct'],
                     'trend' => $netDelta['trend'],
                     'good_direction' => 'up',
+                    'highlight' => true,
+                    'status_label' => $current['net'] >= 0 ? 'Dương dòng tiền' : 'Thâm hụt kỳ',
+                    'status_tone' => $current['net'] >= 0 ? 'positive' : 'negative',
                 ],
                 [
                     'label' => 'Số dư / Tồn quỹ',
@@ -316,11 +331,21 @@ class CashflowDebtBiReport
             $tableRows[] = ['Chưa có dữ liệu công nợ', '—', '0', '0', '0', '0%'];
         }
 
+        $debtCalloutTone = $netDebt < 0 ? 'negative' : ($collectedPct < 50 ? 'warning' : 'positive');
+        $debtCalloutText = 'Công nợ ròng ' . BiFormattingHelper::formatVnd($netDebt, true) . ' (Phải thu KH ' . BiFormattingHelper::formatVnd($totalReceivables) . ' vs Phải trả NTP/NCC ' . BiFormattingHelper::formatVnd($totalPayables) . ', tỷ lệ thu đạt ' . BiFormattingHelper::formatPercent($collectedPct) . ').';
+
         return [
             'title' => 'Báo cáo Công nợ Phải thu & Phải trả',
             'subtitle' => 'Đối chiếu Công nợ Khách hàng vs Nhà thầu phụ & NCC',
             'period_label' => 'Tính đến ' . Carbon::now()->format('d/m/Y'),
+            'scope_badge' => $isGlobal ? 'Toàn công ty' : count($projectIds) . ' dự án',
+            'theme' => (string) config('zalo_bot.bi_renderer.theme', 'executive_light'),
             'layout' => 'mobile_portrait',
+            'callout' => [
+                'tone' => $debtCalloutTone,
+                'title' => 'Cân đối công nợ',
+                'text' => $debtCalloutText,
+            ],
             'kpis' => [
                 [
                     'label' => 'Phải thu Khách hàng',
@@ -339,6 +364,8 @@ class CashflowDebtBiReport
                     'delta_pct' => $collectedPct,
                     'trend' => $collectedPct >= 50 ? 'up' : 'neutral',
                     'good_direction' => 'up',
+                    'progress' => min(100.0, max(0.0, $collectedPct)),
+                    'target_label' => 'Tiến độ thu KH',
                 ],
                 [
                     'label' => 'Phải trả Thầu phụ/NCC',
@@ -357,6 +384,9 @@ class CashflowDebtBiReport
                     'delta_pct' => null,
                     'trend' => $netDebt >= 0 ? 'up' : 'down',
                     'good_direction' => 'up',
+                    'highlight' => true,
+                    'status_label' => $netDebt >= 0 ? 'Thu lớn hơn Trả' : 'Áp lực chi trả',
+                    'status_tone' => $netDebt >= 0 ? 'positive' : 'negative',
                 ],
             ],
             'charts' => $charts,

@@ -95,12 +95,12 @@ class ZaloIntentRouterTest extends McpTestCase
         $this->assertFalse($general->sendFastAck);
     }
 
-    public function test_report_analytics_uses_6144_max_tokens_and_gates_power_bi_fast_ack_to_visual_requests(): void
+    public function test_report_analytics_uses_16384_max_tokens_and_gates_power_bi_fast_ack_to_visual_requests(): void
     {
         /** @var ZaloIntentRouterService $router */
         $router = app(ZaloIntentRouterService::class);
 
-        // Explicit report/chart requests -> sendFastAck = true, maxTokens = 6144
+        // Explicit report/chart requests -> sendFastAck = true, maxTokens = 16384
         foreach ([
             'Báo cáo doanh thu dự án DA-2026-006',
             'Vẽ biểu đồ doanh thu và công nợ toàn công ty',
@@ -109,19 +109,19 @@ class ZaloIntentRouterTest extends McpTestCase
         ] as $visualPrompt) {
             $profile = $router->route($visualPrompt);
             $this->assertSame(ZaloIntentRouterService::PROFILE_REPORT_ANALYTICS, $profile->name);
-            $this->assertSame(6144, $profile->maxTokens);
+            $this->assertSame(16384, $profile->maxTokens);
             $this->assertTrue($profile->sendFastAck, "Expected Fast Ack for visual prompt: {$visualPrompt}");
             $this->assertNotEmpty($profile->fastAckMessage);
         }
 
-        // Pure text formula / calculation questions -> report_analytics (6144 tokens) WITHOUT Power BI Fast Ack
+        // Pure text formula / calculation questions -> report_analytics (16384 tokens) WITHOUT Power BI Fast Ack
         foreach ([
             'Bạn phải lấy doanh thu - chi phí - chi phí nợ nhà cung cấp và nhà thầu phụ',
             'Doanh thu và chi phí dự án DA-2026-006 hiện tại là bao nhiêu?',
         ] as $textFormulaPrompt) {
             $profile = $router->route($textFormulaPrompt);
             $this->assertSame(ZaloIntentRouterService::PROFILE_REPORT_ANALYTICS, $profile->name);
-            $this->assertSame(6144, $profile->maxTokens);
+            $this->assertSame(16384, $profile->maxTokens);
             $this->assertFalse($profile->sendFastAck, "Did not expect Power BI Fast Ack for text formula prompt: {$textFormulaPrompt}");
             $this->assertNull($profile->fastAckMessage);
         }
@@ -137,10 +137,10 @@ class ZaloIntentRouterTest extends McpTestCase
         $this->assertNotSame(ZaloIntentRouterService::PROFILE_APPROVAL_ACTION, $unapprovedQuery->name);
         $this->assertGreaterThanOrEqual(4096, $unapprovedQuery->maxTokens);
 
-        // Real customer query 2 (19/12 14:05): must route to report_analytics (6144 tokens, Fast Ack = true)
+        // Real customer query 2 (19/12 14:05): must route to report_analytics (16384 tokens, Fast Ack = true)
         $unapprovedReportChart = $router->route('Lợi nhuận dự kiến dự án sẽ tính luôn các phiếu chưa duyệt bạn, bạn báo cáo lại công trình Trịnh Tố Tâm và thể hiện bằng biểu đồ');
         $this->assertSame(ZaloIntentRouterService::PROFILE_REPORT_ANALYTICS, $unapprovedReportChart->name);
-        $this->assertSame(6144, $unapprovedReportChart->maxTokens);
+        $this->assertSame(16384, $unapprovedReportChart->maxTokens);
         $this->assertTrue($unapprovedReportChart->sendFastAck);
 
         // "đã duyệt" read query must also NOT route to approval_action

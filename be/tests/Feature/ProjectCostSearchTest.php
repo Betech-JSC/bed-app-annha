@@ -243,9 +243,12 @@ class ProjectCostSearchTest extends TestCase
 
     public function test_crm_project_show_includes_searchable_cost_and_linked_voucher_fields(): void
     {
+        $inertiaVersion = (new \App\Http\Middleware\HandleInertiaRequests())->version(request()) ?? '';
+
         $response = $this->actingAs($this->owner, 'admin')
             ->get("/projects/{$this->project->id}?tab=costs", [
                 'X-Inertia' => 'true',
+                'X-Inertia-Version' => $inertiaVersion,
                 'X-Requested-With' => 'XMLHttpRequest',
             ]);
 

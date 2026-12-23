@@ -128,6 +128,8 @@ class ZaloBotFlowTest extends McpTestCase
 
     public function test_built_in_commands_chatid_start_help_clear_and_unlinked_prompt(): void
     {
+        config(['zalo_bot.require_admin_approval' => false]);
+
         Http::fake([
             'https://bot-api.zaloplatforms.com/*' => Http::response(['ok' => true, 'result' => ['message_id' => 'out_1']], 200),
         ]);

@@ -1161,4 +1161,140 @@ class ClaudeZaloAgentReliabilityTest extends McpTestCase
         $this->assertInstanceOf(ZaloMessage::class, $fillMsg2);
         $this->assertSame('final_synthesis:max_tokens_with_tool_use', $fillMsg2->meta['recovery_mode'] ?? null);
     }
+
+    public function test_max_tokens_with_chart_tool_use_retries_once_with_tools_and_delivers_chart_attachment(): void
+    {
+        config([
+            'zalo_bot.charts_enabled' => true,
+            'zalo_bot.intent_routing_enabled' => true,
+        ]);
+
+        $user = $this->createMcpUser();
+        $this->grantGlobalPermissions($user, [Permissions::PROJECT_VIEW]);
+        $this->createMcpProject($user, [
+            'name' => 'Công trình Y Ơn',
+            'code' => 'DA-YON-01',
+        ]);
+
+        $capturedBodies = [];
+        $sequence = [
+            // Round 0: fetch project list
+            [
+                'id' => 'msg_chart_r0',
+                'type' => 'message',
+                'role' => 'assistant',
+                'stop_reason' => 'tool_use',
+                'usage' => ['input_tokens' => 200, 'output_tokens' => 60],
+                'content' => [
+                    [
+                        'type' => 'tool_use',
+                        'id' => 'toolu_proj_0',
+                        'name' => 'projects_list',
+                        'input' => [],
+                    ],
+                ],
+            ],
+            // Round 1: truncated max_tokens while emitting 3 parallel chart calls
+            [
+                'id' => 'msg_chart_r1',
+                'type' => 'message',
+                'role' => 'assistant',
+                'stop_reason' => 'max_tokens',
+                'usage' => ['input_tokens' => 500, 'output_tokens' => 16384],
+                'content' => [
+                    ['type' => 'thinking', 'thinking' => 'Đang tính toán 3 biểu đồ lớn...'],
+                    ['type' => 'tool_use', 'id' => 'toolu_c1', 'name' => 'zalo_render_chart', 'input' => ['title' => 'NTP']],
+                    ['type' => 'tool_use', 'id' => 'toolu_c2', 'name' => 'zalo_render_chart', 'input' => ['title' => 'NCC']],
+                    ['type' => 'tool_use', 'id' => 'toolu_c3', 'name' => 'zalo_render_chart', 'input' => ['title' => 'Chi phí']],
+                ],
+            ],
+            // Round 2 (tool-enabled retry): emits 1 compact chart call -> executes & creates PNG
+            [
+                'id' => 'msg_chart_r2',
+                'type' => 'message',
+                'role' => 'assistant',
+                'stop_reason' => 'tool_use',
+                'usage' => ['input_tokens' => 550, 'output_tokens' => 240],
+                'content' => [
+                    [
+                        'type' => 'tool_use',
+                        'id' => 'toolu_compact_chart',
+                        'name' => 'zalo_render_chart',
+                        'input' => [
+                            'chart_type' => 'bar',
+                            'title' => 'Tổng hợp chi phí Công trình Y Ơn',
+                            'unit' => 'VNĐ',
+                            'labels' => ['Nhà thầu phụ', 'Nhà cung cấp', 'Chi phí khác'],
+                            'series' => [
+                                [
+                                    'name' => 'Chi phí',
+                                    'values' => [350000000, 210000000, 95000000],
+                                ],
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+            // Round 3: clean 1-line caption
+            [
+                'id' => 'msg_chart_r3',
+                'type' => 'message',
+                'role' => 'assistant',
+                'stop_reason' => 'end_turn',
+                'usage' => ['input_tokens' => 620, 'output_tokens' => 40],
+                'content' => [
+                    ['type' => 'text', 'text' => 'Báo cáo Chi phí — Công trình Y Ơn'],
+                ],
+            ],
+        ];
+        $callIdx = 0;
+
+        Http::swap(new HttpClientFactory());
+        Http::fake([
+            self::ANTHROPIC_URL => function (HttpClientRequest $req) use (&$capturedBodies, $sequence, &$callIdx) {
+                $capturedBodies[] = $req->data();
+                $payload = $sequence[$callIdx] ?? end($sequence);
+                $callIdx++;
+
+                return Http::response($payload, 200);
+            },
+        ]);
+
+        /** @var ClaudeZaloAgentService $agent */
+        $agent = app(ClaudeZaloAgentService::class);
+        $res = $agent->handleMessage(
+            user: $user,
+            chatId: 'zalo_chart_retry_chat',
+            chatType: 'GROUP',
+            zaloUserId: 'zuser_chart_retry',
+            senderName: 'Thịnh Nguyễn',
+            text: 'Báo cáo chi tiết chi phí nhà thầu phụ, nhà cung cấp và chi phí dự án bằng biểu đồ công trình Y Ơn'
+        );
+
+        $this->assertSame('Báo cáo Chi phí — Công trình Y Ơn', $res['reply']);
+        $this->assertCount(1, $res['attachments']);
+        $this->assertSame('photo', $res['attachments'][0]['type'] ?? null);
+        $this->assertNotEmpty($res['attachments'][0]['url'] ?? '');
+
+        // Verify Round 2 (index 2) was called WITH tools enabled and 16384 max_tokens, without invalid truncated assistant turn
+        $this->assertCount(4, $capturedBodies);
+        $this->assertSame(16384, $capturedBodies[0]['max_tokens'] ?? null);
+        $this->assertNotEmpty($capturedBodies[2]['tools'] ?? []);
+        $retryMessages = $capturedBodies[2]['messages'] ?? [];
+        $lastRetryMsg = end($retryMessages);
+        $this->assertSame('user', $lastRetryMsg['role'] ?? null);
+        $serializedRetry = json_encode($lastRetryMsg, JSON_UNESCAPED_UNICODE) ?: '';
+        $this->assertStringContainsString('max_tokens', $serializedRetry);
+        $this->assertStringNotContainsString('toolu_c1', json_encode($retryMessages, JSON_UNESCAPED_UNICODE) ?: '');
+
+        /** @var ZaloMessage|null $savedMsg */
+        $savedMsg = ZaloMessage::query()
+            ->where('chat_id', 'zalo_chart_retry_chat')
+            ->where('role', 'assistant')
+            ->latest('id')
+            ->first();
+
+        $this->assertInstanceOf(ZaloMessage::class, $savedMsg);
+        $this->assertSame('max_tokens_tool_retry', $savedMsg->meta['recovery_mode'] ?? null);
+    }
 }

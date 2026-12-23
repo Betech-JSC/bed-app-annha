@@ -30,14 +30,14 @@ class ZaloChartGeneratorService
      * @var array<int, array{0: int, 1: int, 2: int}>
      */
     private const PALETTE = [
-        [37, 99, 235],   // Blue 600
-        [16, 185, 129],  // Emerald 500
-        [245, 158, 11],  // Amber 500
-        [239, 68, 68],   // Red 500
-        [139, 92, 246],  // Violet 500
-        [6, 182, 212],   // Cyan 500
-        [236, 72, 153],  // Pink 500
+        [29, 78, 216],   // Blueprint Blue 700
+        [5, 150, 105],   // Emerald 600
+        [217, 119, 6],   // Amber 600
+        [220, 38, 38],   // Coral Red 600
+        [79, 70, 229],   // Indigo 600
+        [2, 132, 199],   // Sky 600
         [100, 116, 139], // Slate 500
+        [15, 61, 145],   // Deep Navy
     ];
 
     /**
@@ -166,7 +166,7 @@ class ZaloChartGeneratorService
             imagerectangle($image, 0, 0, $canvasWidth - 1, $canvasHeight - 1, $cardBorder);
 
             // Top accent bar
-            $accentBar = $this->alloc($image, 37, 99, 235);
+            $accentBar = $this->alloc($image, 29, 78, 216);
             imagefilledrectangle($image, 0, 0, $canvasWidth - 1, 5, $accentBar);
 
             // Header: Title & Subtitle (word-wrapped, never aggressively truncated)
@@ -408,7 +408,7 @@ class ZaloChartGeneratorService
                 $x2 = min($plotRight, $x1 + 3);
             }
 
-            $rgb = $val < 0 ? [239, 68, 68] : self::PALETTE[$i % count(self::PALETTE)];
+            $rgb = $val < 0 ? [220, 38, 38] : $series['rgb'];
             $barColor = $this->alloc($image, $rgb[0], $rgb[1], $rgb[2]);
             imagefilledrectangle($image, $x1, $y1, $x2, $y2, $barColor);
 
@@ -475,7 +475,7 @@ class ZaloChartGeneratorService
             $yTop = min($valY, $zeroY);
             $yBottom = max($valY, $zeroY);
 
-            $rgb = $val < 0 ? [239, 68, 68] : self::PALETTE[$i % count(self::PALETTE)];
+            $rgb = $val < 0 ? [220, 38, 38] : $series['rgb'];
             $barColor = $this->alloc($image, $rgb[0], $rgb[1], $rgb[2]);
 
             if ($yBottom === $yTop) {

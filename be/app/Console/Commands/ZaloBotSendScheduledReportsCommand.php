@@ -194,7 +194,9 @@ class ZaloBotSendScheduledReportsCommand extends Command
 
                 /** @var array<int, array<string, mixed>> $attachments */
                 $attachments = is_array($result['attachments'] ?? null) ? $result['attachments'] : [];
-                if ((bool) config('zalo_bot.charts_enabled', false) && $attachments !== []) {
+                $attachmentsEnabled = (bool) config('zalo_bot.bi_enabled', true)
+                    || (bool) config('zalo_bot.charts_enabled', false);
+                if ($attachmentsEnabled && $attachments !== []) {
                     $this->sendChartAttachments($zalo, (string) $report->zalo_chat_id, $attachments, $report->id, $traceId);
                 }
 

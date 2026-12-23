@@ -26,6 +26,9 @@ class ZaloBiRendererService
      *     title?: string,
      *     subtitle?: string,
      *     period_label?: string,
+     *     scope_badge?: string,
+     *     theme?: string,
+     *     callout?: array<string, mixed>|string,
      *     layout?: string,
      *     kpis?: array<int, array<string, mixed>>,
      *     charts?: array<int, array<string, mixed>>,
@@ -59,6 +62,13 @@ class ZaloBiRendererService
             $layout = 'mobile_portrait';
         }
         $spec['layout'] = $layout;
+
+        $defaultTheme = (string) config('zalo_bot.bi_renderer.theme', 'executive_light');
+        $theme = strtolower(trim((string) ($spec['theme'] ?? $defaultTheme)));
+        if (! in_array($theme, ['executive_light', 'executive_dark'], true)) {
+            $theme = 'executive_light';
+        }
+        $spec['theme'] = $theme;
 
         $driver = strtolower(trim((string) config('zalo_bot.bi_renderer.driver', 'playwright')));
 
@@ -122,9 +132,9 @@ class ZaloBiRendererService
             'XDG_CONFIG_HOME' => $tmpDir.'/zalo-bi-chromium-config',
             'XDG_CACHE_HOME' => $tmpDir.'/zalo-bi-chromium-cache',
         ];
-        $browsersPath = env('PLAYWRIGHT_BROWSERS_PATH');
-        if (is_string($browsersPath) && trim($browsersPath) !== '') {
-            $env['PLAYWRIGHT_BROWSERS_PATH'] = trim($browsersPath);
+        $browsersPath = $this->resolvePlaywrightBrowsersPath();
+        if ($browsersPath !== null) {
+            $env['PLAYWRIGHT_BROWSERS_PATH'] = $browsersPath;
         }
 
         $process = new Process(
@@ -250,6 +260,7 @@ class ZaloBiRendererService
             $first = $charts[0];
             $rawType = strtolower(trim((string) ($first['type'] ?? 'bar')));
             $rawSeries = is_array($first['series'] ?? null) ? array_values($first['series']) : [];
+            $labels = is_array($first['labels'] ?? null) ? array_values($first['labels']) : [];
 
             $gdSeries = [];
             foreach ($rawSeries as $idx => $s) {
@@ -266,9 +277,51 @@ class ZaloBiRendererService
                 ];
             }
 
+            // Support structured executive chart payloads (`items` for waterfall/bullet, `data` for donut_kpi)
+            if ($gdSeries === [] && is_array($first['items'] ?? null) && $first['items'] !== []) {
+                $itemLabels = [];
+                $itemValues = [];
+                foreach ($first['items'] as $idx => $item) {
+                    if (! is_array($item)) {
+                        continue;
+                    }
+                    $itemLabels[] = (string) ($item['label'] ?? $item['name'] ?? ('Mục '.($idx + 1)));
+                    $val = $item['actual'] ?? $item['value'] ?? 0;
+                    $itemValues[] = is_numeric($val) ? (float) $val : 0.0;
+                }
+                if ($itemLabels !== []) {
+                    $labels = $itemLabels;
+                    $gdSeries[] = [
+                        'name' => (string) ($first['title'] ?? 'Giá trị'),
+                        'values' => $itemValues,
+                        'color' => null,
+                    ];
+                }
+            } elseif ($gdSeries === [] && is_array($first['data'] ?? null) && $first['data'] !== []) {
+                $dataLabels = [];
+                $dataValues = [];
+                foreach ($first['data'] as $idx => $row) {
+                    if (! is_array($row)) {
+                        continue;
+                    }
+                    $dataLabels[] = (string) ($row['name'] ?? $row['label'] ?? ('Mục '.($idx + 1)));
+                    $val = $row['value'] ?? 0;
+                    $dataValues[] = is_numeric($val) ? (float) $val : 0.0;
+                }
+                if ($dataLabels !== []) {
+                    $labels = $dataLabels;
+                    $gdSeries[] = [
+                        'name' => (string) ($first['title'] ?? 'Tỷ trọng'),
+                        'values' => $dataValues,
+                        'color' => null,
+                    ];
+                }
+            }
+
             $gdType = match ($rawType) {
                 'bar', 'grouped_bar', 'pie', 'line' => $rawType,
-                'donut' => 'pie',
+                'donut', 'donut_kpi' => 'pie',
+                'waterfall', 'bullet', 'progress_bar' => 'bar',
                 'stacked_bar', 'horizontal_bar', 'combo' => count($gdSeries) > 1 ? 'grouped_bar' : 'bar',
                 default => 'bar',
             };
@@ -278,7 +331,7 @@ class ZaloBiRendererService
                 'title' => (string) ($first['title'] ?? $title),
                 'subtitle' => $subtitle,
                 'unit' => (string) ($first['unit'] ?? ''),
-                'labels' => is_array($first['labels'] ?? null) ? array_values($first['labels']) : [],
+                'labels' => $labels,
                 'series' => $gdSeries,
             ];
         }
@@ -308,6 +361,20 @@ class ZaloBiRendererService
             'labels' => $labels !== [] ? $labels : [$title],
             'values' => $values !== [] ? $values : [0],
         ];
+    }
+
+    public function resolvePlaywrightBrowsersPath(): ?string
+    {
+        $configured = trim((string) config('zalo_bot.bi_renderer.playwright_browsers_path', ''));
+        if ($configured !== '') {
+            return $configured;
+        }
+
+        if (is_dir('/opt/ms-playwright')) {
+            return '/opt/ms-playwright';
+        }
+
+        return null;
     }
 
     private function resolveNodeBinary(string $configured): string

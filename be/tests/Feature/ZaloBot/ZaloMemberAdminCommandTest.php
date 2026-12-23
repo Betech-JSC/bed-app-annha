@@ -112,6 +112,8 @@ class ZaloMemberAdminCommandTest extends McpTestCase
             '/member list',
             '/member code pm.staff@annha.test',
             '/member link pm.staff@annha.test zuser_999',
+            '/member unlink pm.staff@annha.test',
+            '/member unlink pm.staff@annha.test zuser_staff_01',
             '/member off pm.staff@annha.test',
             '/member on pm.staff@annha.test',
         ];
@@ -247,6 +249,8 @@ class ZaloMemberAdminCommandTest extends McpTestCase
 
     public function test_employee_one_step_self_link_by_phone_or_email_with_security_guards_and_admin_phone_controls(): void
     {
+        config(['zalo_bot.require_admin_approval' => false]);
+
         $owner = $this->createMcpUser([
             'owner' => true,
             'name' => 'Giám Đốc Thịnh',
@@ -315,5 +319,215 @@ class ZaloMemberAdminCommandTest extends McpTestCase
         // /member list shows phone numbers alongside email
         $listReplies = $this->dispatchZaloText('/member list', 'zuser_owner_03');
         $this->assertStringContainsString('0912.345.678', $listReplies[0]);
+    }
+
+    public function test_already_linked_owner_running_link_with_teammate_phone_is_blocked_and_preserves_own_link(): void
+    {
+        config(['zalo_bot.require_admin_approval' => false]);
+
+        $owner = $this->createMcpUser([
+            'owner' => true,
+            'name' => 'Thịnh Nguyễn',
+            'email' => 'thinh@annha.test',
+            'phone' => '0901000001',
+        ]);
+        $this->linkUser($owner, 'zuser_owner_thinh');
+
+        $teammate = $this->createMcpUser([
+            'owner' => false,
+            'name' => 'Phạm Lệ Chi',
+            'email' => 'chi.pl@annha.test',
+            'phone' => '0942129779',
+        ]);
+
+        // 1. Owner accidentally runs /link <teammate_phone> -> must be BLOCKED, NOT overwrite Owner's own link
+        $blockedReplies = $this->dispatchZaloText('/link 0942129779', 'zuser_owner_thinh', 'Thịnh Nguyễn');
+        $this->assertNotEmpty($blockedReplies);
+        $this->assertStringContainsString('Không thể liên kết đè tài khoản', $blockedReplies[0]);
+        $this->assertStringContainsString('Thịnh Nguyễn', $blockedReplies[0]);
+        $this->assertStringContainsString('zuser_owner_thinh', $blockedReplies[0]);
+        $this->assertStringContainsString('Phạm Lệ Chi', $blockedReplies[0]);
+        $this->assertStringContainsString('/link 0942129779', $blockedReplies[0]);
+        $this->assertStringContainsString('/member unlink', $blockedReplies[0]);
+
+        // Owner's link stays intact; teammate's slot stays completely untouched
+        $this->assertDatabaseHas('zalo_links', [
+            'user_id' => $owner->id,
+            'zalo_user_id' => 'zuser_owner_thinh',
+            'is_active' => true,
+        ]);
+        $this->assertDatabaseMissing('zalo_links', [
+            'user_id' => $teammate->id,
+            'is_active' => true,
+        ]);
+
+        // 2. Real teammate can immediately self-link in 1 step from their own Zalo
+        $teammateReplies = $this->dispatchZaloText('/link 0942129779', 'zuser_chi_01', 'Phạm Lệ Chi');
+        $this->assertNotEmpty($teammateReplies);
+        $this->assertStringContainsString('Đã liên kết thành công tài khoản Phạm Lệ Chi', $teammateReplies[0]);
+        $this->assertStringContainsString('"Phạm Lệ Chi"', $teammateReplies[0]);
+        $this->assertStringContainsString('zuser_chi_01', $teammateReplies[0]);
+
+        $this->assertDatabaseHas('zalo_links', [
+            'user_id' => $teammate->id,
+            'zalo_user_id' => 'zuser_chi_01',
+            'zalo_display_name' => 'Phạm Lệ Chi',
+            'is_active' => true,
+        ]);
+
+        // 3. Same user re-running /link <own_phone> still works cleanly even with multiple active Zalo IDs
+        $this->linkUser($owner, 'zuser_owner_thinh_group');
+        $selfRelinkReplies = $this->dispatchZaloText('/link 0901000001', 'zuser_owner_thinh', '');
+        $this->assertNotEmpty($selfRelinkReplies);
+        $this->assertStringContainsString('Đã liên kết thành công tài khoản Thịnh Nguyễn', $selfRelinkReplies[0]);
+        $this->assertStringContainsString('Zalo ID: zuser_owner_thinh', $selfRelinkReplies[0]);
+        $this->assertDatabaseHas('zalo_links', [
+            'user_id' => $owner->id,
+            'zalo_user_id' => 'zuser_owner_thinh',
+            'is_active' => true,
+        ]);
+    }
+
+    public function test_security_layer_2_names_existing_holder_and_member_unlink_releases_without_locking(): void
+    {
+        config(['zalo_bot.require_admin_approval' => false]);
+
+        $owner = $this->createMcpUser([
+            'owner' => true,
+            'name' => 'Giám Đốc Thịnh',
+            'email' => 'boss.unlink@annha.test',
+            'phone' => '0901000099',
+        ]);
+        $this->linkUser($owner, 'zuser_owner_unlink');
+
+        $teammate = $this->createMcpUser([
+            'owner' => false,
+            'name' => 'Phạm Lệ Chi',
+            'email' => 'chi.unlink@annha.test',
+            'phone' => '0942129779',
+        ]);
+
+        // Simulate mistakenly occupied slot by another Zalo account + an empty historical row
+        ZaloLink::query()->create([
+            'user_id' => $teammate->id,
+            'zalo_user_id' => 'zuser_wrong_holder',
+            'zalo_display_name' => 'Thịnh Nguyễn (Nhầm)',
+            'is_active' => true,
+            'linked_at' => now(),
+        ]);
+        ZaloLink::query()->create([
+            'user_id' => $teammate->id,
+            'zalo_user_id' => null,
+            'zalo_display_name' => null,
+            'link_code' => null,
+            'is_active' => false,
+        ]);
+
+        // 1. Real teammate trying /link gets actionable Security Layer 2 message naming the holder & /member unlink
+        $conflictReplies = $this->dispatchZaloText('/link 0942129779', 'zuser_real_chi', 'Phạm Lệ Chi');
+        $this->assertNotEmpty($conflictReplies);
+        $this->assertStringContainsString('Phạm Lệ Chi', $conflictReplies[0]);
+        $this->assertStringContainsString('đã được liên kết với một tài khoản Zalo khác', $conflictReplies[0]);
+        $this->assertStringContainsString('Thịnh Nguyễn (Nhầm)', $conflictReplies[0]);
+        $this->assertStringContainsString('/member unlink 0942129779', $conflictReplies[0]);
+        $this->assertStringContainsString('/member code 0942129779', $conflictReplies[0]);
+
+        // 2. /member list displays zalo_display_name alongside zalo_user_id and skips empty historical rows
+        $listBefore = $this->dispatchZaloText('/member list', 'zuser_owner_unlink');
+        $this->assertStringContainsString('Zalo: Thịnh Nguyễn (Nhầm) (zuser_wrong_holder)', $listBefore[0]);
+        $this->assertStringContainsString('(2 liên kết)', $listBefore[0]);
+
+        // 3. /member help documents /member unlink
+        $helpReplies = $this->dispatchZaloText('/member help', 'zuser_owner_unlink');
+        $this->assertStringContainsString('/member unlink <SĐT|email> [zalo_user_id]', $helpReplies[0]);
+
+        // 4. Owner runs /member unlink 0942129779 -> releases without triggering Security Layer 1 lock
+        $unlinkReplies = $this->dispatchZaloText('/member unlink 0942129779', 'zuser_owner_unlink');
+        $this->assertNotEmpty($unlinkReplies);
+        $this->assertStringContainsString('Đã gỡ liên kết Zalo cho Phạm Lệ Chi', $unlinkReplies[0]);
+        $this->assertStringContainsString('Thịnh Nguyễn (Nhầm) (zuser_wrong_holder)', $unlinkReplies[0]);
+        $this->assertStringContainsString('/link 0942129779', $unlinkReplies[0]);
+
+        $this->assertDatabaseMissing('zalo_links', [
+            'user_id' => $teammate->id,
+            'zalo_user_id' => 'zuser_wrong_holder',
+        ]);
+
+        // 5. Real teammate immediately 1-step /link 0942129779 succeeds (NOT blocked by Security Layer 1!)
+        $relinkReplies = $this->dispatchZaloText('/link 0942129779', 'zuser_real_chi', 'Phạm Lệ Chi');
+        $this->assertNotEmpty($relinkReplies);
+        $this->assertStringContainsString('Đã liên kết thành công tài khoản Phạm Lệ Chi', $relinkReplies[0]);
+        $this->assertStringContainsString('"Phạm Lệ Chi"', $relinkReplies[0]);
+        $this->assertStringContainsString('zuser_real_chi', $relinkReplies[0]);
+
+        $this->assertDatabaseHas('zalo_links', [
+            'user_id' => $teammate->id,
+            'zalo_user_id' => 'zuser_real_chi',
+            'is_active' => true,
+        ]);
+
+        // Teammate can immediately chat with Bot
+        $askReplies = $this->dispatchZaloText('Xin chào bot', 'zuser_real_chi', 'Phạm Lệ Chi');
+        $this->assertStringContainsString('Xin chào, tôi đã nhận câu hỏi của bạn.', $askReplies[0]);
+    }
+
+    public function test_member_unlink_specific_zalo_id_keeps_other_ids_active_and_handles_invalid_args(): void
+    {
+        $owner = $this->createMcpUser([
+            'owner' => true,
+            'name' => 'Giám Đốc Thịnh',
+            'email' => 'boss.single@annha.test',
+            'phone' => '0901000088',
+        ]);
+        $this->linkUser($owner, 'zuser_owner_single');
+
+        $employee = $this->createMcpUser([
+            'owner' => false,
+            'name' => 'Kỹ Sư Minh',
+            'email' => 'minh.ks@annha.test',
+            'phone' => '0933445566',
+        ]);
+
+        ZaloLink::query()->create([
+            'user_id' => $employee->id,
+            'zalo_user_id' => 'zuser_minh_private',
+            'zalo_display_name' => 'Minh Private',
+            'is_active' => true,
+            'linked_at' => now(),
+        ]);
+        ZaloLink::query()->create([
+            'user_id' => $employee->id,
+            'zalo_user_id' => 'zuser_minh_group',
+            'zalo_display_name' => 'Minh Group',
+            'is_active' => true,
+            'linked_at' => now(),
+        ]);
+
+        // 1. Release only zuser_minh_private -> zuser_minh_group stays active
+        $unlinkOne = $this->dispatchZaloText('/member unlink 0933445566 zuser_minh_private', 'zuser_owner_single');
+        $this->assertStringContainsString('Đã gỡ liên kết Zalo cho Kỹ Sư Minh', $unlinkOne[0]);
+        $this->assertStringContainsString('Minh Private (zuser_minh_private)', $unlinkOne[0]);
+        $this->assertStringNotContainsString('zuser_minh_group', $unlinkOne[0]);
+
+        $this->assertDatabaseMissing('zalo_links', [
+            'user_id' => $employee->id,
+            'zalo_user_id' => 'zuser_minh_private',
+        ]);
+        $this->assertDatabaseHas('zalo_links', [
+            'user_id' => $employee->id,
+            'zalo_user_id' => 'zuser_minh_group',
+            'is_active' => true,
+        ]);
+
+        // 2. Non-existent zalo_user_id returns friendly info message
+        $missingIdReply = $this->dispatchZaloText('/member unlink 0933445566 zuser_unknown', 'zuser_owner_single');
+        $this->assertStringContainsString('không có liên kết với Zalo ID zuser_unknown', $missingIdReply[0]);
+
+        // 3. Invalid arguments return syntax help
+        $emptyArgs = $this->dispatchZaloText('/member unlink', 'zuser_owner_single');
+        $this->assertStringContainsString('Cú pháp: /member unlink <SĐT hoặc email> [zalo_user_id]', $emptyArgs[0]);
+
+        $tooManyArgs = $this->dispatchZaloText('/member unlink 0933445566 id1 extra_arg', 'zuser_owner_single');
+        $this->assertStringContainsString('Cú pháp: /member unlink <SĐT hoặc email> [zalo_user_id]', $tooManyArgs[0]);
     }
 }

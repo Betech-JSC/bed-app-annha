@@ -6,18 +6,24 @@ namespace Tests\Feature\ZaloBot;
 
 use App\Jobs\ProcessZaloBotUpdateJob;
 use App\Models\User;
+use App\Models\ZaloBotRule;
 use App\Models\ZaloLink;
 use App\Models\ZaloMessage;
+use App\Services\ZaloBot\Reports\ZaloBiReportDispatcher;
+use App\Services\ZaloBot\ZaloBiSkillBlueprint;
 use App\Services\ZaloBot\ZaloBotApiService;
 use App\Services\ZaloBot\ZaloChartGeneratorService;
 use App\Services\ZaloBot\ZaloMcpToolBridgeService;
+use App\Services\ZaloBot\ZaloSkillRouterService;
 use App\Services\ZaloBot\ZaloUserPreferenceService;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request as HttpClientRequest;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
+use Mockery;
 use Tests\Feature\Mcp\McpTestCase;
 
 class ZaloChartDeliveryTest extends McpTestCase
@@ -525,5 +531,201 @@ class ZaloChartDeliveryTest extends McpTestCase
         $prefService->updateForUser($user, ['chart_preference' => 'image']);
         $imageTools = array_column($bridge->anthropicToolsForUser($user), 'name');
         $this->assertContains(ZaloMcpToolBridgeService::VIRTUAL_TOOL_RENDER_CHART, $imageTools);
+    }
+
+    public function test_redundant_caption_reply_triggers_analytical_synthesis_instead_of_duplicate_caption(): void
+    {
+        config([
+            'zalo_bot.charts_enabled' => true,
+            'zalo_bot.bi_enabled' => true,
+            'zalo_bot.bi_renderer.driver' => 'gd',
+        ]);
+
+        $user = $this->createMcpUser([], owner: true);
+        $this->linkUser($user, 'zuser_yon_dup');
+
+        $caption = 'Báo cáo tổng hợp Y Ơn (DA-2026-002) — Lũy kế đến 23/12/2026';
+        $analysisText = "📌 Điểm nhấn chính: Dự án Y Ơn (DA-2026-002) đạt lợi nhuận dự kiến 79.533.868 đ (biên 5,4%) trên HĐ 1.470.000.000 đ.\n\n📊 Phân tích trọng tâm:\n• Chi phí đã duyệt chiếm 81,9% giá trị HĐ (1.204.554.782 đ).\n• Nợ NTP và NCC còn lại 185.911.350 đ đang thu hẹp biên lợi nhuận.\n\n⚠️ Cảnh báo rủi ro:\n• Biên lợi nhuận dự kiến 5,4% khá mỏng, dễ chuyển lỗ nếu phát sinh thêm chi phí.\n\n🎯 Đề xuất hành động:\n• Kiểm soát chặt nghiệm thu NTP và chốt đối chiếu công nợ NCC ngay trong tuần.";
+
+        $sentMessages = [];
+        $sentPhotos = [];
+
+        Http::fake([
+            self::ANTHROPIC_URL => Http::sequence()
+                ->push([
+                    'id' => 'msg_yon_1',
+                    'type' => 'message',
+                    'role' => 'assistant',
+                    'stop_reason' => 'tool_use',
+                    'usage' => ['input_tokens' => 150, 'output_tokens' => 90],
+                    'content' => [
+                        [
+                            'type' => 'tool_use',
+                            'id' => 'toolu_yon_1',
+                            'name' => 'zalo_render_chart',
+                            'input' => [
+                                'chart_type' => 'bar',
+                                'title' => 'Dự án 49/29 Y Ơn (DA-2026-002): Lợi nhuận dự kiến so với hợp đồng',
+                                'unit' => 'VNĐ',
+                                'labels' => ['Giá trị HĐ', 'Chi phí đã duyệt', 'LN dự kiến'],
+                                'series' => [
+                                    ['name' => 'Giá trị', 'values' => [1470000000, 1204554782, 79533868]],
+                                ],
+                                'caption' => $caption,
+                            ],
+                        ],
+                    ],
+                ], 200)
+                // Round 2: Model mistakenly echoes the exact photo caption (reproducing the 15:22 bug)
+                ->push([
+                    'id' => 'msg_yon_2',
+                    'type' => 'message',
+                    'role' => 'assistant',
+                    'stop_reason' => 'end_turn',
+                    'usage' => ['input_tokens' => 220, 'output_tokens' => 25],
+                    'content' => [
+                        ['type' => 'text', 'text' => $caption],
+                    ],
+                ], 200)
+                // Round 3: Automatic 1-shot analytical synthesis triggered by redundant_caption_reply guard
+                ->push([
+                    'id' => 'msg_yon_3',
+                    'type' => 'message',
+                    'role' => 'assistant',
+                    'stop_reason' => 'end_turn',
+                    'usage' => ['input_tokens' => 260, 'output_tokens' => 140],
+                    'content' => [
+                        ['type' => 'text', 'text' => $analysisText],
+                    ],
+                ], 200),
+            'https://bot-api.zaloplatforms.com/*' => function (HttpClientRequest $req) use (&$sentMessages, &$sentPhotos) {
+                if (str_contains($req->url(), '/sendPhoto')) {
+                    $sentPhotos[] = $req->data();
+                } elseif (str_contains($req->url(), '/sendMessage')) {
+                    $sentMessages[] = (string) ($req->data()['text'] ?? '');
+                }
+
+                return Http::response(['ok' => true, 'result' => ['message_id' => 'zout_yon']], 200);
+            },
+        ]);
+
+        $job = new ProcessZaloBotUpdateJob($this->makePayload('Báo cáo tổng hợp dự án Y Ơn DA-2026-002 bằng biểu đồ', 'zuser_yon_dup'));
+        app()->call([$job, 'handle']);
+
+        /** @var ZaloMessage|null $assistantMsg */
+        $assistantMsg = ZaloMessage::query()
+            ->where('chat_id', self::CHAT_ID)
+            ->where('role', 'assistant')
+            ->latest('id')
+            ->first();
+
+        $this->assertInstanceOf(ZaloMessage::class, $assistantMsg);
+        if (! empty($assistantMsg->meta['attachments'][0]['uuid'])) {
+            $this->generatedChartPaths[] = storage_path('app/zalo_charts/'.$assistantMsg->meta['attachments'][0]['uuid'].'.png');
+        }
+
+        $this->assertCount(1, $sentPhotos);
+        $this->assertSame($caption, $sentPhotos[0]['caption'] ?? null);
+
+        // Final text bubble (after fast ack) MUST be the analytical commentary, NEVER the duplicate caption
+        $finalText = (string) end($sentMessages);
+        $this->assertNotSame($caption, $finalText);
+        $this->assertStringContainsString('Điểm nhấn chính', $finalText);
+        $this->assertStringContainsString('79.533.868 đ', $finalText);
+        $this->assertSame('final_synthesis:redundant_caption_reply', $assistantMsg->meta['recovery_mode'] ?? null);
+    }
+
+    public function test_bc_preset_command_sends_dashboard_photo_followed_by_cfo_commentary(): void
+    {
+        $user = $this->createMcpUser([], owner: true);
+        $this->linkUser($user, 'zuser_bc_commentary');
+
+        $caption = 'Báo cáo Tài chính Công ty — Tháng 12/2026';
+        $commentary = "📌 Điểm nhấn chính: Lợi nhuận ròng đạt 450.000.000 đ (biên 22,5%).\n\n📊 Phân tích trọng tâm:\n• Doanh thu kỳ: 2.000.000.000 đ.\n• Tổng chi phí: 1.550.000.000 đ.\n\n⚠️ Cảnh báo & lưu ý:\n• Tiếp tục theo dõi công nợ NCC & NTP.\n\n🎯 Đề xuất hành động:\n• Duy trì kỷ luật kiểm soát chi phí theo dự toán.";
+
+        $mockDispatcher = Mockery::mock(ZaloBiReportDispatcher::class);
+        $mockDispatcher->shouldReceive('canHandleCommand')->once()->with('/bc taichinh')->andReturn(true);
+        $mockDispatcher->shouldReceive('handleCommand')->once()->with('/bc taichinh', Mockery::type(User::class))->andReturn([
+            'type' => 'dashboard',
+            'caption' => $caption,
+            'commentary' => $commentary,
+            'attachment' => [
+                'type' => 'photo',
+                'url' => 'https://erp.test/api/zalo-bot/charts/test-bc-uuid',
+                'path' => '/tmp/test-bc-uuid.png',
+                'caption' => $caption,
+                'commentary' => $commentary,
+            ],
+            'spec' => ['title' => 'Báo cáo Tài chính Công ty'],
+        ]);
+        app()->instance(ZaloBiReportDispatcher::class, $mockDispatcher);
+
+        $events = [];
+        Http::fake([
+            'https://bot-api.zaloplatforms.com/*' => function (HttpClientRequest $req) use (&$events) {
+                if (str_contains($req->url(), '/sendPhoto')) {
+                    $events[] = ['method' => 'sendPhoto', 'caption' => (string) ($req->data()['caption'] ?? '')];
+                } elseif (str_contains($req->url(), '/sendMessage')) {
+                    $events[] = ['method' => 'sendMessage', 'text' => (string) ($req->data()['text'] ?? '')];
+                }
+
+                return Http::response(['ok' => true, 'result' => ['message_id' => 'zout_bc']], 200);
+            },
+        ]);
+
+        $job = new ProcessZaloBotUpdateJob($this->makePayload('/bc taichinh', 'zuser_bc_commentary'));
+        app()->call([$job, 'handle']);
+
+        $this->assertCount(2, $events);
+        $this->assertSame('sendPhoto', $events[0]['method']);
+        $this->assertSame($caption, $events[0]['caption']);
+        $this->assertSame('sendMessage', $events[1]['method']);
+        $this->assertSame($commentary, $events[1]['text']);
+        $this->assertNotSame($caption, $events[1]['text']);
+    }
+
+    public function test_sync_bi_skill_command_is_idempotent_and_routes_on_report_analytics_queries(): void
+    {
+        // 1. --dry-run does not create row
+        $dryExit = Artisan::call('zalo-bot:sync-bi-skill', ['--dry-run' => true]);
+        $this->assertSame(0, $dryExit);
+        $this->assertStringContainsString('[DRY-RUN]', Artisan::output());
+        $this->assertSame(0, ZaloBotRule::query()->where('title', ZaloBiSkillBlueprint::SKILL_TITLE)->count());
+
+        // 2. First real run creates skill
+        $exit1 = Artisan::call('zalo-bot:sync-bi-skill');
+        $this->assertSame(0, $exit1);
+        $this->assertSame(1, ZaloBotRule::query()->where('title', ZaloBiSkillBlueprint::SKILL_TITLE)->count());
+
+        // 3. Second run updates idempotently (no duplicates)
+        $exit2 = Artisan::call('zalo-bot:sync-bi-skill');
+        $this->assertSame(0, $exit2);
+        $this->assertSame(1, ZaloBotRule::query()->where('title', ZaloBiSkillBlueprint::SKILL_TITLE)->count());
+
+        /** @var ZaloBotRule $skill */
+        $skill = ZaloBotRule::query()->where('title', ZaloBiSkillBlueprint::SKILL_TITLE)->firstOrFail();
+        $this->assertSame('skill', $skill->type);
+        $this->assertSame('on_demand', $skill->scope);
+        $this->assertTrue($skill->is_active);
+
+        // 4. Skill router injects it for report_analytics / finance prompts and isolates it from general prompts
+        /** @var ZaloSkillRouterService $skillRouter */
+        $skillRouter = app(ZaloSkillRouterService::class);
+
+        $reportMatch = $skillRouter->selectForRequest(
+            userMessage: 'Báo cáo lợi nhuận dự án Y Ơn bằng biểu đồ',
+            profileName: 'report_analytics',
+            profileSkillTags: ['report', 'analytics', 'finance', 'chart']
+        );
+        $this->assertContains($skill->id, $reportMatch['injected_skill_ids']);
+        $this->assertStringContainsString('waterfall', $reportMatch['prompt']);
+        $this->assertStringContainsString('Điểm nhấn chính', $reportMatch['prompt']);
+
+        $generalIsolated = $skillRouter->selectForRequest(
+            userMessage: 'Xin chào buổi sáng',
+            profileName: 'general',
+            profileSkillTags: ['general']
+        );
+        $this->assertNotContains($skill->id, $generalIsolated['injected_skill_ids']);
     }
 }

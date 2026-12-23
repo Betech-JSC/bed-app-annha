@@ -100,8 +100,11 @@
         </template>
 
         <template v-if="column.dataIndex === 'remaining_amount'">
-          <div class="text-right font-semibold text-sm" :class="record.remaining_amount > 0 ? 'text-red-500' : 'text-emerald-600'">
-            {{ record.remaining_amount > 0 ? formatMoney(record.remaining_amount) : '0đ' }}
+          <div
+            class="text-right font-semibold text-sm"
+            :class="Number(record.remaining_amount || 0) < 0 ? 'text-red-600' : (Number(record.remaining_amount || 0) > 0 ? 'text-red-500' : 'text-emerald-600')"
+          >
+            {{ Number(record.remaining_amount || 0) === 0 ? '0đ' : formatMoney(record.remaining_amount) }}
           </div>
         </template>
 
@@ -349,8 +352,8 @@ const filterOption = (input, option) => option.label?.toLowerCase().includes(inp
 const formatMoney = (v) => {
   if (!v && v !== 0) return '0đ'
   const num = parseFloat(v)
-  if (num >= 1e9) return `${(num / 1e9).toFixed(1)} tỷ`
-  if (num >= 1e6) return `${(num / 1e6).toFixed(1)} tr`
+  if (Math.abs(num) >= 1e9) return `${(num / 1e9).toFixed(1)} tỷ`
+  if (Math.abs(num) >= 1e6) return `${(num / 1e6).toFixed(1)} tr`
   return new Intl.NumberFormat('vi-VN').format(num) + 'đ'
 }
 

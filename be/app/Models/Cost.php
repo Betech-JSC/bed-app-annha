@@ -459,7 +459,8 @@ class Cost extends Model
     }
 
     /**
-     * Cập nhật trạng thái và tiến độ của nhà thầu phụ khi chi phí được duyệt
+     * Cập nhật trạng thái và tiến độ của nhà thầu phụ khi chi phí được duyệt.
+     * Single source of truth cho total_paid là bảng subcontractor_payments (status = 'paid').
      */
     protected function updateSubcontractorStatus(): void
     {
@@ -467,44 +468,17 @@ class Cost extends Model
             return;
         }
 
-        $subcontractor = $this->subcontractor;
+        $subcontractor = Subcontractor::find($this->subcontractor_id);
         if (!$subcontractor) {
             return;
         }
 
-        // Tính tổng số tiền đã thanh toán từ các chi phí đã được duyệt
-        $totalPaidFromCosts = Cost::where('subcontractor_id', $subcontractor->id)
-            ->where('status', 'approved')
-            ->sum('amount');
-
-        // Cập nhật total_paid
-        $subcontractor->total_paid = $totalPaidFromCosts;
-
-        // Cập nhật payment_status dựa trên total_paid
-        if ($subcontractor->total_paid >= $subcontractor->total_quote) {
-            $subcontractor->payment_status = 'completed';
-        } elseif ($subcontractor->total_paid > 0) {
-            $subcontractor->payment_status = 'partial';
-        } else {
-            $subcontractor->payment_status = 'pending';
-        }
-
-        // Cập nhật progress_status
-        // Nếu chưa có progress_status hoặc đang ở not_started, chuyển sang in_progress khi có chi phí được duyệt
-        if ($subcontractor->progress_status === 'not_started' || !$subcontractor->progress_status) {
+        // Cập nhật progress_status trước khi tính toán lại tài chính
+        if ($this->status === 'approved' && ($subcontractor->progress_status === 'not_started' || !$subcontractor->progress_status)) {
             $subcontractor->progress_status = 'in_progress';
         }
 
-        // Nếu đã thanh toán đủ (>= 100%), có thể đánh dấu là completed
-        // Nhưng cần kiểm tra thêm progress_end_date để chắc chắn
-        if ($subcontractor->payment_status === 'completed' && 
-            $subcontractor->progress_status !== 'completed' &&
-            $subcontractor->progress_end_date && 
-            now()->toDateString() >= $subcontractor->progress_end_date->toDateString()) {
-            $subcontractor->progress_status = 'completed';
-        }
-
-        $subcontractor->save();
+        $subcontractor->recalculateFinancials();
     }
 
     /**
@@ -683,6 +657,12 @@ class Cost extends Model
         });
 
         static::saved(function ($cost) {
+            // Đồng bộ trạng thái về Phiếu thanh toán thầu phụ TRƯỚC khi trigger side effects
+            // để Subcontractor::recalculateFinancials() đọc đúng trạng thái mới nhất (tránh cộng trùng)
+            if ($cost->subcontractor_payment_id) {
+                $cost->syncToSubcontractorPayment();
+            }
+
             // Cập nhật budget và side effects khi trạng thái thay đổi
             if ($cost->wasChanged('status') || ($cost->wasRecentlyCreated && $cost->status === 'approved')) {
                 if ($cost->status === 'approved') {
@@ -707,11 +687,6 @@ class Cost extends Model
             // Đồng bộ trạng thái về Phiếu vật tư nếu có liên kết
             if ($cost->material_bill_id) {
                 $cost->syncToMaterialBill();
-            }
-
-            // Đồng bộ trạng thái về Phiếu thanh toán thầu phụ nếu có liên kết
-            if ($cost->subcontractor_payment_id) {
-                $cost->syncToSubcontractorPayment();
             }
 
             // Ngắt đồng bộ ngược về AdditionalCost vì hai luồng Chi phí và Phát sinh hợp đồng tách biệt hoàn toàn
@@ -815,18 +790,14 @@ class Cost extends Model
                 $payment->approved_at = $payment->approved_at ?: $this->management_approved_at;
                 $payment->paid_by = $this->accountant_approved_by;
                 $payment->paid_at = $this->accountant_approved_at;
-                
-                // Cập nhật công nợ nhà thầu phụ (nếu có logic recordPayment)
-                if ($payment->subcontractor && method_exists($payment->subcontractor, 'recordPayment')) {
-                    $payment->subcontractor->recordPayment($payment->amount);
-                }
             } elseif ($this->status === 'rejected') {
                 $payment->rejected_by = $this->management_approved_by ?: $this->accountant_approved_by;
                 $payment->rejected_at = now();
                 $payment->rejection_reason = $this->rejected_reason;
             }
-            
+
             $payment->save(['timestamps' => false]);
+            $payment->subcontractor?->recalculateFinancials();
         }
     }
 

@@ -266,4 +266,90 @@ class ZaloFastAckAndScheduledReportsTest extends McpTestCase
         $this->assertSame(0, $exitSecond);
         $this->assertCount(1, $zaloDelivered); // Still 1 — no duplicate send!
     }
+
+    public function test_scheduled_report_sends_bi_photo_when_bi_enabled_even_if_charts_enabled_is_false(): void
+    {
+        config([
+            'zalo_bot.charts_enabled' => false,
+            'zalo_bot.bi_enabled' => true,
+            'zalo_bot.bi_renderer.driver' => 'gd',
+        ]);
+
+        $owner = $this->createMcpUser(['name' => 'GĐ Tài Chính', 'owner' => true]);
+
+        ZaloScheduledReport::query()->create([
+            'user_id' => $owner->id,
+            'zalo_chat_id' => 'zalo_bi_sched_chat',
+            'name' => 'Báo cáo BI định kỳ',
+            'report_type' => ZaloScheduledReport::REPORT_TYPE_CUSTOM_PROMPT,
+            'custom_prompt' => 'Vẽ báo cáo tổng quan tài chính bằng biểu đồ',
+            'cron_expression' => '* * * * *',
+            'timezone' => 'Asia/Ho_Chi_Minh',
+            'is_active' => true,
+        ]);
+
+        $sentPhotos = [];
+        $sentMessages = [];
+
+        Http::swap(new HttpClientFactory());
+        Http::fake([
+            self::ANTHROPIC_URL => Http::sequence()
+                ->push([
+                    'id' => 'msg_sched_bi_1',
+                    'type' => 'message',
+                    'role' => 'assistant',
+                    'stop_reason' => 'tool_use',
+                    'usage' => ['input_tokens' => 150, 'output_tokens' => 80],
+                    'content' => [
+                        [
+                            'type' => 'tool_use',
+                            'id' => 'toolu_sched_bi_1',
+                            'name' => 'zalo_render_bi_dashboard',
+                            'input' => [
+                                'custom_spec' => [
+                                    'title' => 'Tổng quan Tài chính Định kỳ',
+                                    'period_label' => 'Tháng 12/2026',
+                                    'charts' => [
+                                        [
+                                            'type' => 'bar',
+                                            'title' => 'Doanh thu vs Chi phí',
+                                            'unit' => 'VNĐ',
+                                            'labels' => ['Doanh thu', 'Chi phí'],
+                                            'series' => [
+                                                ['name' => 'Giá trị', 'data' => [1000000000, 750000000]],
+                                            ],
+                                        ],
+                                    ],
+                                ],
+                            ],
+                        ],
+                    ],
+                ], 200)
+                ->push([
+                    'id' => 'msg_sched_bi_2',
+                    'type' => 'message',
+                    'role' => 'assistant',
+                    'stop_reason' => 'end_turn',
+                    'usage' => ['input_tokens' => 210, 'output_tokens' => 90],
+                    'content' => [
+                        ['type' => 'text', 'text' => '📌 Điểm nhấn chính: Lợi nhuận đạt 250.000.000 đ (biên 25%).'],
+                    ],
+                ], 200),
+            'https://bot-api.zaloplatforms.com/*' => function (HttpClientRequest $req) use (&$sentPhotos, &$sentMessages) {
+                if (str_contains($req->url(), '/sendPhoto')) {
+                    $sentPhotos[] = $req->data();
+                } elseif (str_contains($req->url(), '/sendMessage')) {
+                    $sentMessages[] = (string) ($req->data()['text'] ?? '');
+                }
+
+                return Http::response(['ok' => true], 200);
+            },
+        ]);
+
+        $exit = Artisan::call('zalo-bot:send-scheduled-reports');
+        $this->assertSame(0, $exit);
+        $this->assertCount(1, $sentPhotos);
+        $this->assertCount(1, $sentMessages);
+        $this->assertStringContainsString('Điểm nhấn chính', $sentMessages[0]);
+    }
 }

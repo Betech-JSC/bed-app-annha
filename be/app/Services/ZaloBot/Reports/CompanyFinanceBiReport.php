@@ -166,10 +166,14 @@ class CompanyFinanceBiReport
                 'delta_pct' => $profitDelta['delta_pct'],
                 'trend' => $profitDelta['trend'],
                 'good_direction' => 'up',
+                'highlight' => ! $includePayables,
+                'status_label' => $current['net_profit'] < 0 ? 'Lỗ ròng' : ($current['net_margin'] >= 15 ? 'Hiệu quả tốt' : ($current['net_margin'] >= 8 ? 'Cần tối ưu' : 'Biên mỏng')),
+                'status_tone' => $current['net_profit'] < 0 ? 'negative' : ($current['net_margin'] >= 15 ? 'positive' : 'warning'),
             ],
         ];
 
         if ($includePayables) {
+            $projectedMargin = $current['revenue'] > 0 ? round(($projectedProfit / $current['revenue']) * 100, 1) : 0.0;
             $kpis[] = [
                 'label' => 'Nợ phải trả NCC',
                 'value' => BiFormattingHelper::formatVnd($supplierDebt),
@@ -191,11 +195,15 @@ class CompanyFinanceBiReport
             $kpis[] = [
                 'label' => 'Lợi nhuận dự kiến',
                 'value' => BiFormattingHelper::formatVnd($projectedProfit),
-                'unit' => 'Sau nợ NCC & NTP',
+                'unit' => 'Biên dự kiến: ' . BiFormattingHelper::formatPercent($projectedMargin),
+                'subvalue' => 'Sau trừ nợ NCC & NTP: ' . BiFormattingHelper::formatVnd($totalPayables),
                 'delta' => 'Nợ phải chi: ' . BiFormattingHelper::formatVnd($totalPayables),
-                'delta_pct' => null,
+                'delta_pct' => $projectedMargin,
                 'trend' => $projectedProfit >= 0 ? 'up' : 'down',
                 'good_direction' => 'up',
+                'highlight' => true,
+                'status_label' => $projectedProfit < 0 ? 'Âm sau công nợ' : ($projectedMargin >= 12 ? 'An toàn' : 'Biên mỏng'),
+                'status_tone' => $projectedProfit < 0 ? 'negative' : ($projectedMargin >= 12 ? 'positive' : 'warning'),
             ];
         } else {
             $kpis[] = [
@@ -206,6 +214,8 @@ class CompanyFinanceBiReport
                 'delta_pct' => $marginDiff,
                 'trend' => abs($marginDiff) < 0.05 ? 'neutral' : ($marginDiff > 0 ? 'up' : 'down'),
                 'good_direction' => 'up',
+                'status_label' => $current['net_margin'] >= 15 ? 'Tốt' : ($current['net_margin'] >= 8 ? 'Ổn định' : 'Biên mỏng'),
+                'status_tone' => $current['net_margin'] >= 15 ? 'positive' : ($current['net_margin'] >= 8 ? 'neutral' : 'warning'),
             ];
         }
 
@@ -276,11 +286,18 @@ class CompanyFinanceBiReport
                 $projectedProfit,
             ];
             $payablesUnit = BiFormattingHelper::chooseChartUnit($payablesRaw);
-            $charts[] = [
-                'title' => 'Lợi nhuận dự kiến sau công nợ NCC & NTP',
-                'type' => 'bar',
+            $waterfallChart = [
+                'title' => 'Cầu Lợi nhuận dự kiến sau công nợ NCC & NTP',
+                'type' => 'waterfall',
                 'unit' => $payablesUnit['unit'],
                 'labels' => ['Doanh thu', 'Chi phí', 'Nợ NCC', 'Nợ NTP', 'LN dự kiến'],
+                'items' => [
+                    ['label' => 'Doanh thu', 'value' => $current['revenue'], 'kind' => 'start'],
+                    ['label' => 'Chi phí', 'value' => -$current['total_costs'], 'kind' => 'decrease'],
+                    ['label' => 'Nợ NCC', 'value' => -$supplierDebt, 'kind' => 'decrease'],
+                    ['label' => 'Nợ NTP', 'value' => -$subcontractorDebt, 'kind' => 'decrease'],
+                    ['label' => 'LN dự kiến', 'value' => $projectedProfit, 'kind' => 'total'],
+                ],
                 'series' => [
                     [
                         'name' => 'Giá trị',
@@ -289,6 +306,7 @@ class CompanyFinanceBiReport
                     ],
                 ],
             ];
+            array_unshift($charts, $waterfallChart);
         }
 
         // Table rows
@@ -377,12 +395,33 @@ class CompanyFinanceBiReport
             ];
         }
 
+        // Executive callout banner
+        if ($includePayables) {
+            $projMargin = $current['revenue'] > 0 ? round(($projectedProfit / $current['revenue']) * 100, 1) : 0.0;
+            $calloutTone = $projectedProfit < 0 ? 'negative' : ($projMargin >= 12 ? 'positive' : 'warning');
+            $calloutText = $projectedProfit < 0
+                ? 'Lợi nhuận dự kiến âm ' . BiFormattingHelper::formatVnd($projectedProfit) . ' sau khi trừ công nợ NCC & NTP (' . BiFormattingHelper::formatVnd($totalPayables) . '). Cần rà soát thu hồi công nợ và chi phí ngay.'
+                : 'Lợi nhuận dự kiến đạt ' . BiFormattingHelper::formatVnd($projectedProfit) . ' (biên ' . BiFormattingHelper::formatPercent($projMargin) . ') sau khi trừ ' . BiFormattingHelper::formatVnd($totalPayables) . ' nợ NCC & NTP.';
+        } else {
+            $calloutTone = $current['net_profit'] < 0 ? 'negative' : ($current['net_margin'] >= 15 ? 'positive' : 'warning');
+            $calloutText = $current['net_profit'] < 0
+                ? 'Lợi nhuận ròng kỳ này âm ' . BiFormattingHelper::formatVnd($current['net_profit']) . ' (Doanh thu ' . BiFormattingHelper::formatVnd($current['revenue']) . ' vs Chi phí ' . BiFormattingHelper::formatVnd($current['total_costs']) . ').'
+                : 'Lợi nhuận ròng đạt ' . BiFormattingHelper::formatVnd($current['net_profit']) . ' với biên ' . BiFormattingHelper::formatPercent($current['net_margin']) . ' (' . $profitDelta['pct_label'] . ' so với kỳ trước).';
+        }
+
         return [
             'title' => $title,
             'subtitle' => $subtitle,
             'caption' => $caption,
             'period_label' => $period['comparison_label'],
+            'scope_badge' => $project !== null ? "Dự án {$project->code}" : ($isGlobal ? 'Toàn công ty' : count($projectIds) . ' dự án'),
+            'theme' => (string) config('zalo_bot.bi_renderer.theme', 'executive_light'),
             'layout' => 'mobile_portrait',
+            'callout' => [
+                'tone' => $calloutTone,
+                'title' => 'Tóm tắt điều hành',
+                'text' => $calloutText,
+            ],
             'kpis' => $kpis,
             'charts' => $charts,
             'table' => [

@@ -29,11 +29,13 @@
           </div>
           <a-tag color="blue" class="rounded-full text-xs m-0">{{ data.subcontractor.projects_count }} công trình</a-tag>
         </div>
-        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 border-t border-white/15 pt-3 mt-3">
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 border-t border-white/15 pt-3 mt-3">
           <div><div class="text-[11px] text-blue-200">Tổng hợp đồng</div><div class="text-base font-bold text-white">{{ fmtVal(data.subcontractor.total_quote) }}</div></div>
-          <div><div class="text-[11px] text-blue-200">Tổng tạm ứng</div><div class="text-base font-bold text-sky-300">{{ fmtVal(data.subcontractor.total_advance) }}</div></div>
           <div><div class="text-[11px] text-blue-200">Tổng đã thanh toán</div><div class="text-base font-bold text-emerald-400">{{ fmtVal(data.subcontractor.total_paid) }}</div></div>
-          <div><div class="text-[11px] text-blue-200">Tổng công nợ còn lại</div><div class="text-base font-bold text-amber-300">{{ fmtVal(data.subcontractor.remaining_amount) }}</div></div>
+          <div>
+            <div class="text-[11px] text-blue-200">Tổng công nợ còn lại</div>
+            <div class="text-base font-bold" :class="Number(data.subcontractor.remaining_amount || 0) < 0 ? 'text-rose-300' : 'text-amber-300'">{{ fmtVal(data.subcontractor.remaining_amount) }}</div>
+          </div>
         </div>
       </div>
 
@@ -81,22 +83,27 @@
           </div>
 
           <!-- Chỉ số tài chính riêng của công trình -->
-          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-center">
             <div class="bg-blue-50/70 p-2.5 rounded-xl border border-blue-100">
               <div class="text-[10px] text-blue-500 font-bold uppercase">Giá trị HĐ</div>
               <div class="text-xs font-bold text-blue-700 mt-0.5">{{ fmtVal(item.total_quote) }}</div>
-            </div>
-            <div class="bg-sky-50/70 p-2.5 rounded-xl border border-sky-100">
-              <div class="text-[10px] text-sky-600 font-bold uppercase">Tạm ứng</div>
-              <div class="text-xs font-bold text-sky-700 mt-0.5">{{ fmtVal(item.advance_amount) }}</div>
             </div>
             <div class="bg-emerald-50/70 p-2.5 rounded-xl border border-emerald-100">
               <div class="text-[10px] text-emerald-600 font-bold uppercase">Đã thanh toán</div>
               <div class="text-xs font-bold text-emerald-700 mt-0.5">{{ fmtVal(item.total_paid) }}</div>
             </div>
-            <div class="bg-amber-50/70 p-2.5 rounded-xl border border-amber-100">
-              <div class="text-[10px] text-amber-600 font-bold uppercase">Công nợ còn lại</div>
-              <div class="text-xs font-bold text-amber-700 mt-0.5">{{ fmtVal(item.remaining_amount) }}</div>
+            <div
+              class="p-2.5 rounded-xl border"
+              :class="Number(item.remaining_amount || 0) < 0 ? 'bg-red-50/70 border-red-200' : 'bg-amber-50/70 border-amber-100'"
+            >
+              <div
+                class="text-[10px] font-bold uppercase"
+                :class="Number(item.remaining_amount || 0) < 0 ? 'text-red-500' : 'text-amber-600'"
+              >Công nợ còn lại</div>
+              <div
+                class="text-xs font-bold mt-0.5"
+                :class="Number(item.remaining_amount || 0) < 0 ? 'text-red-600' : 'text-amber-700'"
+              >{{ fmtVal(item.remaining_amount) }}</div>
               <div v-if="item.pending_amount > 0" class="text-[10px] text-orange-500 mt-0.5">Chờ duyệt: {{ fmtVal(item.pending_amount) }}</div>
             </div>
           </div>

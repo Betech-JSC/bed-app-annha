@@ -10,6 +10,7 @@ use App\Mcp\Servers\ErpMcpServer;
 use App\Mcp\Support\McpContext;
 use App\Models\User;
 use App\Models\ZaloPendingAction;
+use App\Services\ZaloBot\Reports\ZaloBiCommentaryService;
 use App\Services\ZaloBot\Reports\ZaloBiReportDispatcher;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
@@ -31,7 +32,8 @@ class ZaloMcpToolBridgeService
         private readonly ?ZaloChartGeneratorService $chartGenerator = null,
         private readonly ?ZaloUserPreferenceService $userPreferenceService = null,
         private readonly ?ZaloBiRendererService $biRenderer = null,
-        private readonly ?ZaloBiReportDispatcher $biReportDispatcher = null
+        private readonly ?ZaloBiReportDispatcher $biReportDispatcher = null,
+        private readonly ?ZaloBiCommentaryService $biCommentaryService = null
     ) {
     }
     /**
@@ -194,12 +196,12 @@ class ZaloMcpToolBridgeService
                 if ($dryRunResult['is_error']) {
                     return [
                         'is_error' => true,
-                        'content' => $dryRunResult['content'],
+                        'content' => $this->truncateToolResult($dryRunResult['content'], $toolName),
                         'pending_action' => null,
                     ];
                 }
 
-                $previewText = $dryRunResult['content'];
+                $previewText = $this->truncateToolResult($dryRunResult['content'], $toolName);
             } else {
                 $previewText = 'Xem trước thao tác (công cụ không hỗ trợ dry_run): '
                     .json_encode($input, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
@@ -260,10 +262,35 @@ class ZaloMcpToolBridgeService
 
         return [
             'is_error' => $result['is_error'],
-            'content' => $result['content'],
+            'content' => $this->truncateToolResult($result['content'], $toolName),
             'pending_action' => null,
             'attachment' => null,
         ];
+    }
+
+    public function truncateToolResult(string $content, string $toolName = ''): string
+    {
+        $maxChars = max(1000, (int) config('zalo_bot.max_tool_result_chars', 24000));
+        $originalLength = mb_strlen($content, 'UTF-8');
+
+        if ($originalLength <= $maxChars) {
+            return $content;
+        }
+
+        $omittedChars = $originalLength - $maxChars;
+        $notice = "\n\n... [Dữ liệu từ công cụ"
+            .($toolName !== '' ? " `{$toolName}`" : '')
+            ." đã được rút gọn bớt {$omittedChars} ký tự (tổng {$originalLength} ký tự, giới hạn {$maxChars} ký tự) để tránh quá tải ngữ cảnh. Hãy tóm tắt theo các hạng mục tiêu biểu hoặc gọi lại với bộ lọc hẹp hơn.]";
+
+        $headBudget = max(500, $maxChars - mb_strlen($notice, 'UTF-8'));
+        $head = rtrim(mb_substr($content, 0, $headBudget, 'UTF-8'));
+
+        $lastNewline = mb_strrpos($head, "\n", 0, 'UTF-8');
+        if ($lastNewline !== false && $lastNewline >= (int) ($headBudget * 0.85)) {
+            $head = rtrim(mb_substr($head, 0, $lastNewline, 'UTF-8'));
+        }
+
+        return $head.$notice;
     }
 
     /**
@@ -408,19 +435,72 @@ class ZaloMcpToolBridgeService
                 $spec['values'] = $input['values'];
             }
 
-            $chart = $this->chartGenerator()->generate($spec);
+            $useExecutiveBi = config('zalo_bot.bi_enabled', true) !== false
+                && strtolower(trim((string) config('zalo_bot.bi_renderer.driver', 'playwright'))) !== 'gd';
+
             $caption = trim((string) ($input['caption'] ?? ''));
             if ($caption === '' && trim($spec['title']) !== '') {
                 $caption = trim($spec['title']);
             }
 
-            $attachment = [
-                'type' => 'photo',
-                'uuid' => $chart['uuid'],
-                'url' => $chart['url'],
-                'path' => $chart['path'],
-                'caption' => $caption !== '' ? $caption : null,
+            $commentarySpec = [
+                'title' => $spec['title'] !== '' ? $spec['title'] : 'Biểu đồ báo cáo',
+                'subtitle' => $spec['subtitle'],
+                'period_label' => $spec['subtitle'] !== '' ? $spec['subtitle'] : ('Tính đến '.now('Asia/Ho_Chi_Minh')->format('d/m/Y')),
+                'kpis' => $this->deriveKpisFromSimpleChartSpec($spec),
+                'charts' => [
+                    [
+                        'type' => $spec['type'],
+                        'title' => $spec['title'] !== '' ? $spec['title'] : 'Biểu đồ số liệu',
+                        'unit' => $spec['unit'],
+                        'labels' => $spec['labels'],
+                        'series' => $this->normalizeSeriesForBiDashboard($spec),
+                    ],
+                ],
             ];
+
+            $driver = 'gd';
+            $width = null;
+            $height = null;
+
+            if ($useExecutiveBi) {
+                $biSpec = array_merge($commentarySpec, [
+                    'layout' => (string) config('zalo_bot.bi_renderer.default_layout', 'mobile_portrait'),
+                    'theme' => (string) config('zalo_bot.bi_renderer.theme', 'executive_light'),
+                ]);
+
+                $render = $this->biRenderer()->renderDashboard($biSpec);
+                if (! ($render['success'] ?? false)) {
+                    throw new InvalidArgumentException((string) ($render['error'] ?? 'Không thể kết xuất biểu đồ Power BI.'));
+                }
+
+                $driver = (string) ($render['driver'] ?? 'playwright');
+                if ($caption === '') {
+                    $caption = trim((string) ($render['caption'] ?? $spec['title']));
+                }
+
+                $attachment = [
+                    'type' => 'photo',
+                    'uuid' => (string) ($render['uuid'] ?? ''),
+                    'url' => (string) ($render['url'] ?? ''),
+                    'path' => (string) ($render['path'] ?? ''),
+                    'caption' => $caption !== '' ? $caption : null,
+                    'commentary' => $this->biCommentaryService()->buildGenericFromSpec($commentarySpec),
+                ];
+            } else {
+                $chart = $this->chartGenerator()->generate($spec);
+                $width = $chart['width'];
+                $height = $chart['height'];
+
+                $attachment = [
+                    'type' => 'photo',
+                    'uuid' => $chart['uuid'],
+                    'url' => $chart['url'],
+                    'path' => $chart['path'],
+                    'caption' => $caption !== '' ? $caption : null,
+                    'commentary' => $this->biCommentaryService()->buildGenericFromSpec($commentarySpec),
+                ];
+            }
 
             $publicAttachment = [
                 'type' => $attachment['type'],
@@ -431,11 +511,14 @@ class ZaloMcpToolBridgeService
 
             $payload = [
                 'ok' => true,
+                'driver' => $driver,
                 'attachment' => $publicAttachment,
-                'width' => $chart['width'],
-                'height' => $chart['height'],
-                'note' => 'Ảnh biểu đồ đã được tạo và sẽ tự động gửi qua Zalo. KHÔNG viết phân tích hay nhận xét nghiệp vụ — chỉ trả lời DUY NHẤT 1 dòng chú thích ngắn gọn.',
+                'note' => 'Ảnh biểu đồ đã được tạo và sẽ tự động gửi kèm chú thích ảnh qua Zalo. Bây giờ hãy viết phần PHÂN TÍCH & NHẬN XÉT ĐIỀU HÀNH ngắn gọn bên dưới (văn bản thuần, KHÔNG dùng bảng Markdown, <= 1.200 ký tự) gồm: 📌 Điểm nhấn chính, 📊 Phân tích trọng tâm, ⚠️ Cảnh báo rủi ro, 🎯 Đề xuất hành động. TUYỆT ĐỐI KHÔNG lặp lại dòng tiêu đề/chú thích ảnh.',
             ];
+            if ($width !== null && $height !== null) {
+                $payload['width'] = $width;
+                $payload['height'] = $height;
+            }
 
             $encoded = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
 
@@ -544,7 +627,7 @@ class ZaloMcpToolBridgeService
                     ],
                     'custom_spec' => [
                         'type' => 'object',
-                        'description' => 'Chế độ 2: đặc tả Power BI Dashboard tùy chỉnh cho yêu cầu ad-hoc không thuộc 6 preset.',
+                        'description' => 'Chế độ 2: đặc tả Power BI Dashboard điều hành tùy chỉnh cho yêu cầu ad-hoc không thuộc 6 preset.',
                         'properties' => [
                             'title' => [
                                 'type' => 'string',
@@ -556,30 +639,122 @@ class ZaloMcpToolBridgeService
                             ],
                             'period_label' => [
                                 'type' => 'string',
-                                'description' => 'Nhãn kỳ báo cáo hiển thị trên header (VD: "Tháng 12/2026").',
+                                'description' => 'Nhãn kỳ báo cáo hiển thị trên header (VD: "Tháng 12/2026" hoặc "Lũy kế đến 23/12/2026").',
+                            ],
+                            'theme' => [
+                                'type' => 'string',
+                                'enum' => ['executive_light', 'executive_dark'],
+                                'description' => 'Giao diện hiển thị: "executive_light" (mặc định) hoặc "executive_dark".',
+                            ],
+                            'scope_badge' => [
+                                'type' => 'string',
+                                'description' => 'Nhãn phạm vi ngắn hiển thị trên header (VD: "Dự án DA-2026-002" hoặc "Toàn công ty").',
                             ],
                             'layout' => [
                                 'type' => 'string',
                                 'enum' => ['mobile_portrait', 'landscape'],
                                 'description' => 'Bố cục dashboard: "mobile_portrait" (mặc định, tối ưu xem trên điện thoại) hoặc "landscape".',
                             ],
+                            'callout' => [
+                                'type' => 'object',
+                                'description' => 'Hộp kết luận điều hành nổi bật đầu dashboard.',
+                                'properties' => [
+                                    'tone' => [
+                                        'type' => 'string',
+                                        'enum' => ['info', 'positive', 'warning', 'negative'],
+                                    ],
+                                    'title' => ['type' => 'string'],
+                                    'text' => ['type' => 'string'],
+                                ],
+                                'required' => ['text'],
+                            ],
                             'kpis' => [
                                 'type' => 'array',
-                                'description' => 'Danh sách thẻ KPI nổi bật (label, value, delta, trend, tone).',
+                                'description' => 'Danh sách 2–6 thẻ KPI nổi bật.',
                                 'items' => [
                                     'type' => 'object',
+                                    'properties' => [
+                                        'label' => ['type' => 'string'],
+                                        'value' => ['type' => 'string'],
+                                        'unit' => ['type' => 'string'],
+                                        'subvalue' => ['type' => 'string'],
+                                        'delta' => ['type' => 'string'],
+                                        'delta_pct' => ['type' => 'number'],
+                                        'trend' => ['type' => 'string', 'enum' => ['up', 'down', 'neutral']],
+                                        'good_direction' => ['type' => 'string', 'enum' => ['up', 'down']],
+                                        'highlight' => ['type' => 'boolean'],
+                                        'status_label' => ['type' => 'string'],
+                                        'status_tone' => ['type' => 'string', 'enum' => ['positive', 'warning', 'negative', 'neutral']],
+                                        'progress' => ['type' => 'number'],
+                                        'target_label' => ['type' => 'string'],
+                                    ],
+                                    'required' => ['label', 'value'],
                                 ],
                             ],
                             'charts' => [
                                 'type' => 'array',
-                                'description' => 'Danh sách cấu hình biểu đồ (type, title, labels, series, unit...).',
+                                'description' => 'Danh sách 1–2 biểu đồ executive. Dùng waterfall cho cầu lợi nhuận/P&L, bullet cho KPI/dự toán vs mục tiêu, donut_kpi cho cơ cấu chi phí, combo cho xu hướng, horizontal_bar cho xếp hạng Top.',
                                 'items' => [
                                     'type' => 'object',
+                                    'properties' => [
+                                        'type' => [
+                                            'type' => 'string',
+                                            'enum' => ['waterfall', 'bullet', 'donut_kpi', 'combo', 'grouped_bar', 'stacked_bar', 'horizontal_bar', 'bar', 'line', 'donut', 'pie', 'gauge'],
+                                        ],
+                                        'title' => ['type' => 'string'],
+                                        'unit' => ['type' => 'string'],
+                                        'labels' => [
+                                            'type' => 'array',
+                                            'items' => ['type' => 'string'],
+                                        ],
+                                        'series' => [
+                                            'type' => 'array',
+                                            'items' => [
+                                                'type' => 'object',
+                                                'properties' => [
+                                                    'name' => ['type' => 'string'],
+                                                    'type' => ['type' => 'string', 'enum' => ['bar', 'line']],
+                                                    'color' => ['type' => 'string'],
+                                                    'data' => [
+                                                        'type' => 'array',
+                                                        'items' => ['type' => 'number'],
+                                                    ],
+                                                ],
+                                                'required' => ['name', 'data'],
+                                            ],
+                                        ],
+                                        'items' => [
+                                            'type' => 'array',
+                                            'description' => 'Dùng cho waterfall ({label, value, kind: start|increase|decrease|total}) hoặc bullet ({label, actual, target, max, unit, thresholds}).',
+                                            'items' => ['type' => 'object'],
+                                        ],
+                                        'center_label' => ['type' => 'string'],
+                                        'center_value' => ['type' => 'string'],
+                                        'benchmark' => [
+                                            'type' => 'object',
+                                            'properties' => [
+                                                'value' => ['type' => 'number'],
+                                                'label' => ['type' => 'string'],
+                                            ],
+                                        ],
+                                    ],
+                                    'required' => ['type', 'title'],
                                 ],
                             ],
                             'table' => [
                                 'type' => 'object',
-                                'description' => 'Bảng dữ liệu chi tiết (title, headers, rows, summary_row).',
+                                'description' => 'Bảng số liệu chính xác VNĐ.',
+                                'properties' => [
+                                    'title' => ['type' => 'string'],
+                                    'headers' => ['type' => 'array', 'items' => ['type' => 'string']],
+                                    'alignments' => ['type' => 'array', 'items' => ['type' => 'string']],
+                                    'rows' => [
+                                        'type' => 'array',
+                                        'items' => ['type' => 'array', 'items' => ['type' => 'string']],
+                                    ],
+                                    'summary_row' => ['type' => 'array', 'items' => ['type' => 'string']],
+                                ],
+                                'required' => ['headers', 'rows'],
                             ],
                         ],
                     ],
@@ -683,14 +858,25 @@ class ZaloMcpToolBridgeService
                     $caption = $presetCaption !== '' ? $presetCaption : $specTitle;
                 }
 
+                $spec = is_array($preset['spec'] ?? null) ? $preset['spec'] : [];
+                $commentary = trim((string) ($preset['commentary'] ?? ''));
+                if ($commentary === '' && $spec !== []) {
+                    $commentary = $this->biCommentaryService()->buildForSpec($reportType, $spec);
+                }
+                $reportSummary = $this->buildCompactReportSummary($spec);
+
                 $attachment = [
                     'type' => 'photo',
                     'uuid' => (string) ($rawAttachment['uuid'] ?? $render['uuid'] ?? ''),
                     'url' => (string) ($rawAttachment['url'] ?? $render['url'] ?? ''),
                     'path' => (string) ($rawAttachment['path'] ?? $render['path'] ?? ''),
                     'caption' => $caption !== '' ? $caption : null,
+                    'commentary' => $commentary !== '' ? $commentary : null,
                 ];
             } else {
+                if (! isset($customSpec['theme']) || trim((string) $customSpec['theme']) === '') {
+                    $customSpec['theme'] = (string) config('zalo_bot.bi_renderer.theme', 'executive_light');
+                }
                 $render = $this->biRenderer()->renderDashboard($customSpec);
                 if (! ($render['success'] ?? false)) {
                     return [
@@ -706,12 +892,16 @@ class ZaloMcpToolBridgeService
                     $caption = trim((string) ($render['caption'] ?? $customSpec['title'] ?? 'Báo cáo Power BI'));
                 }
 
+                $commentary = $this->biCommentaryService()->buildGenericFromSpec($customSpec);
+                $reportSummary = $this->buildCompactReportSummary($customSpec);
+
                 $attachment = [
                     'type' => 'photo',
                     'uuid' => (string) ($render['uuid'] ?? ''),
                     'url' => (string) ($render['url'] ?? ''),
                     'path' => (string) ($render['path'] ?? ''),
                     'caption' => $caption !== '' ? $caption : null,
+                    'commentary' => $commentary !== '' ? $commentary : null,
                 ];
             }
 
@@ -737,7 +927,8 @@ class ZaloMcpToolBridgeService
                 'driver' => $driver,
                 '_zalo_attachment' => $publicAttachment,
                 'caption' => $caption,
-                'note' => 'Ảnh Power BI Dashboard đã được tạo và sẽ tự động gửi qua Zalo. TUYỆT ĐỐI KHÔNG viết phân tích, nhận xét hay khuyến nghị nghiệp vụ — chỉ trả lời DUY NHẤT 1 dòng chú thích ngắn gọn.',
+                'report_summary' => $reportSummary,
+                'note' => 'Ảnh Power BI Dashboard đã được tạo và sẽ tự động gửi kèm chú thích ảnh qua Zalo. Dựa trên `report_summary` và dữ liệu ERP, hãy viết phần PHÂN TÍCH & NHẬN XÉT ĐIỀU HÀNH súc tích ngay bên dưới (văn bản thuần, KHÔNG dùng bảng Markdown, <= 1.200 ký tự) gồm 4 phần: 📌 Điểm nhấn chính, 📊 Phân tích trọng tâm, ⚠️ Cảnh báo rủi ro, 🎯 Đề xuất hành động. TUYỆT ĐỐI KHÔNG lặp lại dòng tiêu đề/chú thích ảnh.',
             ];
 
             $encoded = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
@@ -772,6 +963,146 @@ class ZaloMcpToolBridgeService
     private function biReportDispatcher(): ZaloBiReportDispatcher
     {
         return $this->biReportDispatcher ?? app(ZaloBiReportDispatcher::class);
+    }
+
+    private function biCommentaryService(): ZaloBiCommentaryService
+    {
+        return $this->biCommentaryService ?? app(ZaloBiCommentaryService::class);
+    }
+
+    /**
+     * Extract compact verified metrics from a BI spec so Claude has live numbers for analytical commentary.
+     *
+     * @param  array<string, mixed>  $spec
+     * @return array<string, mixed>
+     */
+    private function buildCompactReportSummary(array $spec): array
+    {
+        $summary = [
+            'title' => (string) ($spec['title'] ?? ''),
+            'period_label' => (string) ($spec['period_label'] ?? ''),
+        ];
+
+        if (is_array($spec['callout'] ?? null) && trim((string) ($spec['callout']['text'] ?? '')) !== '') {
+            $summary['callout'] = [
+                'tone' => (string) ($spec['callout']['tone'] ?? 'info'),
+                'text' => (string) $spec['callout']['text'],
+            ];
+        }
+
+        if (is_array($spec['kpis'] ?? null) && $spec['kpis'] !== []) {
+            $summary['kpis'] = array_values(array_map(
+                static function (mixed $kpi): array {
+                    if (! is_array($kpi)) {
+                        return [];
+                    }
+
+                    return array_filter([
+                        'label' => (string) ($kpi['label'] ?? ''),
+                        'value' => (string) ($kpi['value'] ?? ''),
+                        'unit' => isset($kpi['unit']) ? (string) $kpi['unit'] : null,
+                        'delta' => isset($kpi['delta']) ? (string) $kpi['delta'] : null,
+                        'status_label' => isset($kpi['status_label']) ? (string) $kpi['status_label'] : null,
+                    ], static fn (mixed $v): bool => $v !== null && $v !== '');
+                },
+                array_slice($spec['kpis'], 0, 8)
+            ));
+        }
+
+        if (is_array($spec['table'] ?? null)) {
+            $table = $spec['table'];
+            $summary['table'] = [
+                'headers' => is_array($table['headers'] ?? null) ? $table['headers'] : [],
+                'rows' => is_array($table['rows'] ?? null) ? array_slice($table['rows'], 0, 8) : [],
+                'summary_row' => is_array($table['summary_row'] ?? null) ? $table['summary_row'] : null,
+            ];
+        }
+
+        return $summary;
+    }
+
+    /**
+     * Normalize flat `zalo_render_chart` series/values into ECharts `series[].data` format.
+     *
+     * @param  array<string, mixed>  $spec
+     * @return array<int, array<string, mixed>>
+     */
+    private function normalizeSeriesForBiDashboard(array $spec): array
+    {
+        $rawSeries = is_array($spec['series'] ?? null) ? $spec['series'] : [];
+        if ($rawSeries !== []) {
+            $normalized = [];
+            foreach ($rawSeries as $idx => $s) {
+                if (! is_array($s)) {
+                    continue;
+                }
+                $vals = is_array($s['data'] ?? null)
+                    ? $s['data']
+                    : (is_array($s['values'] ?? null) ? $s['values'] : []);
+                $normalized[] = [
+                    'name' => (string) ($s['name'] ?? ('Chuỗi '.($idx + 1))),
+                    'data' => array_values(array_map(static fn (mixed $v): float => is_numeric($v) ? (float) $v : 0.0, $vals)),
+                ];
+            }
+
+            return $normalized;
+        }
+
+        $values = is_array($spec['values'] ?? null) ? $spec['values'] : [];
+
+        return [
+            [
+                'name' => (string) ($spec['title'] ?? 'Giá trị'),
+                'data' => array_values(array_map(static fn (mixed $v): float => is_numeric($v) ? (float) $v : 0.0, $values)),
+            ],
+        ];
+    }
+
+    /**
+     * Synthesize 2–3 clean executive KPI cards when upgrading a legacy `zalo_render_chart` spec to Power BI.
+     *
+     * @param  array<string, mixed>  $spec
+     * @return array<int, array<string, mixed>>
+     */
+    private function deriveKpisFromSimpleChartSpec(array $spec): array
+    {
+        $labels = is_array($spec['labels'] ?? null) ? array_values($spec['labels']) : [];
+        $series = $this->normalizeSeriesForBiDashboard($spec);
+        $firstData = $series[0]['data'] ?? [];
+        if ($firstData === []) {
+            return [];
+        }
+
+        $unit = trim((string) ($spec['unit'] ?? ''));
+        $isVnd = $unit === '' || preg_match('/vn[dđ]|đồng|^đ$/iu', $unit) === 1;
+        $fmt = static function (float $val) use ($isVnd, $unit): string {
+            if ($isVnd) {
+                return number_format(round($val), 0, ',', '.').' đ';
+            }
+
+            $decimals = abs($val - round($val)) < 0.01 ? 0 : 1;
+
+            return number_format($val, $decimals, ',', '.').($unit !== '' ? ' '.$unit : '');
+        };
+
+        $maxVal = max($firstData);
+        $maxIdx = array_search($maxVal, $firstData, true);
+        $maxLabel = is_int($maxIdx) && isset($labels[$maxIdx]) ? (string) $labels[$maxIdx] : 'Cao nhất';
+        $sumVal = array_sum($firstData);
+
+        return [
+            [
+                'label' => 'Tổng cộng',
+                'value' => $fmt($sumVal),
+                'unit' => count($firstData).' hạng mục',
+            ],
+            [
+                'label' => 'Cao nhất',
+                'value' => $fmt($maxVal),
+                'unit' => $maxLabel,
+                'highlight' => true,
+            ],
+        ];
     }
 
     private function userPreferenceService(): ZaloUserPreferenceService

@@ -39,6 +39,12 @@ return [
 
     'allow_approve' => (bool) env('ZALO_BOT_ALLOW_APPROVE', false),
 
+    'require_admin_approval' => filter_var(env('ZALO_BOT_REQUIRE_ADMIN_APPROVAL', true), FILTER_VALIDATE_BOOLEAN),
+
+    'link_approval_ttl_minutes' => max(5, (int) env('ZALO_BOT_LINK_APPROVAL_TTL_MINUTES', 30)),
+
+    'link_preapprove_ttl_hours' => max(1, (int) env('ZALO_BOT_LINK_PREAPPROVE_TTL_HOURS', 24)),
+
     /*
     |--------------------------------------------------------------------------
     | Anthropic Claude Settings
@@ -57,7 +63,7 @@ return [
 
     'anthropic_max_tokens' => (int) env('ANTHROPIC_MAX_TOKENS', 2048),
 
-    'anthropic_timeout' => (int) env('ANTHROPIC_TIMEOUT', 45),
+    'anthropic_timeout' => (int) env('ANTHROPIC_TIMEOUT', 75),
 
     /*
     |--------------------------------------------------------------------------
@@ -67,7 +73,9 @@ return [
 
     'max_tool_rounds' => (int) env('ZALO_BOT_MAX_TOOL_ROUNDS', 6),
 
-    'turn_time_budget_seconds' => (int) env('ZALO_BOT_TURN_TIME_BUDGET_SECONDS', 110),
+    'turn_time_budget_seconds' => (int) env('ZALO_BOT_TURN_TIME_BUDGET_SECONDS', 150),
+
+    'max_tool_result_chars' => max(2000, (int) env('ZALO_BOT_MAX_TOOL_RESULT_CHARS', 24000)),
 
     'history_limit' => (int) env('ZALO_BOT_HISTORY_LIMIT', 16),
 
@@ -83,12 +91,16 @@ return [
 
     'charts_enabled' => filter_var(env('ZALO_BOT_CHARTS_ENABLED', true), FILTER_VALIDATE_BOOLEAN),
 
+    'bi_enabled' => filter_var(env('ZALO_BOT_BI_ENABLED', true), FILTER_VALIDATE_BOOLEAN),
+
     'chart_driver' => (string) env('ZALO_BOT_CHART_DRIVER', 'gd'),
 
     'bi_renderer' => [
         'driver' => (string) env('ZALO_BOT_BI_RENDERER_DRIVER', 'playwright'),
+        'theme' => (string) env('ZALO_BOT_BI_THEME', 'executive_light'),
         'node_binary' => (string) env('ZALO_BOT_NODE_BINARY', 'node'),
         'script_path' => (string) env('ZALO_BOT_BI_RENDERER_SCRIPT', base_path('zalo-bi-renderer/render.mjs')),
+        'playwright_browsers_path' => (string) env('PLAYWRIGHT_BROWSERS_PATH', ''),
         'timeout_seconds' => (int) env('ZALO_BOT_BI_RENDERER_TIMEOUT', 25),
         'default_layout' => (string) env('ZALO_BOT_BI_DEFAULT_LAYOUT', 'mobile_portrait'),
     ],
@@ -109,7 +121,7 @@ return [
 
     'fast_ack_enabled' => filter_var(env('ZALO_BOT_FAST_ACK', true), FILTER_VALIDATE_BOOLEAN),
 
-    'max_skill_prompt_chars' => (int) env('ZALO_BOT_MAX_SKILL_PROMPT_CHARS', 8000),
+    'max_skill_prompt_chars' => (int) env('ZALO_BOT_MAX_SKILL_PROMPT_CHARS', 12000),
 
     'models' => [
         'fast' => (string) env('ANTHROPIC_MODEL_FAST', 'claude-haiku-4-5'),

@@ -159,11 +159,21 @@ class ProjectBudgetEvmBiReport
 
         $chartUnit = BiFormattingHelper::chooseChartUnit(array_merge($budgetSeries, $actualSeries));
 
+        $portfolioCalloutTone = $costRatio > 90 ? 'negative' : ($costRatio > 80 ? 'warning' : 'positive');
+        $portfolioCalloutText = "{$inProgressCount}/{$totalProjects} dự án đang thi công (tiến độ TB " . BiFormattingHelper::formatPercent($avgProgress) . '), tỷ lệ thực chi/HĐ ' . BiFormattingHelper::formatPercent($costRatio) . '.';
+
         return [
             'title' => 'Báo cáo Tổng quan Dự án',
             'subtitle' => 'Ngân sách / Hợp đồng vs Thực chi & Tiến độ thi công',
             'period_label' => 'Tính đến ' . Carbon::now()->format('d/m/Y'),
+            'scope_badge' => "Danh mục {$totalProjects} dự án",
+            'theme' => (string) config('zalo_bot.bi_renderer.theme', 'executive_light'),
             'layout' => 'mobile_portrait',
+            'callout' => [
+                'tone' => $portfolioCalloutTone,
+                'title' => 'Sức khỏe danh mục dự án',
+                'text' => $portfolioCalloutText,
+            ],
             'kpis' => [
                 [
                     'label' => 'Dự án đang chạy',
@@ -191,6 +201,10 @@ class ProjectBudgetEvmBiReport
                     'delta_pct' => $costRatio,
                     'trend' => $costRatio > 85 ? 'up' : 'neutral',
                     'good_direction' => 'down',
+                    'highlight' => true,
+                    'progress' => min(100.0, max(0.0, $costRatio)),
+                    'status_label' => $costRatio > 90 ? 'Sát trần HĐ' : ($costRatio > 80 ? 'Theo dõi sát' : 'Trong tầm kiểm soát'),
+                    'status_tone' => $portfolioCalloutTone,
                 ],
                 [
                     'label' => 'Tiến độ trung bình',
@@ -200,6 +214,7 @@ class ProjectBudgetEvmBiReport
                     'delta_pct' => null,
                     'trend' => $avgProgress >= 50 ? 'up' : 'neutral',
                     'good_direction' => 'up',
+                    'progress' => min(100.0, max(0.0, $avgProgress)),
                 ],
             ],
             'charts' => [
@@ -349,11 +364,23 @@ class ProjectBudgetEvmBiReport
         $totalUsedPct = $sumEst > 0 ? round(($sumAct / $sumEst) * 100, 1) : $utilizationPct;
         $statusLabel = self::STATUS_LABELS[(string) $project->status] ?? (string) $project->status;
 
+        $singleCalloutTone = ($utilizationPct > 100 || ($evm['cpi'] !== null && $evm['cpi'] < 0.9))
+            ? 'negative'
+            : (($utilizationPct > 85 || ($evm['spi'] !== null && $evm['spi'] < 0.95)) ? 'warning' : 'positive');
+        $singleCalloutText = "Dự án {$project->code} đã sử dụng " . BiFormattingHelper::formatPercent($utilizationPct) . ' dự toán (tiến độ ' . BiFormattingHelper::formatPercent($progress) . ", CPI {$cpiText}, SPI {$spiText}, đã thu " . BiFormattingHelper::formatPercent($paidPct) . ' HĐ).';
+
         return [
             'title' => 'Dự án: ' . BiFormattingHelper::truncate((string) ($project->name ?: $project->code), 120),
             'subtitle' => "Mã: {$project->code} • Trạng thái: {$statusLabel} • Ngân sách vs Thực chi & EVM",
             'period_label' => 'Tính đến ' . Carbon::now()->format('d/m/Y'),
+            'scope_badge' => "Dự án {$project->code}",
+            'theme' => (string) config('zalo_bot.bi_renderer.theme', 'executive_light'),
             'layout' => 'mobile_portrait',
+            'callout' => [
+                'tone' => $singleCalloutTone,
+                'title' => 'Đánh giá EVM & Ngân sách',
+                'text' => $singleCalloutText,
+            ],
             'kpis' => [
                 [
                     'label' => 'Giá trị Hợp đồng',
@@ -363,6 +390,8 @@ class ProjectBudgetEvmBiReport
                     'delta_pct' => $paidPct,
                     'trend' => $paidPct >= 50 ? 'up' : 'neutral',
                     'good_direction' => 'up',
+                    'progress' => min(100.0, max(0.0, $paidPct)),
+                    'target_label' => 'Thu hồi HĐ',
                 ],
                 [
                     'label' => 'Thực chi / Dự toán',
@@ -372,6 +401,10 @@ class ProjectBudgetEvmBiReport
                     'delta_pct' => $utilizationPct,
                     'trend' => $utilizationPct > 100 ? 'up' : 'down',
                     'good_direction' => 'down',
+                    'highlight' => true,
+                    'progress' => min(100.0, max(0.0, $utilizationPct)),
+                    'status_label' => $utilizationPct > 100 ? 'Vượt dự toán' : ($utilizationPct > 85 ? 'Sát dự toán' : 'Trong ngân sách'),
+                    'status_tone' => $utilizationPct > 100 ? 'negative' : ($utilizationPct > 85 ? 'warning' : 'positive'),
                 ],
                 [
                     'label' => 'Tiến độ thi công',
@@ -381,6 +414,7 @@ class ProjectBudgetEvmBiReport
                     'delta_pct' => $evm['spi'] !== null ? round(($evm['spi'] - 1.0) * 100, 1) : null,
                     'trend' => $evm['spi'] === null ? 'neutral' : ($evm['spi'] >= 1.0 ? 'up' : 'down'),
                     'good_direction' => 'up',
+                    'progress' => min(100.0, max(0.0, $progress)),
                 ],
                 [
                     'label' => 'Chỉ số EVM (CPI / SPI)',
@@ -390,6 +424,8 @@ class ProjectBudgetEvmBiReport
                     'delta_pct' => $evm['cpi'] !== null ? round(($evm['cpi'] - 1.0) * 100, 1) : null,
                     'trend' => $evm['cpi'] === null ? 'neutral' : ($evm['cpi'] >= 1.0 ? 'up' : 'down'),
                     'good_direction' => 'up',
+                    'status_label' => ($evm['cpi'] !== null && $evm['cpi'] < 1.0) ? 'Chi vượt tiến độ' : 'Hiệu suất ổn',
+                    'status_tone' => ($evm['cpi'] !== null && $evm['cpi'] < 1.0) ? 'warning' : 'positive',
                 ],
             ],
             'charts' => [

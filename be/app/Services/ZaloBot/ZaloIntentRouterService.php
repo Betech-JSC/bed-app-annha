@@ -445,15 +445,15 @@ class ZaloIntentRouterService
             name: self::PROFILE_REPORT_ANALYTICS,
             model: $model,
             maxRounds: 8,
-            maxTokens: 6144,
+            maxTokens: 16384,
             sendFastAck: $sendFastAck,
             fastAckMessage: $sendFastAck ? self::REPORT_FAST_ACK_MESSAGE : null,
             allowedTools: self::REPORT_ANALYTICS_TOOLS,
             skillTags: ['report', 'analytics', 'finance', 'chart'],
-            extraSystemHint: 'CHẾ ĐỘ CHỈ HÌNH ẢNH POWER BI (Power BI Visual-Only Mode — BẮT BUỘC): '
-                .'(1) BẮT BUỘC gọi công cụ `zalo_render_bi_dashboard` (ưu tiên chế độ preset `report_type` = taichinh|congno|dongtien|duan|kpi|chiphi khi khớp nhóm báo cáo để lấy số liệu DB trực tiếp chính xác 100%; dùng `custom_spec` sau khi tra cứu ERP MCP nếu là yêu cầu tùy chỉnh). '
-                .'(2) TUYỆT ĐỐI KHÔNG viết phân tích nghiệp vụ, nhận xét, đánh giá, insight, bullet giải thích hay khuyến nghị/đề xuất hành động. '
-                .'(3) Tin nhắn văn bản cuối cùng CHỈ ĐƯỢC tối đa 1 dòng chú thích ngắn gọn (VD: "Báo cáo Tài chính — Tháng 12/2026" hoặc "Báo cáo <Tên> — <Kỳ so sánh>").',
+            extraSystemHint: 'CHẾ ĐỘ BÁO CÁO POWER BI & PHÂN TÍCH ĐIỀU HÀNH (Executive BI + CFO Commentary — BẮT BUỘC): '
+                .'(1) BẮT BUỘC gọi công cụ `zalo_render_bi_dashboard` (ưu tiên chế độ preset `report_type` = taichinh|congno|dongtien|duan|kpi|chiphi khi khớp nhóm báo cáo để lấy số liệu DB trực tiếp chính xác 100%; dùng `custom_spec` với `waterfall` cho cầu lợi nhuận dự án/P&L, `bullet` cho KPI/dự toán, `donut_kpi` cho cơ cấu chi phí, `combo` cho xu hướng, `horizontal_bar` cho xếp hạng Top, kèm `kpis`, `callout`, `table` cho yêu cầu tùy chỉnh). '
+                .'(2) Sau khi tạo ảnh Power BI (chú thích ảnh chỉ 1 dòng ngắn gọn), BẮT BUỘC viết tin nhắn PHÂN TÍCH & NHẬN XÉT NGHIỆP VỤ điều hành bên dưới (văn bản thuần, KHÔNG dùng bảng Markdown, <= 1.200 ký tự) gồm 4 phần súc tích: 📌 Điểm nhấn chính, 📊 Phân tích trọng tâm (2–3 ý chính), ⚠️ Cảnh báo rủi ro, 🎯 Đề xuất hành động. '
+                .'(3) TUYỆT ĐỐI KHÔNG lặp lại nguyên văn dòng tiêu đề/chú thích ảnh làm toàn bộ tin nhắn văn bản.',
         );
     }
 

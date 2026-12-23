@@ -45,7 +45,8 @@ class ZaloBiReportDispatcher
         private readonly CompanyFinanceBiReport $companyFinanceReport,
         private readonly CashflowDebtBiReport $cashflowDebtReport,
         private readonly ProjectBudgetEvmBiReport $projectBudgetEvmReport,
-        private readonly KpiCostBiReport $kpiCostReport
+        private readonly KpiCostBiReport $kpiCostReport,
+        private readonly ?ZaloBiCommentaryService $commentaryService = null
     ) {}
 
     /**
@@ -132,6 +133,7 @@ class ZaloBiReportDispatcher
         return [
             'type' => 'dashboard',
             'caption' => $result['caption'],
+            'commentary' => $result['commentary'] ?? '',
             'attachment' => $result['attachment'],
             'spec' => $result['spec'],
         ];
@@ -218,17 +220,26 @@ class ZaloBiReportDispatcher
             $caption = $periodLabel !== '' ? "{$title} — {$periodLabel}" : $title;
         }
 
+        $commentary = $this->commentaryService()->buildForSpec($reportType, $spec);
+
         return [
             'caption' => $caption,
+            'commentary' => $commentary,
             'attachment' => [
                 'type' => 'photo',
                 'url' => (string) ($render['url'] ?? ''),
                 'path' => (string) ($render['path'] ?? ''),
                 'caption' => $caption,
+                'commentary' => $commentary,
             ],
             'spec' => $spec,
             'render' => $render,
         ];
+    }
+
+    private function commentaryService(): ZaloBiCommentaryService
+    {
+        return $this->commentaryService ?? app(ZaloBiCommentaryService::class);
     }
 
     private function normalizeReportType(string $type): ?string

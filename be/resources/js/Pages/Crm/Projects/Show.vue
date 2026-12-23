@@ -787,9 +787,18 @@
               <div class="text-[10px] text-green-500 uppercase font-bold tracking-wider mb-0.5">Tổng Đã TT</div>
               <div class="text-base font-bold text-green-600">{{ fmt(subSummary.totalPaid) }}</div>
             </div>
-            <div class="bg-amber-50/70 p-3 rounded-xl border border-amber-100">
-              <div class="text-[10px] text-amber-500 uppercase font-bold tracking-wider mb-0.5">Còn Lại</div>
-              <div class="text-base font-bold text-amber-600">{{ fmt(subSummary.totalRemaining) }}</div>
+            <div
+              class="p-3 rounded-xl border"
+              :class="subSummary.totalRemaining < 0 ? 'bg-red-50/70 border-red-200' : 'bg-amber-50/70 border-amber-100'"
+            >
+              <div
+                class="text-[10px] uppercase font-bold tracking-wider mb-0.5"
+                :class="subSummary.totalRemaining < 0 ? 'text-red-500' : 'text-amber-500'"
+              >Còn Lại</div>
+              <div
+                class="text-base font-bold"
+                :class="subSummary.totalRemaining < 0 ? 'text-red-600' : 'text-amber-600'"
+              >{{ fmt(subSummary.totalRemaining) }}</div>
             </div>
             <div class="flex justify-end">
               <a-button v-if="can('subcontractor.create')" type="primary" size="small" @click="openSubModal(null)">
@@ -810,6 +819,9 @@
                   <span class="font-semibold text-blue-600">{{ fmt(record.total_quote || 0) }}</span>
                   <span class="text-gray-400 mx-1">/</span>
                   <span class="font-semibold text-green-600">{{ fmt(record.total_paid || 0) }}</span>
+                  <div v-if="(record.total_quote || 0) - (record.total_paid || 0) < 0" class="text-[11px] font-semibold text-red-600 mt-0.5">
+                    Còn lại: {{ fmt((record.total_quote || 0) - (record.total_paid || 0)) }}
+                  </div>
                 </div>
               </template>
               <template v-else-if="column.key === 'progress'">
@@ -1712,8 +1724,15 @@
                 <div class="bg-green-50 border border-green-200 rounded-xl p-4 text-center">
                   <div class="text-lg font-bold text-green-600">{{ fmtMoney(debtData.summary?.total_paid) }}</div><div class="text-xs text-green-500">Đã TT</div>
                 </div>
-                <div class="bg-amber-50 border border-amber-200 rounded-xl p-4 text-center">
-                  <div class="text-lg font-bold text-amber-600">{{ fmtMoney(debtData.summary?.total_remaining) }}</div><div class="text-xs text-amber-500">Còn lại</div>
+                <div
+                  class="border rounded-xl p-4 text-center"
+                  :class="Number(debtData.summary?.total_remaining || 0) < 0 ? 'bg-red-50 border-red-200' : 'bg-amber-50 border-amber-200'"
+                >
+                  <div
+                    class="text-lg font-bold"
+                    :class="Number(debtData.summary?.total_remaining || 0) < 0 ? 'text-red-600' : 'text-amber-600'"
+                  >{{ fmtMoney(debtData.summary?.total_remaining) }}</div>
+                  <div class="text-xs" :class="Number(debtData.summary?.total_remaining || 0) < 0 ? 'text-red-500' : 'text-amber-500'">Còn lại</div>
                 </div>
               </div>
               <div class="space-y-2">
@@ -1722,10 +1741,10 @@
                     <span class="font-medium text-sm">{{ sub.name }}</span>
                     <a-tag :color="sub.payment_status === 'completed' ? 'green' : sub.payment_status === 'partial' ? 'blue' : 'default'" class="text-[10px] rounded-full">{{ sub.paid_pct }}%</a-tag>
                   </div>
-                  <a-progress :percent="sub.paid_pct" size="small" :stroke-color="sub.paid_pct >= 100 ? '#10B981' : '#3B82F6'" />
+                  <a-progress :percent="Math.min(100, Math.max(0, Number(sub.paid_pct || 0)))" size="small" :stroke-color="Number(sub.remaining || 0) < 0 ? '#EF4444' : (sub.paid_pct >= 100 ? '#10B981' : '#3B82F6')" />
                   <div class="flex justify-between text-xs text-gray-500 mt-1">
                     <span>Đã TT: {{ fmtMoney(sub.total_paid) }}</span>
-                    <span>Còn: {{ fmtMoney(sub.remaining) }}</span>
+                    <span :class="Number(sub.remaining || 0) < 0 ? 'text-red-600 font-semibold' : ''">Còn: {{ fmtMoney(sub.remaining) }}</span>
                   </div>
                 </div>
               </div>
@@ -3928,15 +3947,30 @@
           <div class="text-[10px] text-green-400 font-bold uppercase tracking-wider mb-1">Đã trả</div>
           <div class="text-sm font-bold text-green-600">{{ fmt(subDetail.total_paid || 0) }}</div>
         </div>
-        <div class="bg-amber-50 p-3 rounded-2xl border border-amber-100 text-center">
-          <div class="text-[10px] text-amber-400 font-bold uppercase tracking-wider mb-1">Còn lại</div>
-          <div class="text-sm font-bold text-amber-600">{{ fmt((subDetail.total_quote || 0) - (subDetail.total_paid || 0)) }}</div>
+        <div
+          class="p-3 rounded-2xl border text-center"
+          :class="((subDetail.total_quote || 0) - (subDetail.total_paid || 0)) < 0 ? 'bg-red-50 border-red-200' : 'bg-amber-50 border-amber-100'"
+        >
+          <div
+            class="text-[10px] font-bold uppercase tracking-wider mb-1"
+            :class="((subDetail.total_quote || 0) - (subDetail.total_paid || 0)) < 0 ? 'text-red-500' : 'text-amber-400'"
+          >Còn lại</div>
+          <div
+            class="text-sm font-bold"
+            :class="((subDetail.total_quote || 0) - (subDetail.total_paid || 0)) < 0 ? 'text-red-600' : 'text-amber-600'"
+          >{{ fmt((subDetail.total_quote || 0) - (subDetail.total_paid || 0)) }}</div>
         </div>
       </div>
 
       <!-- Payment Progress Bar -->
       <div class="px-1">
-        <a-progress :percent="Math.round(((subDetail.total_paid || 0) / (subDetail.total_quote || 1)) * 100)" :stroke-width="8" stroke-color="#3b82f6" trail-color="#f3f4f6" />
+        <a-progress
+          :percent="Math.min(100, Math.max(0, Math.round(((subDetail.total_paid || 0) / (subDetail.total_quote || 1)) * 100)))"
+          :format="() => `${Math.round(((subDetail.total_paid || 0) / (subDetail.total_quote || 1)) * 100)}%`"
+          :stroke-width="8"
+          :stroke-color="((subDetail.total_quote || 0) - (subDetail.total_paid || 0)) < 0 ? '#ef4444' : '#3b82f6'"
+          trail-color="#f3f4f6"
+        />
       </div>
 
       <!-- Bank Account Information -->
@@ -12228,7 +12262,7 @@ const subSettlementQuote = ref(0)
 const subSettlementFiles = ref([])
 const openSubSettlementModal = (s) => {
   subSettlementTarget.value = s
-  subSettlementQuote.value = Number(s.total_quote || 0)
+  subSettlementQuote.value = Math.max(Number(s.total_quote || 0), Number(s.total_paid || 0))
   subSettlementFiles.value = []
   showSubSettlementModal.value = true
 }

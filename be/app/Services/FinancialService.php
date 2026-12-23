@@ -295,17 +295,7 @@ class FinancialService
 
             $sub = Subcontractor::findOrFail($data['subcontractor_id']);
 
-            // Balance Validation
-            $pendingPaymentsTotal = $sub->payments()
-                ->whereNotIn('status', ['rejected', 'cancelled', 'paid'])
-                ->when($payment, fn($q) => $q->where('id', '!=', $payment->id))
-                ->sum('amount');
-            
-            $remaining = (float)$sub->total_quote - (float)$sub->total_paid - (float)$pendingPaymentsTotal;
-            
-            if ((float)$data['amount'] > $remaining) {
-                throw new \Exception('Số tiền thanh toán vượt quá số tiền còn lại (' . number_format(max(0, $remaining)) . ').');
-            }
+            // Cho phép thanh toán vượt giá trị báo giá ban đầu (công nợ còn lại tính âm cho tới khi quyết toán)
 
             if ($isNew) {
                 $payment = new SubcontractorPayment();
@@ -403,11 +393,8 @@ class FinancialService
             $saved = $payment->save();
 
             if ($saved) {
-                // High importance side effects: recalculate subcontractor financials
+                // High importance side effects: recalculate subcontractor financials (single source of truth)
                 if ($payment->subcontractor) {
-                    // Record payment in subcontractor directly
-                    $payment->subcontractor->recordPayment($payment->amount);
-                    // Single source of truth recalculation
                     $payment->subcontractor->recalculateFinancials();
                 }
                 
@@ -510,7 +497,7 @@ class FinancialService
      */
     public function upsertProjectPayment(array $data, ?ProjectPayment $payment = null, $user = null): ProjectPayment
     {
-        return DB::transaction(function () use ($data, $payment, $user) {
+        return DB::transaction(function () use ($data, $payment) {
             $isNew = !$payment;
             $attachmentIds = $data['attachment_ids'] ?? [];
             unset($data['attachment_ids']);

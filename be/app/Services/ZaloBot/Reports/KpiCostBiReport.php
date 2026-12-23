@@ -120,11 +120,38 @@ class KpiCostBiReport
             $tableRows[] = ['Chưa có dữ liệu KPI', '0', '0', '0%', '—'];
         }
 
+        $bulletItems = array_map(
+            static fn ($i): array => [
+                'label' => BiFormattingHelper::truncate($i['title'], 120),
+                'actual' => min(150.0, max(0.0, $i['pct'])),
+                'target' => 100.0,
+                'max' => max(120.0, min(150.0, $i['pct'])),
+                'unit' => '%',
+                'thresholds' => [70, 90],
+            ],
+            $topItems
+        );
+        if (empty($bulletItems)) {
+            $bulletItems = [
+                ['label' => 'Chưa có KPI', 'actual' => 0.0, 'target' => 100.0, 'max' => 120.0, 'unit' => '%', 'thresholds' => [70, 90]],
+            ];
+        }
+
+        $kpiCalloutTone = $avgPct >= 90 ? 'positive' : ($avgPct >= 70 ? 'warning' : 'negative');
+        $kpiCalloutText = "Tỷ lệ đạt KPI trung bình đạt " . BiFormattingHelper::formatPercent($avgPct) . " ({$completedCount}/{$totalCount} hoàn thành, {$inProgressCount} đang thực hiện).";
+
         return [
             'title' => 'Báo cáo Hiệu suất KPI',
             'subtitle' => 'Theo dõi Mục tiêu vs Thực đạt & Tỷ lệ hoàn thành',
             'period_label' => 'Tính đến ' . Carbon::now()->format('d/m/Y'),
+            'scope_badge' => $isGlobal ? 'Toàn công ty' : 'Phạm vi của bạn',
+            'theme' => (string) config('zalo_bot.bi_renderer.theme', 'executive_light'),
             'layout' => 'mobile_portrait',
+            'callout' => [
+                'tone' => $kpiCalloutTone,
+                'title' => 'Đánh giá hiệu suất KPI',
+                'text' => $kpiCalloutText,
+            ],
             'kpis' => [
                 [
                     'label' => 'Tổng số KPI',
@@ -143,6 +170,8 @@ class KpiCostBiReport
                     'delta_pct' => $completedRate,
                     'trend' => $completedRate >= 70 ? 'up' : 'neutral',
                     'good_direction' => 'up',
+                    'progress' => min(100.0, max(0.0, $completedRate)),
+                    'target_label' => 'Mục tiêu 100%',
                 ],
                 [
                     'label' => 'Đang thực hiện',
@@ -161,13 +190,18 @@ class KpiCostBiReport
                     'delta_pct' => round($avgPct - 100.0, 1),
                     'trend' => $avgPct >= 80 ? 'up' : 'down',
                     'good_direction' => 'up',
+                    'highlight' => true,
+                    'progress' => min(100.0, max(0.0, $avgPct)),
+                    'status_label' => $avgPct >= 90 ? 'Đạt chuẩn' : ($avgPct >= 70 ? 'Cần đẩy nhanh' : 'Chậm mục tiêu'),
+                    'status_tone' => $kpiCalloutTone,
                 ],
             ],
             'charts' => [
                 [
-                    'title' => 'Tỷ lệ Hoàn thành KPI: Thực đạt vs Mục tiêu (%)',
-                    'type' => 'horizontal_bar',
+                    'title' => 'Tỷ lệ Hoàn thành KPI: Thực đạt vs Mục tiêu 100%',
+                    'type' => 'bullet',
                     'unit' => '%',
+                    'items' => $bulletItems,
                     'labels' => $chartLabels,
                     'series' => [
                         [
@@ -296,11 +330,21 @@ class KpiCostBiReport
             $tableRows[] = ['Chưa có chi phí đã duyệt trong kỳ', '0', '0', '0', '0%'];
         }
 
+        $costCalloutTone = ($totalDelta['delta_pct'] ?? 0) > 15 ? 'warning' : ($totalDelta['trend'] === 'down' ? 'positive' : 'info');
+        $costCalloutText = 'Tổng chi phí ' . BiFormattingHelper::formatVnd($totalCurrent) . ' (' . $totalDelta['pct_label'] . ' so với kỳ trước). Nhóm lớn nhất: ' . $topGroupName . ' chiếm ' . BiFormattingHelper::formatPercent($topGroupShare) . '.';
+
         return [
             'title' => 'Báo cáo Cơ cấu & Biến động Chi phí',
             'subtitle' => 'Phân bổ theo Nhóm chi phí (Cost Group) & So sánh cùng kỳ',
             'period_label' => $period['comparison_label'],
+            'scope_badge' => $isGlobal ? 'Toàn công ty' : count($projectIds) . ' dự án',
+            'theme' => (string) config('zalo_bot.bi_renderer.theme', 'executive_light'),
             'layout' => 'mobile_portrait',
+            'callout' => [
+                'tone' => $costCalloutTone,
+                'title' => 'Cơ cấu & biến động chi phí',
+                'text' => $costCalloutText,
+            ],
             'kpis' => [
                 [
                     'label' => "Tổng chi phí ({$period['label']})",
@@ -310,6 +354,9 @@ class KpiCostBiReport
                     'delta_pct' => $totalDelta['delta_pct'],
                     'trend' => $totalDelta['trend'],
                     'good_direction' => 'down',
+                    'highlight' => true,
+                    'status_label' => ($totalDelta['delta_pct'] ?? 0) > 15 ? 'Tăng mạnh' : ($totalDelta['trend'] === 'down' ? 'Tiết giảm' : 'Ổn định'),
+                    'status_tone' => $costCalloutTone === 'info' ? 'neutral' : $costCalloutTone,
                 ],
                 [
                     'label' => "Kỳ trước ({$period['prev_label']})",
@@ -337,13 +384,16 @@ class KpiCostBiReport
                     'delta_pct' => $topGroupShare,
                     'trend' => 'neutral',
                     'good_direction' => 'down',
+                    'progress' => min(100.0, max(0.0, $topGroupShare)),
                 ],
             ],
             'charts' => [
                 [
                     'title' => "Cơ cấu Chi phí theo Nhóm ({$period['label']})",
-                    'type' => 'donut',
+                    'type' => 'donut_kpi',
                     'unit' => $donutUnit['unit'],
+                    'center_label' => 'Tổng chi phí',
+                    'center_value' => BiFormattingHelper::formatVnd($totalCurrent),
                     'labels' => $donutLabels,
                     'series' => [
                         [

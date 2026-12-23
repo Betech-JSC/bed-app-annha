@@ -407,12 +407,10 @@ class CrmDashboardController extends Controller
 
     private function getSubcontractorDebtSummary($projectId = null): array
     {
-        // Công nợ NTP = Số tạo (hoặc số quyết toán nếu lớn hơn) - Số đã trả
-        $excluded = ['draft', 'rejected', 'cancelled'];
+        // Công nợ phải trả NTP = Giá trị HĐ/Quyết toán - Số đã thanh toán thực tế
+        // Không tự động ghi đè total_quote khi chi vượt (để hiển thị công nợ âm ở màn NTP cho tới khi quyết toán)
         $query = Subcontractor::select('id', 'name', 'project_id', 'total_quote', 'total_paid')
-            ->withSum(['payments as paid_sum' => fn($q) => $q->whereIn('status', ['paid', 'accountant_confirmed'])], 'amount')
-            ->withSum(['payments as valid_pay_sum' => fn($q) => $q->whereNotIn('status', $excluded)], 'amount')
-            ->withSum(['acceptances as accepted_sum' => fn($q) => $q->whereNotIn('status', $excluded)], 'accepted_amount');
+            ->withSum(['payments as paid_sum' => fn($q) => $q->whereIn('status', ['paid', 'accountant_confirmed'])], 'amount');
 
         if ($projectId && $projectId !== 'all') {
             $query->where('project_id', $projectId);
@@ -421,20 +419,16 @@ class CrmDashboardController extends Controller
         }
 
         $details = $query->get()->map(function ($s) {
+            $quote = (float) $s->total_quote;
             $paid = (float) ($s->paid_sum ?? 0);
-            // Nếu quyết toán/nghiệm thu hoặc tổng phiếu hợp lệ lớn hơn số tạo ban đầu thì cập nhật theo số quyết toán
-            $effectiveQuote = max((float) $s->total_quote, (float) ($s->valid_pay_sum ?? 0), (float) ($s->accepted_sum ?? 0), $paid);
-            if ($effectiveQuote > (float) $s->total_quote) {
-                $s->update(['total_quote' => $effectiveQuote]);
-            }
-            $debt = max(0.0, $effectiveQuote - $paid);
+            $debt = max(0.0, $quote - $paid);
             return [
                 'id' => 'ntp-' . $s->id,
                 'name' => mb_strlen($s->name) > 25 ? mb_substr($s->name, 0, 25) . '...' : $s->name,
                 'type' => 'NTP',
                 'debt' => $debt,
                 'paid' => $paid,
-                'total_quote' => $effectiveQuote,
+                'total_quote' => $quote,
             ];
         })->filter(fn($item) => $item['debt'] > 0)->sortByDesc('debt')->values();
 

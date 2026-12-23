@@ -139,34 +139,20 @@ class Subcontractor extends Model
     // METHODS
     // ==================================================================
 
+    /**
+     * Đồng bộ lại tổng thanh toán từ subcontractor_payments (idempotent — không cộng dồn mù để tránh đếm trùng)
+     */
     public function recordPayment(float $amount): bool
     {
-        $this->total_paid += $amount;
-        
-        if ($this->total_paid >= $this->total_quote && $this->total_quote > 0) {
-            $this->payment_status = 'completed';
-            if ($this->progress_end_date) {
-                $this->progress_status = 'completed';
-            }
-        } elseif ($this->total_paid > 0) {
-            $this->payment_status = 'partial';
-        } else {
-            $this->payment_status = 'pending';
-        }
-        
-        $saved = $this->save();
-        if ($saved) {
-            $this->syncMainCostStatus();
-        }
-        return $saved;
+        return $this->recalculateFinancials();
     }
 
     /**
-     * Tính toán lại tổng tiền đã thanh toán từ bảng subcontractor_payments
+     * Tính toán lại tổng tiền đã thanh toán từ bảng subcontractor_payments (Single Source of Truth)
      */
     public function recalculateFinancials(): bool
     {
-        $this->total_paid = $this->payments()
+        $this->total_paid = (float) $this->payments()
             ->where('status', 'paid')
             ->sum('amount');
 
@@ -181,26 +167,16 @@ class Subcontractor extends Model
             $this->payment_status = 'pending';
         }
 
-        $saved = $this->save();
-        if ($saved) {
-            $this->syncMainCostStatus();
-        }
-        return $saved;
+        return $this->save();
     }
 
+    /**
+     * Legacy no-op: chi phí nhà thầu phụ được đồng bộ theo từng phiếu SubcontractorPayment,
+     * tuyệt đối không tự duyệt bản ghi Cost placeholder (subcontractor_payment_id = null) gây tính trùng.
+     */
     public function syncMainCostStatus(): void
     {
-        $mainCost = \App\Models\Cost::where('subcontractor_id', $this->id)
-            ->whereNull('subcontractor_payment_id')
-            ->first();
-            
-        if ($mainCost) {
-            $targetStatus = ($this->payment_status === 'completed') ? 'approved' : 'draft';
-            if ($mainCost->status !== $targetStatus) {
-                $mainCost->status = $targetStatus;
-                $mainCost->save();
-            }
-        }
+        // Intentionally left empty to prevent auto-approving legacy placeholder costs.
     }
 
     public function approve(?User $user = null): bool

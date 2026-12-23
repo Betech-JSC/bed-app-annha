@@ -51,9 +51,12 @@ class CrmDashboardExpectedProfitTest extends TestCase
 
     private function fetchDashboardStats(string|int $projectId = 'all'): array
     {
+        $inertiaVersion = (new \App\Http\Middleware\HandleInertiaRequests())->version(request()) ?? '';
+
         $response = $this->actingAs($this->owner, 'admin')
             ->get('/dashboard?project_id=' . urlencode((string) $projectId), [
                 'X-Inertia' => 'true',
+                'X-Inertia-Version' => $inertiaVersion,
                 'X-Requested-With' => 'XMLHttpRequest',
             ]);
 

@@ -8,6 +8,7 @@ use App\Jobs\ProcessZaloBotUpdateJob;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Http\Client\Request as HttpClientRequest;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
 use Tests\TestCase;
 
@@ -188,5 +189,37 @@ class ZaloBotWebhookTest extends TestCase
         Http::assertSent(function (HttpClientRequest $request): bool {
             return $request->url() === 'https://bot-api.zaloplatforms.com/bot123456:ZALO-TEST-TOKEN/getWebhookInfo';
         });
+    }
+
+    public function test_webhook_logs_structured_metadata_without_leaking_secret_or_message_text(): void
+    {
+        Queue::fake();
+        Log::spy();
+
+        $sensitiveText = 'Bí mật doanh thu dự án XYZ 99 tỷ';
+        $payload = $this->sampleZaloWebhookPayload('group-chat-001', $sensitiveText, 'message.text.received', 'GROUP');
+
+        $response = $this->withHeaders([
+            'X-Bot-Api-Secret-Token' => 'zalo-super-secret-token-2026',
+        ])->postJson('/api/zalo-bot/webhook', $payload);
+
+        $response->assertStatus(200)->assertExactJson(['ok' => true]);
+
+        Log::shouldHaveReceived('info')
+            ->once()
+            ->withArgs(function (string $message, array $context) use ($sensitiveText): bool {
+                $serialized = json_encode($context, JSON_UNESCAPED_UNICODE) ?: '';
+
+                return str_contains($message, 'dispatched update job')
+                    && ($context['event_name'] ?? null) === 'message.text.received'
+                    && ($context['chat_id'] ?? null) === 'group-chat-001'
+                    && ($context['chat_type'] ?? null) === 'GROUP'
+                    && ($context['from_id'] ?? null) === 'zuser_555001'
+                    && ($context['display_name'] ?? null) === 'An Nguyen'
+                    && ($context['allowed_chat_check'] ?? null) === 'allowed'
+                    && ! str_contains($serialized, 'zalo-super-secret-token-2026')
+                    && ! str_contains($serialized, '123456:ZALO-TEST-TOKEN')
+                    && ! str_contains($serialized, $sensitiveText);
+            });
     }
 }

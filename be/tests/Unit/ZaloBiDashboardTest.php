@@ -10,6 +10,7 @@ use App\Services\ZaloBot\Reports\CashflowDebtBiReport;
 use App\Services\ZaloBot\Reports\CompanyFinanceBiReport;
 use App\Services\ZaloBot\Reports\KpiCostBiReport;
 use App\Services\ZaloBot\Reports\ProjectBudgetEvmBiReport;
+use App\Services\ZaloBot\Reports\ZaloBiCommentaryService;
 use App\Services\ZaloBot\Reports\ZaloBiReportDispatcher;
 use App\Services\ZaloBot\ZaloBiRendererService;
 use App\Services\ZaloBot\ZaloChartGeneratorService;
@@ -25,7 +26,7 @@ use Tests\TestCase;
  */
 class ZaloBiDashboardTest extends TestCase
 {
-    public function test_intent_router_routes_bi_queries_to_report_analytics_with_visual_only_hint(): void
+    public function test_intent_router_routes_bi_queries_to_report_analytics_with_executive_bi_and_commentary_hint(): void
     {
         config(['zalo_bot.intent_routing_enabled' => true]);
 
@@ -57,8 +58,9 @@ class ZaloBiDashboardTest extends TestCase
                 $profile->allowedTools
             );
             $this->assertStringContainsString('zalo_render_bi_dashboard', $profile->extraSystemHint);
-            $this->assertStringContainsString('KHÔNG viết phân tích', $profile->extraSystemHint);
-            $this->assertStringContainsString('1 dòng', $profile->extraSystemHint);
+            $this->assertStringContainsString('PHÂN TÍCH & NHẬN XÉT', $profile->extraSystemHint);
+            $this->assertStringContainsString('KHÔNG lặp lại', $profile->extraSystemHint);
+            $this->assertStringNotContainsString('KHÔNG viết phân tích', $profile->extraSystemHint);
         }
     }
 
@@ -329,9 +331,15 @@ class ZaloBiDashboardTest extends TestCase
             $props['custom_spec']['properties']['layout']['enum'] ?? null
         );
         $this->assertStringContainsString(
-            'headers',
+            'Bảng số liệu',
             (string) ($props['custom_spec']['properties']['table']['description'] ?? '')
         );
+        $this->assertArrayHasKey('callout', $props['custom_spec']['properties'] ?? []);
+        $this->assertArrayHasKey('theme', $props['custom_spec']['properties'] ?? []);
+        $chartTypeEnum = $props['custom_spec']['properties']['charts']['items']['properties']['type']['enum'] ?? [];
+        $this->assertContains('waterfall', $chartTypeEnum);
+        $this->assertContains('bullet', $chartTypeEnum);
+        $this->assertContains('donut_kpi', $chartTypeEnum);
 
         // 2. Runtime guard: project_code rejected on company-wide-only presets
         foreach (['congno', 'dongtien', 'kpi', 'chiphi'] as $companyOnlyPreset) {
@@ -390,5 +398,90 @@ class ZaloBiDashboardTest extends TestCase
             'Báo cáo Tài chính Công ty (đã tính công nợ NCC & NTP) — Tháng 12/2026',
             $okRes['attachment']['caption'] ?? null
         );
+
+        $decoded = json_decode($okRes['content'], true);
+        $this->assertIsArray($decoded);
+        $this->assertArrayHasKey('report_summary', $decoded);
+        $this->assertStringContainsString('PHÂN TÍCH & NHẬN XÉT', (string) ($decoded['note'] ?? ''));
+        $this->assertStringNotContainsString('KHÔNG viết phân tích', (string) ($decoded['note'] ?? ''));
+    }
+
+    public function test_bi_commentary_service_builds_distinct_four_part_cfo_commentary_from_spec(): void
+    {
+        $service = new ZaloBiCommentaryService;
+
+        $spec = [
+            'title' => 'Báo cáo Tài chính — DA-2026-002',
+            'period_label' => 'Lũy kế đến 23/12/2026',
+            'callout' => [
+                'tone' => 'warning',
+                'title' => 'Tóm tắt điều hành',
+                'text' => 'Lợi nhuận dự kiến đạt 79.533.868 đ (biên 5,4%) sau khi trừ 185.911.350 đ nợ NCC & NTP.',
+            ],
+            'kpis' => [
+                [
+                    'label' => 'Giá trị Hợp đồng',
+                    'value' => '1.470.000.000 đ',
+                    'unit' => 'Doanh thu hợp đồng',
+                ],
+                [
+                    'label' => 'Lợi nhuận dự kiến',
+                    'value' => '79.533.868 đ',
+                    'unit' => 'Biên dự kiến: 5,4%',
+                    'delta' => 'Nợ phải chi: 185.911.350 đ',
+                    'highlight' => true,
+                    'status_label' => 'Biên mỏng',
+                    'status_tone' => 'warning',
+                ],
+            ],
+            'table' => [
+                'headers' => ['Chỉ tiêu', 'Giá trị'],
+                'rows' => [['Chi phí đã duyệt', '1.204.554.782 đ']],
+            ],
+        ];
+
+        $caption = 'Báo cáo tổng hợp Y Ơn (DA-2026-002) — Lũy kế đến 23/12/2026';
+        $commentary = $service->buildForSpec('taichinh', $spec);
+
+        $this->assertNotSame($caption, $commentary);
+        $this->assertStringContainsString('Điểm nhấn chính', $commentary);
+        $this->assertStringContainsString('Phân tích trọng tâm', $commentary);
+        $this->assertStringContainsString('Cảnh báo', $commentary);
+        $this->assertStringContainsString('Đề xuất hành động', $commentary);
+        $this->assertStringContainsString('79.533.868 đ', $commentary);
+        $this->assertStringNotContainsString('|', $commentary);
+    }
+
+    public function test_bi_renderer_resolves_playwright_browsers_path_from_config(): void
+    {
+        $renderer = app(ZaloBiRendererService::class);
+
+        config(['zalo_bot.bi_renderer.playwright_browsers_path' => '/opt/custom-ms-playwright']);
+        $this->assertSame('/opt/custom-ms-playwright', $renderer->resolvePlaywrightBrowsersPath());
+
+        config(['zalo_bot.bi_renderer.playwright_browsers_path' => '   ']);
+        $fallback = $renderer->resolvePlaywrightBrowsersPath();
+        $expectedFallback = is_dir('/opt/ms-playwright') ? '/opt/ms-playwright' : null;
+        $this->assertSame($expectedFallback, $fallback);
+    }
+
+    public function test_mcp_tool_bridge_truncates_oversized_tool_result_with_vietnamese_notice(): void
+    {
+        config(['zalo_bot.max_tool_result_chars' => 2000]);
+
+        $bridge = app(ZaloMcpToolBridgeService::class);
+
+        // Normal payload under cap stays untouched
+        $shortPayload = str_repeat("Dòng chi phí hợp lệ 120.000.000 đ\n", 20);
+        $this->assertSame($shortPayload, $bridge->truncateToolResult($shortPayload, 'finance_ledger_inspect'));
+
+        // Oversized payload over cap is cleanly truncated <= max_tool_result_chars with explicit Vietnamese notice
+        $hugePayload = str_repeat("Hạng mục nhà thầu phụ Công trình Y Ơn: 150.000.000 đ\n", 120);
+        $this->assertGreaterThan(2000, mb_strlen($hugePayload, 'UTF-8'));
+
+        $truncated = $bridge->truncateToolResult($hugePayload, 'subcontractor_inspect');
+        $this->assertLessThanOrEqual(2000, mb_strlen($truncated, 'UTF-8'));
+        $this->assertStringContainsString('subcontractor_inspect', $truncated);
+        $this->assertStringContainsString('đã được rút gọn', $truncated);
     }
 }

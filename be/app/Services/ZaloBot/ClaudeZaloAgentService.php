@@ -17,7 +17,7 @@ class ClaudeZaloAgentService
 {
     private const API_URL = 'https://api.anthropic.com/v1/messages';
 
-    private const DEFAULT_TIMEOUT_SECONDS = 45;
+    private const DEFAULT_TIMEOUT_SECONDS = 75;
 
     public function __construct(
         private readonly ZaloMcpToolBridgeService $toolBridge,
@@ -141,7 +141,7 @@ class ClaudeZaloAgentService
         $maxTokens = max(256, $profile->maxTokens);
         $maxToolRounds = max(1, $profile->maxRounds);
         $anthropicTimeout = max(10, (int) config('zalo_bot.anthropic_timeout', self::DEFAULT_TIMEOUT_SECONDS));
-        $turnTimeBudgetSeconds = max(15, (int) config('zalo_bot.turn_time_budget_seconds', 110));
+        $turnTimeBudgetSeconds = max(15, (int) config('zalo_bot.turn_time_budget_seconds', 150));
 
         /** @var array<int, ZaloPendingAction> $pendingActions */
         $pendingActions = [];
@@ -168,6 +168,7 @@ class ClaudeZaloAgentService
         $needsSynthesis = false;
         $synthesisReason = '';
         $pauseContinues = 0;
+        $maxTokensToolRetries = 0;
         /** @var array<int, string> $pauseAccumulatedText */
         $pauseAccumulatedText = [];
         $primaryFailedWithRetryableHttp = false;
@@ -417,6 +418,39 @@ class ClaudeZaloAgentService
 
             if ($stopReason === 'max_tokens') {
                 if ($roundToolNames !== []) {
+                    $hasChartToolAttempt = array_intersect($roundToolNames, [
+                        ZaloMcpToolBridgeService::VIRTUAL_TOOL_RENDER_BI_DASHBOARD,
+                        ZaloMcpToolBridgeService::VIRTUAL_TOOL_RENDER_CHART,
+                    ]) !== [];
+
+                    if (
+                        $hasChartToolAttempt
+                        && $hasToolResults
+                        && $maxTokensToolRetries < 1
+                        && $round < $maxToolRounds
+                        && (microtime(true) - $turnStartedAt) < $turnTimeBudgetSeconds
+                    ) {
+                        $maxTokensToolRetries++;
+                        $recoveryMode = 'max_tokens_tool_retry';
+                        $retryInstruction = 'Lượt gọi công cụ biểu đồ vừa rồi bị cắt do vượt giới hạn độ dài đầu ra (max_tokens). '
+                            .'Hãy gom toàn bộ số liệu đã thu thập vào DUY NHẤT 1 lệnh `zalo_render_bi_dashboard` gọn '
+                            .'(hoặc tối đa 1 lệnh `zalo_render_chart` ngắn gọn chỉ gồm các hạng mục lớn nhất) — '
+                            .'KHÔNG phát nhiều lệnh biểu đồ song song và rút ngắn suy luận.';
+                        $messages = $this->appendUserInstructionSafely($messages, $retryInstruction);
+
+                        Log::warning('Zalo Bot retrying once with tools after max_tokens_with_tool_use', [
+                            'trace_id' => $traceId,
+                            'zalo_message_id' => $normalizedZaloMessageId,
+                            'chat_id' => $chatId,
+                            'user_id' => $user->id,
+                            'round' => $round,
+                            'model' => $activeModel,
+                            'dropped_tools' => $roundToolNames,
+                        ]);
+
+                        continue;
+                    }
+
                     if ($hasToolResults) {
                         $needsSynthesis = true;
                         $synthesisReason = 'max_tokens_with_tool_use';
@@ -488,10 +522,24 @@ class ClaudeZaloAgentService
             break;
         }
 
+        // Guard: if a chart/BI photo was generated but the model only echoed the photo caption verbatim,
+        // force a 1-shot analytical synthesis call so the user receives real CFO commentary below the chart.
+        if (
+            $attachments !== []
+            && $hasToolResults
+            && ! $needsSynthesis
+            && trim($replyText) !== ''
+            && $this->isRedundantCaptionReply($replyText, $attachments)
+        ) {
+            $replyText = '';
+            $needsSynthesis = true;
+            $synthesisReason = 'redundant_caption_reply';
+        }
+
         // 1-Shot Final Synthesis Call (omitting `tools` with sanitized toolless messages) when tool results were collected but no final text was returned.
         if ($needsSynthesis && $hasToolResults && trim($replyText) === '') {
             $synthesisPrompt = $attachments !== []
-                ? 'Ảnh Power BI Dashboard/biểu đồ đã được tạo ở trên. CHỈ trả lời DUY NHẤT 1 dòng chú thích ngắn gọn (VD: "Báo cáo <Tên> — <Kỳ>"). TUYỆT ĐỐI KHÔNG viết phân tích, nhận xét hay khuyến nghị. Không gọi thêm công cụ nào nữa.'
+                ? 'Ảnh Power BI Dashboard/biểu đồ đã được tạo và đính kèm chú thích ảnh ở trên. Dựa trên toàn bộ số liệu ERP và tóm tắt báo cáo đã thu thập, hãy viết ngay phần PHÂN TÍCH & NHẬN XÉT ĐIỀU HÀNH bằng tiếng Việt thuần (KHÔNG dùng bảng Markdown, <= 1.200 ký tự) gồm 4 phần ngắn gọn: 📌 Điểm nhấn chính, 📊 Phân tích trọng tâm (2–3 gạch đầu dòng), ⚠️ Cảnh báo rủi ro, 🎯 Đề xuất hành động. TUYỆT ĐỐI KHÔNG lặp lại dòng tiêu đề/chú thích ảnh làm toàn bộ câu trả lời và không gọi thêm công cụ nào nữa.'
                 : 'Dựa trên toàn bộ dữ liệu công cụ ERP đã thu thập ở trên, hãy tổng hợp ngay câu trả lời tiếng Việt đầy đủ, ngắn gọn dưới 1.800 ký tự cho người dùng. Không gọi thêm công cụ nào nữa.';
             $synthesisMessages = $this->appendUserInstructionSafely(
                 $this->sanitizeMessagesForToollessCall($messages),
@@ -588,7 +636,7 @@ class ClaudeZaloAgentService
                 ? $this->appendUserInstructionSafely(
                     $cleanMessages,
                     $attachments !== []
-                        ? 'Ảnh Power BI Dashboard/biểu đồ đã được tạo ở trên. CHỈ trả lời DUY NHẤT 1 dòng chú thích ngắn gọn. TUYỆT ĐỐI KHÔNG viết phân tích hay nhận xét. Không gọi thêm công cụ nào nữa.'
+                        ? 'Ảnh Power BI Dashboard/biểu đồ đã được tạo và đính kèm chú thích ảnh ở trên. Dựa trên toàn bộ số liệu ERP đã thu thập, hãy viết phần PHÂN TÍCH & NHẬN XÉT ĐIỀU HÀNH tiếng Việt thuần (KHÔNG dùng bảng Markdown, <= 1.200 ký tự) gồm: 📌 Điểm nhấn chính, 📊 Phân tích trọng tâm, ⚠️ Cảnh báo rủi ro, 🎯 Đề xuất hành động. TUYỆT ĐỐI KHÔNG lặp lại dòng chú thích ảnh và không gọi thêm công cụ nào nữa.'
                         : 'Dựa trên toàn bộ dữ liệu công cụ ERP đã thu thập ở trên, hãy tổng hợp ngay câu trả lời tiếng Việt đầy đủ, ngắn gọn dưới 1.800 ký tự cho người dùng. Không gọi thêm công cụ nào nữa.'
                 )
                 : $cleanMessages;
@@ -681,7 +729,7 @@ class ClaudeZaloAgentService
         }
 
         $replyText = trim($replyText);
-        if ($replyText === '') {
+        if ($replyText === '' || ($attachments !== [] && $this->isRedundantCaptionReply($replyText, $attachments))) {
             Log::warning('Zalo Bot empty reply fallback triggered', [
                 'trace_id' => $traceId,
                 'zalo_message_id' => $normalizedZaloMessageId,
@@ -695,8 +743,13 @@ class ClaudeZaloAgentService
             ]);
 
             if ($attachments !== []) {
-                $firstCaption = trim((string) ($attachments[0]['caption'] ?? ''));
-                $replyText = $firstCaption !== '' ? $firstCaption : 'Báo cáo Power BI';
+                $deterministicCommentary = $this->extractAttachmentCommentary($attachments);
+                if ($deterministicCommentary !== '') {
+                    $replyText = $deterministicCommentary;
+                    $recoveryMode = $recoveryMode ?? 'deterministic_bi_commentary';
+                } else {
+                    $replyText = 'Đã xuất ảnh Power BI Dashboard đính kèm ở trên. Bạn có thể yêu cầu đào sâu chi tiết từng hạng mục hoặc từng dự án cụ thể nếu cần.';
+                }
             } else {
                 $replyText = $pendingActions !== []
                     ? 'Đã chuẩn bị bản xem trước thao tác. Vui lòng xác nhận bằng cú pháp XN <MÃ> hoặc hủy bằng HUY <MÃ>.'
@@ -883,12 +936,18 @@ QUY TẮC TRẢ LỜI TRÊN ZALO:
      • Ưu tiên dùng chế độ preset `report_type` (`taichinh` | `congno` | `dongtien` | `duan` | `kpi` | `chiphi`) kèm `period` khi yêu cầu khớp 6 nhóm báo cáo có sẵn (nhanh, số liệu DB trực tiếp chính xác 100%).
      • Báo cáo tài chính/doanh thu/lợi nhuận cho **1 dự án cụ thể**: dùng `zalo_render_bi_dashboard(report_type="taichinh", project_code="DA-...", include_payables=...)` hoặc `report_type="duan"` kèm `project_code="DA-..."`. KHÔNG truyền `project_code` cho các preset toàn công ty (`congno`, `dongtien`, `kpi`, `chiphi`).
      • Khi khách yêu cầu tính luôn **nợ phải trả nhà cung cấp & nợ phải trả nhà thầu phụ** (`doanh thu - chi phí - nợ NCC - nợ NTP`, lợi nhuận dự kiến sau công nợ): truyền `include_payables=true` vào `report_type="taichinh"` (áp dụng được cho cả toàn công ty lẫn 1 dự án cụ thể kèm `project_code`).
-     • Dùng chế độ `custom_spec` (`title`, `subtitle`, `period_label`, `layout` = `"mobile_portrait"|"landscape"`, `kpis`, `charts`, `table` với `headers`/`rows`) sau khi đã gọi công cụ ERP MCP lấy số liệu thật cho các yêu cầu báo cáo/so sánh tùy chỉnh.
-     • Khi khách yêu cầu **"bằng biểu đồ"** / **"vẽ biểu đồ"** / **"xem biểu đồ"**: BẮT BUỘC gọi `zalo_render_bi_dashboard` tạo ảnh biểu đồ trước khi kết thúc, tuyệt đối không chỉ trả lời văn bản thuần.
-     • BẮT BUỘC HIỂN THỊ ĐẦY ĐỦ: Khi vẽ bất kỳ biểu đồ nào (`zalo_render_chart` hoặc `custom_spec`), phải truyền **tên dự án / nhà cung cấp / nhà thầu phụ đầy đủ** (không viết tắt, không cắt `...`) và **số tiền VNĐ đầy đủ** (VD: `10630000` với `unit="VNĐ"`, TUYỆT ĐỐI KHÔNG tự chia sang `triệu đ` hay `tỷ đ`).
+     • Dùng chế độ `custom_spec` (`title`, `subtitle`, `period_label`, `theme`, `scope_badge`, `callout`, `layout` = `"mobile_portrait"|"landscape"`, `kpis`, `charts`, `table` với `headers`/`rows`) sau khi đã gọi công cụ ERP MCP lấy số liệu thật cho các yêu cầu báo cáo/so sánh tùy chỉnh. Chọn đúng loại biểu đồ: `waterfall` cho cầu lợi nhuận dự án / P&L (`HĐ → -Chi phí → -Nợ NCC → -Nợ NTP → =LN dự kiến`), `bullet` cho KPI/dự toán so với mục tiêu 100%, `donut_kpi` cho cơ cấu chi phí, `combo` cho xu hướng nhiều kỳ, `horizontal_bar` cho xếp hạng Top công nợ/dự án/đối tác, `grouped_bar` cho so sánh 2 kỳ.
+     • Khi khách yêu cầu **"bằng biểu đồ"** / **"vẽ biểu đồ"** / **"xem biểu đồ"** hoặc bất kỳ báo cáo phân tích số liệu nào: BẮT BUỘC gọi `zalo_render_bi_dashboard` tạo ảnh Power BI Dashboard trước khi kết thúc, tuyệt đối không chỉ trả lời văn bản thuần.
+     • GOM GỌN BIỂU ĐỒ (TRÁNH VƯỢT TOKEN): Khi người dùng yêu cầu nhiều hạng mục chi phí / nhiều biểu đồ (VD: nhà thầu phụ + nhà cung cấp + chi phí dự án), LUÔN ưu tiên gom vào DUY NHẤT 1 lệnh `zalo_render_bi_dashboard` (kèm nhiều `charts` hoặc `table` gọn, ưu tiên Top mục tiêu biểu); TUYỆT ĐỐI KHÔNG phát 3+ lệnh biểu đồ khổng lồ song song trong cùng 1 lượt.
+     • BẮT BUỘC HIỂN THỊ ĐẦY ĐỦ: Khi vẽ bất kỳ biểu đồ nào (`custom_spec` hoặc `zalo_render_chart`), phải truyền **tên dự án / nhà cung cấp / nhà thầu phụ đầy đủ** (không viết tắt, không cắt `...`) và **số tiền VNĐ đầy đủ** (VD: `10630000` với `unit="VNĐ"`, TUYỆT ĐỐI KHÔNG tự chia sang `triệu đ` hay `tỷ đ`).
      • Chỉ dùng `zalo_render_chart` khi `zalo_render_bi_dashboard` không khả dụng hoặc gặp lỗi.
-   - CHẾ ĐỘ CHỈ HÌNH ẢNH POWER BI (ZERO COMMENTARY — BẮT BUỘC): Sau khi đã tạo và đính kèm ảnh Power BI Dashboard / biểu đồ, CHỈ trả lời DUY NHẤT 1 dòng chú thích ngắn gọn (VD: `Báo cáo Tài chính — Tháng 12/2026`). TUYỆT ĐỐI KHÔNG viết đoạn văn, KHÔNG liệt kê lại số liệu dạng bullet, KHÔNG viết "nhận xét", "phân tích", "đánh giá", "khuyến nghị" hay "đề xuất".
-   - Khi không thể tạo ảnh (cả `zalo_render_bi_dashboard` và `zalo_render_chart` đều tắt/lỗi), KHÔNG từ chối và KHÔNG dùng bảng Markdown hay khối mã ```. Hãy dựng biểu đồ cột ngang Unicode ngắn gọn (█ và ░, tối đa 10 ô/dòng) kèm nhãn số liệu, không viết phân tích dài dòng.
+   - CHẾ ĐỘ BIỂU ĐỒ + PHÂN TÍCH ĐIỀU HÀNH CFO BÊN DƯỚI (BẮT BUỘC): Sau khi đã tạo và đính kèm ảnh Power BI Dashboard / biểu đồ (chú thích ảnh chỉ 1 dòng ngắn gọn), tin nhắn văn bản gửi kèm bên dưới BẮT BUỘC phải là phần PHÂN TÍCH & NHẬN XÉT NGHIỆP VỤ súc tích (văn bản thuần, KHÔNG dùng bảng Markdown, <= 1.200 ký tự) gồm 4 phần:
+     1. 📌 Điểm nhấn chính: 1 câu chốt kết quả nổi bật (lãi/lỗ, biên %, tiến độ, dư nợ).
+     2. 📊 Phân tích trọng tâm: 2–3 gạch đầu dòng chỉ rõ động lực chính/nguyên nhân chênh lệch (không chép lại nguyên bảng số liệu).
+     3. ⚠️ Cảnh báo rủi ro: 1–2 điểm cần lưu ý (biên mỏng < 10%, vượt dự toán, công nợ lớn, CPI/SPI < 1, phiếu chưa duyệt).
+     4. 🎯 Đề xuất hành động: 1–2 khuyến nghị cụ thể cho quản lý/GĐ.
+     TUYỆT ĐỐI KHÔNG chỉ lặp lại nguyên văn dòng tiêu đề hoặc chú thích ảnh làm tin nhắn trả lời.
+   - Khi không thể tạo ảnh (cả `zalo_render_bi_dashboard` và `zalo_render_chart` đều tắt/lỗi), KHÔNG từ chối và KHÔNG dùng bảng Markdown hay khối mã ```. Hãy dựng biểu đồ cột ngang Unicode ngắn gọn (█ và ░, tối đa 10 ô/dòng) kèm nhận xét ngắn gọn.
 7. Khi người dùng hỏi chung chung về báo cáo/tình hình công ty mà không nêu rõ dự án/phạm vi (VD: "báo cáo tổng quan", "tình hình công ty", "doanh thu/chi phí"), MẶC ĐỊNH gọi ngay `zalo_render_bi_dashboard` (VD: `report_type="taichinh"` hoặc `report_type="duan"`), hoặc tra cứu tổng hợp `company_overview_report` / `finance_all_projects_summary` nếu người dùng chỉ hỏi tra cứu nhanh không cần biểu đồ. KHÔNG gọi lặp từng dự án lẻ khi có công cụ tổng hợp, KHÔNG bỏ trống câu trả lời và KHÔNG chỉ hỏi ngược lại.
 8. Khi người dùng yêu cầu ghi nhớ thói quen trình bày, đơn vị tiền tệ, kiểu biểu đồ, phạm vi mặc định hoặc ghi chú cá nhân (VD: "từ nay báo cáo theo đơn vị tỷ đồng", "luôn trả lời ngắn gọn kiểu điều hành"), hãy gọi ngay công cụ `zalo_save_user_preference` để lưu cho chính người dùng đó mà không cần xác nhận `XN`.
 9. Hướng dẫn chọn công cụ tra cứu chuyên sâu:
@@ -1099,6 +1158,61 @@ PROMPT;
             'error' => null,
             'latency_ms' => $latencyMs,
         ];
+    }
+
+    /**
+     * Detect when the LLM's reply merely echoes an attached photo's caption verbatim instead of providing analysis.
+     *
+     * @param  array<int, array<string, mixed>>  $attachments
+     */
+    private function isRedundantCaptionReply(string $replyText, array $attachments): bool
+    {
+        $normalizedReply = $this->normalizeComparableText($replyText);
+        if ($normalizedReply === '') {
+            return true;
+        }
+
+        foreach ($attachments as $attachment) {
+            if (! is_array($attachment)) {
+                continue;
+            }
+            $caption = $this->normalizeComparableText((string) ($attachment['caption'] ?? ''));
+            if ($caption !== '' && $normalizedReply === $caption) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Extract deterministic CFO commentary attached by BI/chart tools as a safe zero-hallucination fallback.
+     *
+     * @param  array<int, array<string, mixed>>  $attachments
+     */
+    private function extractAttachmentCommentary(array $attachments): string
+    {
+        foreach ($attachments as $attachment) {
+            if (! is_array($attachment)) {
+                continue;
+            }
+            $commentary = trim((string) ($attachment['commentary'] ?? ''));
+            if ($commentary !== '') {
+                return $commentary;
+            }
+        }
+
+        return '';
+    }
+
+    private function normalizeComparableText(string $text): string
+    {
+        $clean = mb_strtolower(trim($text), 'UTF-8');
+        $clean = (string) preg_replace('/^[📊📈📉📋📌•\-*\s]+/u', '', $clean);
+        $clean = (string) preg_replace('/[\x{2013}\x{2014}]/u', '-', $clean);
+        $clean = (string) preg_replace('/\s+/u', ' ', $clean);
+
+        return trim($clean, " \t\n\r\0\x0B.:;");
     }
 
     /**

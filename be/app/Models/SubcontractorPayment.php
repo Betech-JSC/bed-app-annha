@@ -192,13 +192,15 @@ class SubcontractorPayment extends Model
         }
         $this->paid_at = now();
         $this->status = 'paid';
-        
-        // Cập nhật tổng thanh toán cho subcontractor
-        if ($this->subcontractor) {
-            $this->subcontractor->recordPayment($this->amount);
+
+        $saved = $this->save();
+
+        // Tính lại tổng thanh toán từ bảng subcontractor_payments (single source of truth)
+        if ($saved && $this->subcontractor) {
+            $this->subcontractor->recalculateFinancials();
         }
-        
-        return $this->save();
+
+        return $saved;
     }
 
     public function reject(?User $user = null, ?string $reason = null): bool
@@ -376,10 +378,14 @@ class SubcontractorPayment extends Model
 
         static::saved(function ($payment) {
             $payment->syncToCostTable();
+            if ($payment->wasChanged('status') || $payment->wasChanged('amount') || ($payment->wasRecentlyCreated && $payment->status === 'paid')) {
+                $payment->subcontractor?->recalculateFinancials();
+            }
         });
 
         static::deleted(function ($payment) {
             Cost::where('subcontractor_payment_id', $payment->id)->delete();
+            $payment->subcontractor?->recalculateFinancials();
         });
     }
 }

@@ -60,7 +60,7 @@ class CrmSubcontractorController extends Controller
                     'total_quote' => $totalQuote,
                     'total_paid' => $totalPaid,
                     'advance_payment' => (float) $row->advance_payment,
-                    'remaining_amount' => max(0.0, $totalQuote - $totalPaid),
+                    'remaining_amount' => $totalQuote - $totalPaid,
                     'payment_status' => ($totalQuote > 0 && $totalPaid >= $totalQuote) ? 'completed' : ($totalPaid > 0 ? 'partial' : 'pending'),
                 ];
             });
@@ -210,7 +210,7 @@ class CrmSubcontractorController extends Controller
                 'projects_count' => $projects->count(),
                 'total_quote' => $totalQuote, 'total_paid' => $totalPaid,
                 'total_advance' => (float) $projects->sum('advance_amount'),
-                'remaining_amount' => max(0.0, $totalQuote - $totalPaid),
+                'remaining_amount' => $totalQuote - $totalPaid,
                 'pending_amount' => (float) $projects->sum('pending_amount'),
                 'payment_status' => ($totalQuote > 0 && $totalPaid >= $totalQuote) ? 'completed' : ($totalPaid > 0 ? 'partial' : 'pending'),
             ],
@@ -234,7 +234,7 @@ class CrmSubcontractorController extends Controller
             'id' => $sub->id, 'project_id' => $sub->project_id, 'global_subcontractor_id' => $sub->global_subcontractor_id,
             'name' => $sub->name, 'category' => $sub->category, 'total_quote' => $totalQuote, 'total_paid' => $totalPaid,
             'advance_amount' => (float) $sub->advance_payment > 0 ? (float) $sub->advance_payment : $advanceFromPayments,
-            'remaining_amount' => max(0.0, $totalQuote - $totalPaid), 'pending_amount' => $pendingAmount,
+            'remaining_amount' => $totalQuote - $totalPaid, 'pending_amount' => $pendingAmount,
             'payment_status' => $sub->payment_status, 'progress_status' => $sub->progress_status,
             'progress_start_date' => $sub->progress_start_date?->format('Y-m-d'),
             'progress_end_date' => $sub->progress_end_date?->format('Y-m-d'),
