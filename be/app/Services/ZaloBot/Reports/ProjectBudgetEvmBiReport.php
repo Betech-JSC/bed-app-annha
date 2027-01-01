@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\ZaloBot\Reports;
 
+use App\Constants\Permissions;
 use App\Models\AdditionalCost;
 use App\Models\Cost;
 use App\Models\Project;
@@ -61,6 +62,10 @@ class ProjectBudgetEvmBiReport
      */
     private function buildPortfolioOverview(User $user): array
     {
+        if (! BiFormattingHelper::canAccessBiReport($user, 'duan')) {
+            return ['_error' => 'Tài khoản CRM của bạn chưa có quyền xem Báo cáo Tổng quan Dự án.'];
+        }
+
         $overview = $this->aggregateProjectReportService->buildCompanyOverview($user, [
             'limit' => 50,
         ]);
@@ -74,15 +79,22 @@ class ProjectBudgetEvmBiReport
         $totalProjects = (int) ($portfolio['total_projects'] ?? 0);
         $avgProgress = (float) ($portfolio['average_progress'] ?? 0);
 
-        $totalContract = (float) ($totals['total_revenue'] ?? 0);
-        $totalActualCost = (float) ($totals['total_costs'] ?? 0);
-        $costRatio = $totalContract > 0 ? round(($totalActualCost / $totalContract) * 100, 1) : 0.0;
+        $hasAnyFinanceAccess = ((int) ($totals['included_projects_count'] ?? 0)) > 0;
+        $totalContract = $hasAnyFinanceAccess ? (float) ($totals['total_revenue'] ?? 0) : 0.0;
+        $totalActualCost = $hasAnyFinanceAccess ? (float) ($totals['total_costs'] ?? 0) : 0.0;
+        $costRatio = ($hasAnyFinanceAccess && $totalContract > 0) ? round(($totalActualCost / $totalContract) * 100, 1) : 0.0;
 
-        // Fetch latest approved budget per project in 1 query for Budget vs Actual comparison
+        // Fetch latest approved budget ONLY for projects where user has budget/finance/cost/EVM view permission
         $projectIds = array_values(array_filter(array_map(static fn ($p) => (int) ($p['id'] ?? 0), $projects)));
+        $budgetAllowedProjectIds = BiFormattingHelper::filterProjectIdsByPermissions($user, $projectIds, [
+            Permissions::FINANCE_VIEW,
+            Permissions::COST_VIEW,
+            Permissions::BUDGET_VIEW,
+            Permissions::EVM_VIEW,
+        ]);
         $budgetsByProject = [];
-        if (! empty($projectIds)) {
-            $budgetRows = ProjectBudget::whereIn('project_id', $projectIds)
+        if (! empty($budgetAllowedProjectIds)) {
+            $budgetRows = ProjectBudget::whereIn('project_id', $budgetAllowedProjectIds)
                 ->where('status', 'approved')
                 ->orderByDesc('budget_date')
                 ->orderByDesc('id')
@@ -114,6 +126,7 @@ class ProjectBudgetEvmBiReport
         $chartLabels = [];
         $budgetSeries = [];
         $actualSeries = [];
+        $progressSeries = [];
         $tableRows = [];
         $sumBudgetOrContract = 0.0;
         $sumActualTop = 0.0;
@@ -125,7 +138,7 @@ class ProjectBudgetEvmBiReport
             $fin = $p['finance'] ?? null;
             $rev = (float) ($fin['total_revenue'] ?? 0);
             $cost = (float) ($fin['total_costs'] ?? 0);
-            $budget = $budgetsByProject[$pid] ?? $rev;
+            $budget = $fin !== null ? ($budgetsByProject[$pid] ?? $rev) : 0.0;
             $progress = $p['progress_percentage'] !== null ? (float) $p['progress_percentage'] : 0.0;
             $statusLabel = self::STATUS_LABELS[(string) ($p['status'] ?? '')] ?? (string) ($p['status'] ?? '—');
 
@@ -136,9 +149,12 @@ class ProjectBudgetEvmBiReport
             $chartLabels[] = BiFormattingHelper::truncate($fullProjectLabel, 120);
             $budgetSeries[] = $budget;
             $actualSeries[] = $cost;
+            $progressSeries[] = $progress;
 
-            $sumBudgetOrContract += $budget;
-            $sumActualTop += $cost;
+            if ($fin !== null) {
+                $sumBudgetOrContract += $budget;
+                $sumActualTop += $cost;
+            }
 
             $tableRows[] = [
                 trim($code),
@@ -155,16 +171,62 @@ class ProjectBudgetEvmBiReport
             $chartLabels = ['Chưa có dữ liệu'];
             $budgetSeries = [0.0];
             $actualSeries = [0.0];
+            $progressSeries = [0.0];
         }
 
         $chartUnit = BiFormattingHelper::chooseChartUnit(array_merge($budgetSeries, $actualSeries));
 
-        $portfolioCalloutTone = $costRatio > 90 ? 'negative' : ($costRatio > 80 ? 'warning' : 'positive');
-        $portfolioCalloutText = "{$inProgressCount}/{$totalProjects} dự án đang thi công (tiến độ TB " . BiFormattingHelper::formatPercent($avgProgress) . '), tỷ lệ thực chi/HĐ ' . BiFormattingHelper::formatPercent($costRatio) . '.';
+        $portfolioCalloutTone = ! $hasAnyFinanceAccess
+            ? 'info'
+            : ($costRatio > 90 ? 'negative' : ($costRatio > 80 ? 'warning' : 'positive'));
+        $portfolioCalloutText = $hasAnyFinanceAccess
+            ? "{$inProgressCount}/{$totalProjects} dự án đang thi công (tiến độ TB " . BiFormattingHelper::formatPercent($avgProgress) . '), tỷ lệ thực chi/HĐ ' . BiFormattingHelper::formatPercent($costRatio) . '.'
+            : "{$inProgressCount}/{$totalProjects} dự án đang thi công (tiến độ TB " . BiFormattingHelper::formatPercent($avgProgress) . '). Số liệu tài chính/ngân sách được ẩn theo quyền CRM.';
+
+        $portfolioChart = $hasAnyFinanceAccess
+            ? [
+                'title' => 'Đối chiếu Ngân sách / HĐ vs Thực chi theo Dự án (Top 8)',
+                'type' => 'dumbbell',
+                'orientation' => 'horizontal',
+                'unit' => $chartUnit['unit'],
+                'labels' => $chartLabels,
+                'series' => [
+                    [
+                        'name' => 'Ngân sách / HĐ',
+                        'color' => '#1D4ED8',
+                        'data' => BiFormattingHelper::scaleSeries($budgetSeries, $chartUnit),
+                    ],
+                    [
+                        'name' => 'Thực chi',
+                        'color' => '#D97706',
+                        'data' => BiFormattingHelper::scaleSeries($actualSeries, $chartUnit),
+                    ],
+                ],
+            ]
+            : [
+                'title' => 'Tiến độ thi công theo Dự án (Top 8)',
+                'type' => 'horizontal_bar',
+                'unit' => '%',
+                'labels' => $chartLabels,
+                'series' => [
+                    [
+                        'name' => 'Tiến độ (%)',
+                        'color' => '#2563EB',
+                        'data' => $progressSeries,
+                    ],
+                ],
+            ];
+
+        $heatmapChart = $this->buildProjectHealthHeatmap($topProjects, $budgetsByProject, $hasAnyFinanceAccess);
+        $portfolioCharts = ! empty($heatmapChart['rows'])
+            ? [$heatmapChart, $portfolioChart]
+            : [$portfolioChart];
 
         return [
             'title' => 'Báo cáo Tổng quan Dự án',
-            'subtitle' => 'Ngân sách / Hợp đồng vs Thực chi & Tiến độ thi công',
+            'subtitle' => $hasAnyFinanceAccess
+                ? 'Ngân sách / Hợp đồng vs Thực chi & Tiến độ thi công'
+                : 'Tiến độ thi công & Trạng thái dự án (Ẩn tài chính theo quyền CRM)',
             'period_label' => 'Tính đến ' . Carbon::now()->format('d/m/Y'),
             'scope_badge' => "Danh mục {$totalProjects} dự án",
             'theme' => (string) config('zalo_bot.bi_renderer.theme', 'executive_light'),
@@ -186,25 +248,27 @@ class ProjectBudgetEvmBiReport
                 ],
                 [
                     'label' => 'Tổng Giá trị HĐ',
-                    'value' => BiFormattingHelper::formatVnd($totalContract),
-                    'unit' => 'HĐ + Phát sinh đã duyệt',
-                    'delta' => 'Đã thu: ' . BiFormattingHelper::formatVnd((float) ($totals['total_paid'] ?? 0)),
+                    'value' => $hasAnyFinanceAccess ? BiFormattingHelper::formatVnd($totalContract) : 'Ẩn (thiếu quyền)',
+                    'unit' => $hasAnyFinanceAccess ? 'HĐ + Phát sinh đã duyệt' : 'Cần quyền Tài chính/Chi phí',
+                    'delta' => $hasAnyFinanceAccess ? ('Đã thu: ' . BiFormattingHelper::formatVnd((float) ($totals['total_paid'] ?? 0))) : 'Đã ẩn theo RBAC',
                     'delta_pct' => null,
                     'trend' => 'neutral',
                     'good_direction' => 'up',
                 ],
                 [
                     'label' => 'Tổng Thực chi',
-                    'value' => BiFormattingHelper::formatVnd($totalActualCost),
-                    'unit' => 'Chi phí đã duyệt',
-                    'delta' => BiFormattingHelper::formatPercent($costRatio) . ' giá trị HĐ',
-                    'delta_pct' => $costRatio,
-                    'trend' => $costRatio > 85 ? 'up' : 'neutral',
+                    'value' => $hasAnyFinanceAccess ? BiFormattingHelper::formatVnd($totalActualCost) : 'Ẩn (thiếu quyền)',
+                    'unit' => $hasAnyFinanceAccess ? 'Chi phí đã duyệt' : 'Đã ẩn theo RBAC',
+                    'delta' => $hasAnyFinanceAccess ? (BiFormattingHelper::formatPercent($costRatio) . ' giá trị HĐ') : '—',
+                    'delta_pct' => $hasAnyFinanceAccess ? $costRatio : null,
+                    'trend' => ($hasAnyFinanceAccess && $costRatio > 85) ? 'up' : 'neutral',
                     'good_direction' => 'down',
-                    'highlight' => true,
-                    'progress' => min(100.0, max(0.0, $costRatio)),
-                    'status_label' => $costRatio > 90 ? 'Sát trần HĐ' : ($costRatio > 80 ? 'Theo dõi sát' : 'Trong tầm kiểm soát'),
-                    'status_tone' => $portfolioCalloutTone,
+                    'highlight' => $hasAnyFinanceAccess,
+                    'progress' => $hasAnyFinanceAccess ? min(100.0, max(0.0, $costRatio)) : null,
+                    'status_label' => $hasAnyFinanceAccess
+                        ? ($costRatio > 90 ? 'Sát trần HĐ' : ($costRatio > 80 ? 'Theo dõi sát' : 'Trong tầm kiểm soát'))
+                        : 'Ẩn tài chính',
+                    'status_tone' => $portfolioCalloutTone === 'info' ? 'neutral' : $portfolioCalloutTone,
                 ],
                 [
                     'label' => 'Tiến độ trung bình',
@@ -214,29 +278,11 @@ class ProjectBudgetEvmBiReport
                     'delta_pct' => null,
                     'trend' => $avgProgress >= 50 ? 'up' : 'neutral',
                     'good_direction' => 'up',
+                    'highlight' => ! $hasAnyFinanceAccess,
                     'progress' => min(100.0, max(0.0, $avgProgress)),
                 ],
             ],
-            'charts' => [
-                [
-                    'title' => 'Ngân sách / HĐ vs Thực chi theo Dự án (Top 8)',
-                    'type' => 'horizontal_bar',
-                    'unit' => $chartUnit['unit'],
-                    'labels' => $chartLabels,
-                    'series' => [
-                        [
-                            'name' => 'Ngân sách / HĐ',
-                            'color' => '#3B82F6',
-                            'data' => BiFormattingHelper::scaleSeries($budgetSeries, $chartUnit),
-                        ],
-                        [
-                            'name' => 'Thực chi',
-                            'color' => '#F59E0B',
-                            'data' => BiFormattingHelper::scaleSeries($actualSeries, $chartUnit),
-                        ],
-                    ],
-                ],
-            ],
+            'charts' => $portfolioCharts,
             'table' => [
                 'title' => 'Danh sách Dự án Trọng điểm (Top 8)',
                 'headers' => ['Mã DA', 'Tên dự án', 'Ngân sách/HĐ', 'Thực chi', 'Tiến độ', 'Trạng thái'],
@@ -245,13 +291,13 @@ class ProjectBudgetEvmBiReport
                 'summary_row' => [
                     'Tổng',
                     count($topProjects) . ' dự án',
-                    BiFormattingHelper::formatVndTable($sumBudgetOrContract),
-                    BiFormattingHelper::formatVndTable($sumActualTop),
+                    $hasAnyFinanceAccess ? BiFormattingHelper::formatVndTable($sumBudgetOrContract) : 'Ẩn',
+                    $hasAnyFinanceAccess ? BiFormattingHelper::formatVndTable($sumActualTop) : 'Ẩn',
                     BiFormattingHelper::formatPercent($avgProgress),
                     '—',
                 ],
             ],
-            'footer_note' => BiFormattingHelper::footerNote('Gõ /bc duan <mã_dự_án> để xem chi tiết EVM'),
+            'footer_note' => BiFormattingHelper::footerNote('Gõ /bc duan <mã_dự_án> để xem chi tiết dự án'),
         ];
     }
 
@@ -272,7 +318,121 @@ class ProjectBudgetEvmBiReport
             return ['_error' => "Không tìm thấy dự án '{$target}' trong phạm vi quyền của bạn."];
         }
 
+        if (! BiFormattingHelper::can($user, Permissions::PROJECT_VIEW, $project)) {
+            return ['_error' => "Tài khoản CRM của bạn chưa có quyền xem dự án '{$project->code}'."];
+        }
+
         $project->loadMissing(['contract', 'progress']);
+
+        $progress = $project->progress && $project->progress->overall_percentage !== null
+            ? max(0.0, min(100.0, (float) $project->progress->overall_percentage))
+            : 0.0;
+        $statusLabel = self::STATUS_LABELS[(string) $project->status] ?? (string) $project->status;
+
+        $canViewFinancials = BiFormattingHelper::canAny($user, [
+            Permissions::FINANCE_VIEW,
+            Permissions::COST_VIEW,
+            Permissions::BUDGET_VIEW,
+            Permissions::EVM_VIEW,
+        ], $project);
+
+        if (! $canViewFinancials) {
+            $startStr = $project->start_date ? $project->start_date->format('d/m/Y') : 'Chưa đặt';
+            $endStr = $project->end_date ? $project->end_date->format('d/m/Y') : 'Chưa đặt';
+
+            return [
+                'title' => 'Dự án: ' . BiFormattingHelper::truncate((string) ($project->name ?: $project->code), 120),
+                'subtitle' => "Mã: {$project->code} • Trạng thái: {$statusLabel} • Tiến độ thi công (Ẩn tài chính theo quyền CRM)",
+                'period_label' => 'Tính đến ' . Carbon::now()->format('d/m/Y'),
+                'scope_badge' => "Dự án {$project->code}",
+                'theme' => (string) config('zalo_bot.bi_renderer.theme', 'executive_light'),
+                'layout' => 'mobile_portrait',
+                'callout' => [
+                    'tone' => 'info',
+                    'title' => 'Thông tin tiến độ dự án',
+                    'text' => "Dự án {$project->code} đang ở trạng thái {$statusLabel}, tiến độ đạt " . BiFormattingHelper::formatPercent($progress) . '. Số liệu hợp đồng, chi phí, ngân sách và EVM được ẩn do tài khoản chưa có quyền Tài chính/Chi phí/Ngân sách/EVM.',
+                ],
+                'kpis' => [
+                    [
+                        'label' => 'Tiến độ thi công',
+                        'value' => BiFormattingHelper::formatPercent($progress),
+                        'unit' => "Trạng thái: {$statusLabel}",
+                        'delta' => "Bắt đầu: {$startStr}",
+                        'delta_pct' => null,
+                        'trend' => $progress >= 50 ? 'up' : 'neutral',
+                        'good_direction' => 'up',
+                        'highlight' => true,
+                        'progress' => $progress,
+                    ],
+                    [
+                        'label' => 'Thời hạn dự án',
+                        'value' => $endStr,
+                        'unit' => "Khởi công: {$startStr}",
+                        'delta' => $statusLabel,
+                        'delta_pct' => null,
+                        'trend' => 'neutral',
+                        'good_direction' => 'up',
+                    ],
+                    [
+                        'label' => 'Ngân sách / Thực chi',
+                        'value' => 'Ẩn (thiếu quyền)',
+                        'unit' => 'Cần quyền Tài chính/Chi phí/Ngân sách',
+                        'delta' => 'Đã ẩn theo RBAC CRM',
+                        'delta_pct' => null,
+                        'trend' => 'neutral',
+                        'good_direction' => 'down',
+                    ],
+                    [
+                        'label' => 'Chỉ số EVM',
+                        'value' => 'Ẩn (thiếu quyền)',
+                        'unit' => 'Cần quyền EVM/Ngân sách',
+                        'delta' => 'Đã ẩn theo RBAC CRM',
+                        'delta_pct' => null,
+                        'trend' => 'neutral',
+                        'good_direction' => 'up',
+                    ],
+                ],
+                'charts' => [
+                    [
+                        'title' => "Tiến độ hoàn thành dự án {$project->code}",
+                        'type' => 'bullet',
+                        'unit' => '%',
+                        'items' => [
+                            [
+                                'label' => BiFormattingHelper::truncate((string) ($project->name ?: $project->code), 120),
+                                'actual' => $progress,
+                                'target' => 100.0,
+                                'max' => 100.0,
+                                'unit' => '%',
+                                'thresholds' => [50, 80],
+                            ],
+                        ],
+                        'labels' => [BiFormattingHelper::truncate((string) ($project->name ?: $project->code), 120)],
+                        'series' => [
+                            [
+                                'name' => 'Tiến độ (%)',
+                                'color' => '#2563EB',
+                                'data' => [$progress],
+                            ],
+                        ],
+                    ],
+                ],
+                'table' => [
+                    'title' => "Tóm tắt Dự án {$project->code}",
+                    'headers' => ['Thông tin', 'Giá trị'],
+                    'alignments' => ['left', 'right'],
+                    'rows' => [
+                        ['Mã dự án', (string) $project->code],
+                        ['Trạng thái', $statusLabel],
+                        ['Tiến độ hoàn thành', BiFormattingHelper::formatPercent($progress)],
+                        ['Ngày khởi công', $startStr],
+                        ['Hạn hoàn thành', $endStr],
+                        ['Tài chính / Ngân sách / EVM', 'Ẩn (chưa cấp quyền)'],
+                    ],
+                ],
+                'footer_note' => BiFormattingHelper::footerNote("Mã DA: {$project->code} • Ẩn số liệu tài chính theo quyền CRM"),
+            ];
+        }
 
         // Contract + Additional approved revenue
         $contractValue = ($project->contract && ! in_array($project->contract->status, ['rejected', 'cancelled'], true))
@@ -291,10 +451,6 @@ class ProjectBudgetEvmBiReport
         $totalActualCost = (float) (Cost::where('project_id', $project->id)
             ->where('status', 'approved')
             ->sum('amount') ?: 0);
-
-        $progress = $project->progress && $project->progress->overall_percentage !== null
-            ? max(0.0, min(100.0, (float) $project->progress->overall_percentage))
-            : 0.0;
 
         // Approved Budget (or latest budget fallback) + CostGroup breakdown
         $budget = $project->budgets()
@@ -430,19 +586,20 @@ class ProjectBudgetEvmBiReport
             ],
             'charts' => [
                 [
-                    'title' => 'Dự toán vs Thực chi theo Nhóm chi phí',
-                    'type' => 'grouped_bar',
+                    'title' => 'Đối chiếu Dự toán vs Thực chi theo Nhóm chi phí',
+                    'type' => 'dumbbell',
+                    'orientation' => 'horizontal',
                     'unit' => $groupUnit['unit'],
                     'labels' => $groupLabels,
                     'series' => [
                         [
                             'name' => 'Dự toán',
-                            'color' => '#3B82F6',
+                            'color' => '#1D4ED8',
                             'data' => BiFormattingHelper::scaleSeries($groupEstimated, $groupUnit),
                         ],
                         [
                             'name' => 'Thực chi',
-                            'color' => '#F59E0B',
+                            'color' => '#D97706',
                             'data' => BiFormattingHelper::scaleSeries($groupActual, $groupUnit),
                         ],
                     ],
@@ -602,6 +759,99 @@ class ProjectBudgetEvmBiReport
             'ac' => $ac,
             'cpi' => $cpi,
             'spi' => $spi,
+        ];
+    }
+
+    /**
+     * Build Power BI `kpi_heatmap` Project Portfolio Health Matrix strictly from real ERP overview rows
+     * (respects finance redaction when user lacks financial view permissions).
+     *
+     * @param  array<int, array<string, mixed>>  $topProjects
+     * @param  array<int, float>  $budgetsByProject
+     * @return array<string, mixed>
+     */
+    private function buildProjectHealthHeatmap(array $topProjects, array $budgetsByProject, bool $hasAnyFinanceAccess): array
+    {
+        $rows = [];
+        $cells = [];
+        $columns = $hasAnyFinanceAccess
+            ? ['Tiến độ', 'Ngân sách', 'Dòng tiền', 'Thu KH', 'Lỗi mở']
+            : ['Tiến độ', 'Lỗi mở', 'Rủi ro'];
+
+        foreach ($topProjects as $rowIdx => $p) {
+            $pid = (int) ($p['id'] ?? 0);
+            $code = trim((string) ($p['code'] ?? ('DA' . $pid)));
+            $name = trim((string) ($p['name'] ?? $code));
+            $rows[] = BiFormattingHelper::truncate(
+                ($code !== '' && $name !== '' && $code !== $name) ? "{$code} — {$name}" : ($name ?: $code),
+                120
+            );
+
+            $progress = $p['progress_percentage'] !== null ? (float) $p['progress_percentage'] : 0.0;
+            $status = (string) ($p['status'] ?? '');
+            $progCode = ($status === 'completed' || $progress >= 70.0) ? 2 : ($progress >= 40.0 ? 1 : 0);
+            $openDefects = (int) ($p['open_defects'] ?? 0);
+            $defectCode = $openDefects === 0 ? 2 : ($openDefects <= 3 ? 1 : 0);
+
+            if (! $hasAnyFinanceAccess) {
+                $activeRisks = (int) ($p['active_risks'] ?? 0);
+                $riskCode = $activeRisks === 0 ? 2 : ($activeRisks <= 2 ? 1 : 0);
+
+                $cells[] = [0, $rowIdx, $progCode, BiFormattingHelper::formatPercent($progress)];
+                $cells[] = [1, $rowIdx, $defectCode, $openDefects . ' lỗi'];
+                $cells[] = [2, $rowIdx, $riskCode, $activeRisks . ' rủi ro'];
+                continue;
+            }
+
+            $fin = $p['finance'] ?? null;
+            $cells[] = [0, $rowIdx, $progCode, BiFormattingHelper::formatPercent($progress)];
+
+            if (! is_array($fin)) {
+                $cells[] = [1, $rowIdx, -1, 'Ẩn'];
+                $cells[] = [2, $rowIdx, -1, 'Ẩn'];
+                $cells[] = [3, $rowIdx, -1, 'Ẩn'];
+                $cells[] = [4, $rowIdx, $defectCode, $openDefects . ' lỗi'];
+                continue;
+            }
+
+            $rev = (float) ($fin['total_revenue'] ?? 0);
+            $cost = (float) ($fin['total_costs'] ?? 0);
+            $paid = (float) ($fin['total_paid'] ?? 0);
+            $budgetRef = ($budgetsByProject[$pid] ?? 0.0) > 0 ? $budgetsByProject[$pid] : $rev;
+
+            // Ngân sách (% sử dụng dự toán/HĐ)
+            if ($budgetRef > 0) {
+                $spendPct = round(($cost / $budgetRef) * 100, 1);
+                $budgetCode = $spendPct <= 85.0 ? 2 : ($spendPct <= 100.0 ? 1 : 0);
+                $budgetLabel = BiFormattingHelper::formatPercent($spendPct);
+            } else {
+                $budgetCode = $cost > 0 ? 1 : 2;
+                $budgetLabel = $cost > 0 ? 'Chưa DT' : '0%';
+            }
+
+            // Dòng tiền (Thực thu - Thực chi)
+            $netCash = $paid - $cost;
+            $cfCode = $netCash >= 0 ? 2 : (($rev > 0 && abs($netCash) <= $rev * 0.15) ? 1 : 0);
+            $cfLabel = $netCash >= 0 ? 'Dương' : 'Âm quỹ';
+
+            // Thu tiền KH (% đã thu / HĐ+PS)
+            $collectPct = $rev > 0 ? round(($paid / $rev) * 100, 1) : 0.0;
+            $collectCode = $collectPct >= 70.0 ? 2 : ($collectPct >= 40.0 ? 1 : 0);
+            $collectLabel = BiFormattingHelper::formatPercent($collectPct);
+
+            $cells[] = [1, $rowIdx, $budgetCode, $budgetLabel];
+            $cells[] = [2, $rowIdx, $cfCode, $cfLabel];
+            $cells[] = [3, $rowIdx, $collectCode, $collectLabel];
+            $cells[] = [4, $rowIdx, $defectCode, $openDefects . ' lỗi'];
+        }
+
+        return [
+            'title' => 'Ma trận Sức khỏe Danh mục Dự án',
+            'subtitle' => 'Đánh giá nhanh 0=Báo động • 1=Theo dõi • 2=Đạt chuẩn trên dữ liệu ERP live',
+            'type' => 'kpi_heatmap',
+            'rows' => $rows,
+            'columns' => $columns,
+            'cells' => $cells,
         ];
     }
 }

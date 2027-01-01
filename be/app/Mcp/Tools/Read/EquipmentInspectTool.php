@@ -13,6 +13,7 @@ use App\Mcp\Support\McpRedactor;
 use App\Models\Equipment;
 use App\Models\EquipmentAllocation;
 use App\Models\Project;
+use App\Services\AuthorizationService;
 use Illuminate\JsonSchema\JsonSchemaTypeFactory;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
@@ -47,7 +48,7 @@ class EquipmentInspectTool extends Tool
         ];
     }
 
-    public function handle(Request $request, McpAuthorizer $authorizer): Response
+    public function handle(Request $request, McpAuthorizer $authorizer, AuthorizationService $authz): Response
     {
         $projectId = $request->get('project_id') !== null ? (int) $request->get('project_id') : null;
         $project = null;
@@ -61,9 +62,20 @@ class EquipmentInspectTool extends Tool
 
         try {
             $ctx = McpContext::resolve();
-            $authorizer->authorize($ctx, 'mcp:read', Permissions::EQUIPMENT_VIEW, $project);
+            $authorizer->authorize($ctx, 'mcp:read');
         } catch (McpUnauthorizedException|McpForbiddenException $e) {
             return Response::error($e->getMessage());
+        }
+
+        // CRM 1:1 parity: allow both EQUIPMENT_VIEW and COMPANY_ASSET_VIEW (so Accountant can view assets & equipment).
+        $canView = $authz->can($ctx->user, Permissions::EQUIPMENT_VIEW, $project)
+            || $authz->can($ctx->user, Permissions::COMPANY_ASSET_VIEW, $project)
+            || $authz->can($ctx->user, Permissions::COMPANY_ASSET_VIEW);
+
+        if (! $canView) {
+            $scope = $project instanceof Project ? " cho dự án #{$project->id}" : '';
+
+            return Response::error("Người dùng không có quyền 'equipment.view' hoặc 'company_asset.view'{$scope}.");
         }
 
         $page = max(1, (int) $request->get('page', 1));

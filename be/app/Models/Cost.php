@@ -129,7 +129,10 @@ class Cost extends Model
         return $this->belongsTo(BudgetItem::class, 'budget_item_id');
     }
 
-    // Payroll relationship removed - HR module deleted
+    public function payroll(): BelongsTo
+    {
+        return $this->belongsTo(Payroll::class, 'payroll_id');
+    }
 
     public function subcontractor(): BelongsTo
     {
@@ -627,6 +630,31 @@ class Cost extends Model
     public function scopeCompanyCosts($query)
     {
         return $query->whereNull('project_id');
+    }
+
+    /**
+     * Scope for company operating costs (excluding payroll-linked and payroll-categorized costs)
+     */
+    public function scopeOperatingCompanyCosts($query)
+    {
+        return $query->whereNull('project_id')
+            ->whereNull('payroll_id')
+            ->where(function ($q) {
+                $q->whereNull('expense_category')
+                    ->orWhere('expense_category', '!=', 'payroll');
+            });
+    }
+
+    /**
+     * Scope for company payroll costs (project_id IS NULL and payroll_id IS NOT NULL or expense_category = 'payroll')
+     */
+    public function scopeCompanyPayroll($query)
+    {
+        return $query->whereNull('project_id')
+            ->where(function ($q) {
+                $q->whereNotNull('payroll_id')
+                    ->orWhere('expense_category', 'payroll');
+            });
     }
 
     /**

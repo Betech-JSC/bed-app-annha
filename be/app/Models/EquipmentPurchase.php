@@ -94,7 +94,7 @@ class EquipmentPurchase extends Model
                 'supplier_id'              => $this->supplier_id,
                 'name'                     => $costName,
                 'amount'                   => $this->total_amount ?? 0,
-                'cost_date'                => $this->created_at ?: now(),
+                'cost_date'                => $this->purchase_date ?: $this->created_at ?: now(),
                 'category'                 => 'equipment',
                 'cost_group_id'            => $costGroupId,
                 'expense_category'         => $this->expense_category ?: 'capex',

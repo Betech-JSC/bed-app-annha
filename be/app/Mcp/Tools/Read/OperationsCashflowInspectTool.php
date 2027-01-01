@@ -125,7 +125,7 @@ class OperationsCashflowInspectTool extends Tool
 
         try {
             return match ($section) {
-                'overview' => $this->inspectOverview($ctx, $authorizer, $filters),
+                'overview' => $this->inspectOverview($ctx, $authorizer, $authz, $filters),
                 'petty_cash' => $this->inspectPettyCash($ctx, $authorizer, $filters),
                 'shareholders' => $this->inspectShareholders($ctx, $authorizer, $filters),
                 'cashflow' => $this->inspectCashflow($ctx, $authz, $filters),
@@ -138,41 +138,77 @@ class OperationsCashflowInspectTool extends Tool
     /**
      * @param  array<string, mixed>  $filters
      */
-    protected function inspectOverview(McpContext $ctx, McpAuthorizer $authorizer, array $filters): Response
-    {
+    protected function inspectOverview(
+        McpContext $ctx,
+        McpAuthorizer $authorizer,
+        AuthorizationService $authz,
+        array $filters
+    ): Response {
         // Matches CrmOperationsController::index()
         $authorizer->authorize($ctx, 'mcp:read', Permissions::OPERATIONS_DASHBOARD_VIEW);
 
-        // 1. Capital / Shareholders summary
-        $totalCapital = round((float) Shareholder::active()->sum('contributed_amount'), 2);
-        $activeShareholderCount = (int) Shareholder::active()->count();
-        $totalIssuedShares = (int) ShareIssuance::sum('shares_count');
+        $canViewShareholders = $authz->can($ctx->user, Permissions::SHAREHOLDER_VIEW);
+        $canViewAssets = $authz->can($ctx->user, Permissions::COMPANY_ASSET_VIEW);
+        $canViewOperatingCosts = $authz->can($ctx->user, Permissions::COMPANY_COST_VIEW)
+            || $authz->can($ctx->user, Permissions::COMPANY_FINANCIAL_VIEW);
+
+        // 1. Capital / Shareholders summary (gated by SHAREHOLDER_VIEW)
+        $shareholdersBlock = null;
+        if ($canViewShareholders) {
+            $shareholdersBlock = [
+                'total_capital' => round((float) Shareholder::active()->sum('contributed_amount'), 2),
+                'active_count' => (int) Shareholder::active()->count(),
+                'total_issued_shares' => (int) ShareIssuance::sum('shares_count'),
+            ];
+        }
 
         // 2. Contract & Operating Costs summary
         $totalContractValue = round((float) Contract::whereHas('project')->sum('contract_value'), 2);
         $completedProjectsValue = round((float) Contract::whereHas('project', fn (Builder $q) => $q->where('status', 'completed'))->sum('contract_value'), 2);
 
-        $projectCostsQuery = Cost::projectCosts()->whereHas('project')->where('status', '!=', 'rejected');
-        $operatingCostsQuery = Cost::companyCosts()->where('status', '!=', 'rejected');
-
+        $projectCostsQuery = Cost::projectCosts()->whereHas('project')->where('status', 'approved');
         if ($filters['from_date'] !== null) {
             $projectCostsQuery->whereDate('cost_date', '>=', $filters['from_date']);
-            $operatingCostsQuery->whereDate('cost_date', '>=', $filters['from_date']);
         }
         if ($filters['to_date'] !== null) {
             $projectCostsQuery->whereDate('cost_date', '<=', $filters['to_date']);
-            $operatingCostsQuery->whereDate('cost_date', '<=', $filters['to_date']);
         }
-
         $totalProjectCosts = round((float) (clone $projectCostsQuery)->sum('amount'), 2);
-        $totalOperatingCosts = round((float) (clone $operatingCostsQuery)->sum('amount'), 2);
 
-        $costsByCategory = (clone $operatingCostsQuery)
-            ->selectRaw("COALESCE(expense_category, 'uncategorized') as cat, SUM(amount) as total")
-            ->groupBy('cat')
-            ->pluck('total', 'cat')
-            ->map(static fn ($val): float => round((float) $val, 2))
-            ->toArray();
+        $totalOperatingCosts = null;
+        $pendingOperatingCosts = null;
+        $pendingOperatingCostsCount = null;
+        $costsByCategory = null;
+
+        if ($canViewOperatingCosts) {
+            $operatingCostsQuery = Cost::companyCosts()->where('status', 'approved');
+            $pendingOperatingCostsQuery = Cost::companyCosts()->whereIn('status', [
+                'draft',
+                'pending_management_approval',
+                'pending_accountant_approval',
+                'pending_management_revert',
+            ]);
+
+            if ($filters['from_date'] !== null) {
+                $operatingCostsQuery->whereDate('cost_date', '>=', $filters['from_date']);
+                $pendingOperatingCostsQuery->whereDate('cost_date', '>=', $filters['from_date']);
+            }
+            if ($filters['to_date'] !== null) {
+                $operatingCostsQuery->whereDate('cost_date', '<=', $filters['to_date']);
+                $pendingOperatingCostsQuery->whereDate('cost_date', '<=', $filters['to_date']);
+            }
+
+            $totalOperatingCosts = round((float) (clone $operatingCostsQuery)->sum('amount'), 2);
+            $pendingOperatingCosts = round((float) (clone $pendingOperatingCostsQuery)->sum('amount'), 2);
+            $pendingOperatingCostsCount = (int) (clone $pendingOperatingCostsQuery)->count();
+
+            $costsByCategory = (clone $operatingCostsQuery)
+                ->selectRaw("COALESCE(expense_category, 'uncategorized') as cat, SUM(amount) as total")
+                ->groupBy('cat')
+                ->pluck('total', 'cat')
+                ->map(static fn ($val): float => round((float) $val, 2))
+                ->toArray();
+        }
 
         // 3. Petty cash summary (matches CrmPettyCashController::index())
         $activePettyScope = static fn (Builder $q) => $q->whereNull('project_id')->orWhereHas('project');
@@ -187,29 +223,40 @@ class OperationsCashflowInspectTool extends Tool
         $cfInflows = round((float) (clone $cfQuery)->where('type', 'inflow')->sum('amount'), 2);
         $cfOutflows = round((float) (clone $cfQuery)->where('type', 'outflow')->sum('amount'), 2);
 
-        // 5. Company Assets summary (matches CrmOperationsController::index())
-        $totalAssetValue = round((float) Equipment::active()->sum('current_value'), 2);
-        $activeAssetCount = (int) Equipment::active()->count();
-        $totalDepreciation = round((float) Equipment::sum('accumulated_depreciation'), 2);
+        // 5. Company Assets summary (gated by COMPANY_ASSET_VIEW)
+        $assetsBlock = null;
+        if ($canViewAssets) {
+            $totalAssetValue = round((float) Equipment::active()->sum('current_value'), 2);
+            $activeAssetCount = (int) Equipment::active()->count();
+            $totalDepreciation = round((float) Equipment::sum('accumulated_depreciation'), 2);
 
-        $assetsByCategory = Equipment::active()
-            ->selectRaw('category, COUNT(*) as cnt, SUM(current_value) as total_value')
-            ->groupBy('category')
-            ->get()
-            ->map(static fn ($row): array => [
-                'category' => $row->category,
-                'count' => (int) $row->cnt,
-                'total_value' => round((float) $row->total_value, 2),
-            ])
-            ->values()
-            ->all();
+            $assetsByCategory = Equipment::active()
+                ->selectRaw('category, COUNT(*) as cnt, SUM(current_value) as total_value')
+                ->groupBy('category')
+                ->get()
+                ->map(static fn ($row): array => [
+                    'category' => $row->category,
+                    'count' => (int) $row->cnt,
+                    'total_value' => round((float) $row->total_value, 2),
+                ])
+                ->values()
+                ->all();
 
-        $assetsByStatus = Equipment::query()
-            ->selectRaw('status, COUNT(*) as cnt')
-            ->groupBy('status')
-            ->pluck('cnt', 'status')
-            ->map(static fn ($cnt): int => (int) $cnt)
-            ->toArray();
+            $assetsByStatus = Equipment::query()
+                ->selectRaw('status, COUNT(*) as cnt')
+                ->groupBy('status')
+                ->pluck('cnt', 'status')
+                ->map(static fn ($cnt): int => (int) $cnt)
+                ->toArray();
+
+            $assetsBlock = [
+                'total_asset_value' => $totalAssetValue,
+                'active_asset_count' => $activeAssetCount,
+                'total_depreciation' => $totalDepreciation,
+                'by_category' => $assetsByCategory,
+                'by_status' => $assetsByStatus,
+            ];
+        }
 
         // 6. Monthly cost trend (last 6 months)
         $monthlyTrend = [];
@@ -227,15 +274,17 @@ class OperationsCashflowInspectTool extends Tool
                 'label' => $month->format('m/Y'),
                 'project_costs' => round((float) Cost::projectCosts()
                     ->whereHas('project')
-                    ->where('status', '!=', 'rejected')
+                    ->where('status', 'approved')
                     ->whereDate('cost_date', '>=', $start)
                     ->whereDate('cost_date', '<=', $end)
                     ->sum('amount'), 2),
-                'operating_costs' => round((float) Cost::companyCosts()
-                    ->where('status', '!=', 'rejected')
-                    ->whereDate('cost_date', '>=', $start)
-                    ->whereDate('cost_date', '<=', $end)
-                    ->sum('amount'), 2),
+                'operating_costs' => $canViewOperatingCosts
+                    ? round((float) Cost::companyCosts()
+                        ->where('status', 'approved')
+                        ->whereDate('cost_date', '>=', $start)
+                        ->whereDate('cost_date', '<=', $end)
+                        ->sum('amount'), 2)
+                    : null,
             ];
         }
 
@@ -250,6 +299,8 @@ class OperationsCashflowInspectTool extends Tool
                 'completed_projects_value' => $completedProjectsValue,
                 'total_project_costs' => $totalProjectCosts,
                 'total_operating_costs' => $totalOperatingCosts,
+                'pending_operating_costs' => $pendingOperatingCosts,
+                'pending_operating_costs_count' => $pendingOperatingCostsCount,
                 'operating_costs_by_category' => $costsByCategory,
                 'cashflow_inflows' => $cfInflows,
                 'cashflow_outflows' => $cfOutflows,
@@ -262,18 +313,8 @@ class OperationsCashflowInspectTool extends Tool
                 'total_outflow' => $pettyOutflow,
                 'pending_count' => $pettyPendingCount,
             ],
-            'shareholders' => [
-                'total_capital' => $totalCapital,
-                'active_count' => $activeShareholderCount,
-                'total_issued_shares' => $totalIssuedShares,
-            ],
-            'assets' => [
-                'total_asset_value' => $totalAssetValue,
-                'active_asset_count' => $activeAssetCount,
-                'total_depreciation' => $totalDepreciation,
-                'by_category' => $assetsByCategory,
-                'by_status' => $assetsByStatus,
-            ],
+            'shareholders' => $shareholdersBlock,
+            'assets' => $assetsBlock,
         ]);
     }
 

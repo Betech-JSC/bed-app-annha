@@ -229,8 +229,8 @@ class AggregateProjectReportService
 
         $financialMap = $this->aggregateProjectFinancials($financeProjectIds, $startCarbon, $endCarbon, true);
 
-        $canViewCompanyCosts = $this->hasGlobalFinanceAccess($rbac);
-        $supplierPayables = $this->aggregateSupplierPayables($financeProjectIds, $includeCompanyCosts && $canViewCompanyCosts);
+        $canViewCompanyCosts = $this->hasCompanyCostAccess($rbac);
+        $supplierPayables = $this->aggregateSupplierPayables($financeProjectIds, $includeCompanyCosts && $this->hasGlobalFinanceAccess($rbac));
         $companyOverhead = [
             'included' => false,
             'redacted' => false,
@@ -596,7 +596,7 @@ class AggregateProjectReportService
     }
 
     /**
-     * Check global (null project scope) FINANCE_VIEW or COST_VIEW permission for company overhead costs.
+     * Check global (null project scope) FINANCE_VIEW or COMPANY_FINANCIAL_VIEW permission (strict CRM parity; never COST_VIEW).
      *
      * @param  array{is_global_admin: bool, global_permissions: array<string, bool>, personnel_by_project: array<int, array<int, string>>}  $rbac
      */
@@ -604,7 +604,19 @@ class AggregateProjectReportService
     {
         return $rbac['is_global_admin']
             || isset($rbac['global_permissions'][Permissions::FINANCE_VIEW])
-            || isset($rbac['global_permissions'][Permissions::COST_VIEW]);
+            || isset($rbac['global_permissions'][Permissions::COMPANY_FINANCIAL_VIEW]);
+    }
+
+    /**
+     * Check global permission to view company overhead / operating costs (`project_id IS NULL`).
+     *
+     * @param  array{is_global_admin: bool, global_permissions: array<string, bool>, personnel_by_project: array<int, array<int, string>>}  $rbac
+     */
+    protected function hasCompanyCostAccess(array $rbac): bool
+    {
+        return $rbac['is_global_admin']
+            || isset($rbac['global_permissions'][Permissions::COMPANY_COST_VIEW])
+            || isset($rbac['global_permissions'][Permissions::COMPANY_FINANCIAL_VIEW]);
     }
 
     /**

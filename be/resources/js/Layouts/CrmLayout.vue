@@ -245,9 +245,6 @@
       </a-layout-content>
     </a-layout>
 
-    <!-- AI Chat Widget (Only for BDH & Admin) -->
-    <AiChatWidget v-if="canShowAiChat" />
-
     <!-- Global Spotlight Search Modal -->
     <a-modal
       v-model:open="isSpotlightOpen"
@@ -364,7 +361,6 @@
 <script setup>
 import { ref, computed, h, watch, onMounted, onBeforeUnmount } from 'vue'
 import { Link, usePage, router } from '@inertiajs/vue3'
-import AiChatWidget from '@/Components/Crm/AiChatWidget.vue'
 import { message } from 'ant-design-vue'
 import axios from 'axios'
 import {
@@ -635,7 +631,7 @@ const selectedKeys = computed(() => {
   if (url.startsWith('/hr/org-chart')) return ['org-chart']
   if (url.startsWith('/hr/departments')) return ['departments']
   if (url.startsWith('/hr/attendance')) return ['attendance']
-  if (url.includes('mode=salary')) return ['payrolls']
+  if (url.startsWith('/hr/payrolls') || url.includes('mode=salary')) return ['payrolls']
   if (url.includes('/salary')) return ['my-payroll']
   if (url.includes('type=customer')) return ['customers']
   if (url.startsWith('/hr')) return ['employees']
@@ -643,13 +639,20 @@ const selectedKeys = computed(() => {
   if (url.startsWith('/finance/company-costs')) return ['company-costs']
   if (url.startsWith('/finance')) return ['finance']
   if (url.startsWith('/petty-cash') || url.startsWith('/admin/petty-cash')) return ['petty-cash']
-  if (url.startsWith('/operations')) return ['operations-dashboard']
+  if (url.startsWith('/operations/shareholders')) return ['shareholders']
+  if (url.startsWith('/operations/assets')) return ['company-assets']
+  if (url.startsWith('/operations')) return ['report-cashflow']
 
   if (url.startsWith('/cost-groups')) return ['cost-groups']
   if (url.startsWith('/materials')) return ['materials']
   if (url.startsWith('/warehouse-inventory')) return ['warehouse-inventory']
-  if (url.startsWith('/equipment') || url.startsWith('/operations/assets')) return ['equipment']
-  if (url.startsWith('/reports')) return ['reports']
+  if (url.startsWith('/equipment')) return ['equipment']
+  if (url.startsWith('/reports/projects')) return ['report-projects']
+  if (url.startsWith('/reports/cashflow')) return ['report-cashflow']
+  if (url.startsWith('/reports/materials')) return ['report-materials']
+  if (url.startsWith('/reports/subcontractors')) return ['report-subcontractors']
+  if (url.startsWith('/reports/suppliers')) return ['report-suppliers']
+  if (url.startsWith('/reports')) return ['report-projects']
   if (url.startsWith('/notifications')) return ['notifications']
   if (url.startsWith('/roles')) return ['roles']
   if (url.startsWith('/files')) return ['files']
@@ -658,7 +661,7 @@ const selectedKeys = computed(() => {
   return []
 })
 
-const openKeys = ref(['projects-group', 'hr-group', 'resource-group', 'operations-group', 'system-group'])
+const openKeys = ref(['reports-group', 'projects-group', 'hr-group', 'resource-group', 'operations-group', 'system-group'])
 
 // Permission helper
 const userPerms = computed(() => props.auth?.user?.permissions || [])
@@ -666,27 +669,23 @@ const isSuperAdmin = computed(() => props.auth?.user?.super_admin === true)
 const can = (perm) => isSuperAdmin.value || userPerms.value.includes(perm)
 const canAny = (...perms) => isSuperAdmin.value || perms.some(p => userPerms.value.includes(p))
 
-const canShowAiChat = computed(() => {
-  if (isSuperAdmin.value) return true
-  const userRoles = props.auth?.user?.roles || []
-  const allowedRoles = [
-    'super_admin',
-    'admin',
-    'project_manager',
-    'accountant',
-    'site_supervisor',
-    'Ban Dieu Hanh',
-    'Ban Điều Hành',
-    'Admin',
-    'Quản trị viên',
-    'Quản lý dự án',
-    'Kế toán'
-  ]
-  return userRoles.some(role => allowedRoles.includes(role))
-})
-
 const menuItems = computed(() => {
   const allItems = [
+    {
+      key: 'reports-group',
+      icon: () => h(BarChartOutlined),
+      label: 'Báo cáo',
+      children: [
+        { key: 'report-projects', label: 'Báo cáo tổng quan dự án', show: canAny('report.view', 'project.view', 'dashboard.view') },
+        { key: 'report-cashflow', label: 'Báo cáo tổng quan dòng tiền', show: canAny('report.view', 'report.financial', 'operations.dashboard.view') },
+        { key: 'report-materials', label: 'Báo cáo tổng quan vật tư', show: canAny('report.view', 'material.view') },
+        { key: 'report-subcontractors', label: 'Báo cáo tổng quan nhà thầu phụ', show: canAny('report.view', 'subcontractor.view') },
+        { key: 'report-suppliers', label: 'Báo cáo tổng quan nhà cung cấp', show: canAny('report.view', 'suppliers.view') },
+      ],
+    },
+    {
+      type: 'divider',
+    },
     {
       key: 'dashboard',
       icon: () => h(DashboardOutlined),
@@ -735,8 +734,8 @@ const menuItems = computed(() => {
       icon: () => h(BankOutlined),
       label: 'Vận hành',
       children: [
-        { key: 'operations-dashboard', label: 'Tổng quan dòng tiền', perm: 'operations.dashboard.view' },
         { key: 'shareholders', label: 'Nguồn vốn / Cổ đông', perm: 'shareholder.view' },
+        { key: 'company-assets', label: 'Tài sản cố định', perm: 'company_asset.view' },
         { key: 'company-costs', label: 'Chi phí công ty', perm: 'company_cost.view' },
         { key: 'petty-cash', label: 'Quản lý Tiền mặt', perm: 'operations.dashboard.view' },
         { key: 'monthly-plans', label: 'Kế hoạch & CV tháng', icon: () => h(CalendarOutlined), perm: 'monthly_plan.view' },
@@ -804,6 +803,11 @@ const menuItems = computed(() => {
 
 const handleMenuClick = ({ key }) => {
   const routes = {
+    'report-projects': '/reports/projects',
+    'report-cashflow': '/reports/cashflow',
+    'report-materials': '/reports/materials',
+    'report-subcontractors': '/reports/subcontractors',
+    'report-suppliers': '/reports/suppliers',
     dashboard: '/',
     approvals: '/approvals',
     projects: '/projects',

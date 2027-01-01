@@ -1450,9 +1450,14 @@
           <!-- Cash Flow -->
           <div v-if="financeView === 'cashflow'">
             <div v-if="financeLoading" class="py-8 text-center"><a-spin /></div>
-            <div v-else-if="!cashFlowData.months?.length" class="py-8 text-center"><a-empty description="Chưa có dữ liệu dòng tiền" /></div>
-            <div v-else>
-              <div class="grid grid-cols-3 gap-3 mb-4">
+            <div v-else-if="!cashFlowData.months?.length && !projectDualCashflow?.labels?.length" class="py-8 text-center"><a-empty description="Chưa có dữ liệu dòng tiền" /></div>
+            <div v-else class="space-y-4">
+              <ProjectCashflowDualChart
+                v-if="projectDualCashflow?.labels?.length"
+                :data="projectDualCashflow"
+                :title="`Dòng tiền 2 tầng — ${project.name}`"
+              />
+              <div v-if="cashFlowData.months?.length" class="grid grid-cols-3 gap-3 mb-4">
                 <div class="bg-green-50 border border-green-200 rounded-xl p-4 text-center">
                   <div class="text-xl font-bold text-green-600">{{ fmtMoney(cashFlowData.totals?.total_inflow) }}</div>
                   <div class="text-xs text-green-500">Tổng thu</div>
@@ -1466,7 +1471,7 @@
                   <div class="text-xs" :class="(cashFlowData.totals?.net_cash_flow || 0) >= 0 ? 'text-blue-500' : 'text-amber-500'">Dòng tiền ròng</div>
                 </div>
               </div>
-              <div class="border rounded-xl overflow-hidden">
+              <div v-if="cashFlowData.months?.length" class="border rounded-xl overflow-hidden">
                 <table class="w-full text-xs">
                   <thead><tr class="bg-gradient-to-r from-blue-50 to-green-50 text-gray-600 border-b">
                     <th class="text-left py-2 px-3">Tháng</th>
@@ -8801,6 +8806,7 @@
 import { ref, computed, watch, reactive, onMounted, onBeforeUnmount, nextTick, h } from 'vue'
 import { Head, router, usePage } from '@inertiajs/vue3'
 import CrmLayout from '@/Layouts/CrmLayout.vue'
+import ProjectCashflowDualChart from '@/Components/Crm/Charts/ProjectCashflowDualChart.vue'
 import { message, Modal, notification } from 'ant-design-vue'
 import { Bar } from 'vue-chartjs'
 import {
@@ -10379,6 +10385,8 @@ const costCatLabels = {
   other: 'Chi phí khác',
 }
 
+const projectDualCashflow = ref({})
+
 const loadFinanceData = async () => {
   financeLoading.value = true
   financeError.value = ''
@@ -10391,10 +10399,11 @@ const loadFinanceData = async () => {
       axios.get(`/projects/${props.project.id}/finance/subcontractor-debt`),
       axios.get(`/projects/${props.project.id}/finance/supplier-debt`),
       axios.get(`/projects/${props.project.id}/finance/warranty-retentions`),
+      axios.get('/dashboard/realtime-data', { params: { project_id: props.project.id } }),
     ])
     const labels = ['Dòng tiền', 'Lãi/Lỗ', 'NS vs Thực chi', 'Công nợ NTP', 'Công nợ NCC', 'Bảo hành']
     const refs = [cashFlowData, pnlData, bvaData, debtData, supplierDebtData, warrantyData]
-    results.forEach((r, i) => {
+    results.slice(0, 6).forEach((r, i) => {
       if (r.status === 'fulfilled') {
         refs[i].value = r.value.data?.data || r.value.data || {}
       } else {
@@ -10403,6 +10412,11 @@ const loadFinanceData = async () => {
         console.error(`Finance [${labels[i]}] error:`, r.reason)
       }
     })
+    if (results[6]?.status === 'fulfilled') {
+      projectDualCashflow.value = results[6].value.data?.charts?.projectCashflowDual || {}
+    } else {
+      projectDualCashflow.value = {}
+    }
     if (errors.length) {
       financeError.value = errors.join(' | ')
     }

@@ -5,7 +5,13 @@
   <div class="flex flex-wrap items-center justify-between gap-4 mb-6">
     <div>
       <h1 class="text-2xl font-bold text-gray-900">Tổng quan điều hành</h1>
-      <p class="text-sm text-gray-500 mt-1">Bảng điều khiển CEO — Cập nhật realtime</p>
+      <div class="flex items-center gap-2.5 mt-1 flex-wrap">
+        <p class="text-sm text-gray-500">Bảng điều khiển CEO — Tự động làm mới mỗi 30 giây</p>
+        <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/70">
+          <span class="w-1.5 h-1.5 rounded-full bg-emerald-500" :class="isPolling ? 'animate-ping' : ''"></span>
+          Cập nhật lúc {{ lastUpdatedText }}
+        </span>
+      </div>
     </div>
     <div class="flex items-center gap-3 flex-wrap">
       <!-- Project Selector Dropdown -->
@@ -28,6 +34,10 @@
       <a-range-picker v-if="activePeriod === 'Tùy chỉnh'" v-model:value="customRange" format="DD/MM/YYYY" @change="onCustomRange" size="middle" class="rounded-xl" />
       <a-switch v-model:checked="compareMode" @change="onCompareToggle" size="small" />
       <span class="text-xs text-gray-500">So sánh kỳ trước</span>
+      <a-button size="middle" class="rounded-xl" :loading="isPolling" @click="refreshNow">
+        <template #icon><ReloadOutlined /></template>
+        Làm mới
+      </a-button>
       <a-button type="primary" size="middle" class="rounded-xl premium-button shadow-blue" @click="openReportModal">
         <template #icon><BarChartOutlined /></template>
         Báo cáo
@@ -40,79 +50,124 @@
     <div class="kpi-banner__bg"></div>
     <div class="kpi-banner__content">
       <div class="kpi-item">
-        <div class="kpi-label">Dòng tiền ròng</div>
-        <div class="kpi-value" :class="stats.netCashFlow >= 0 ? 'kpi-value--green' : 'kpi-value--red'">
-          {{ fmt(stats.netCashFlow) }}
+        <div class="kpi-label">{{ selectedProjectId === 'all' ? 'Dòng tiền ròng công ty' : 'Dòng tiền ròng dự án' }}</div>
+        <div class="kpi-value" :class="(selectedProjectId === 'all' ? liveStats.companyNetCashFlow : liveStats.netCashFlow) >= 0 ? 'kpi-value--green' : 'kpi-value--red'">
+          {{ fmt(selectedProjectId === 'all' ? liveStats.companyNetCashFlow : liveStats.netCashFlow) }}
         </div>
-        <div class="kpi-sub kpi-sub--blue">Kỳ này: {{ fmt(periodStats?.netCashFlow) }}</div>
-        <div v-if="compareMode && prevPeriodStats" class="kpi-delta" :class="deltaClass(periodStats?.netCashFlow, prevPeriodStats?.netCashFlow)">
-          {{ deltaText(periodStats?.netCashFlow, prevPeriodStats?.netCashFlow) }}
+        <div class="kpi-sub kpi-sub--blue">
+          {{ selectedProjectId === 'all' ? `Ròng DA: ${fmt(liveStats.netCashFlow)}` : `Kỳ này: ${fmt(livePeriodStats?.netCashFlow)}` }}
         </div>
-      </div>
-      <div class="kpi-sep"></div>
-      <div class="kpi-item">
-        <div class="kpi-label">Tổng thực thu</div>
-        <div class="kpi-value kpi-value--cyan">{{ fmt(stats.paidPayments) }}</div>
-        <div class="kpi-sub kpi-sub--blue">Kỳ này: {{ fmt(periodStats?.paidPayments) }}</div>
-        <div v-if="compareMode && prevPeriodStats" class="kpi-delta" :class="deltaClass(periodStats?.paidPayments, prevPeriodStats?.paidPayments)">
-          {{ deltaText(periodStats?.paidPayments, prevPeriodStats?.paidPayments) }}
+        <div v-if="compareMode && livePrevPeriodStats" class="kpi-delta" :class="deltaClass(livePeriodStats?.netCashFlow, livePrevPeriodStats?.netCashFlow)">
+          {{ deltaText(livePeriodStats?.netCashFlow, livePrevPeriodStats?.netCashFlow) }}
         </div>
       </div>
       <div class="kpi-sep"></div>
       <div class="kpi-item">
-        <div class="kpi-label">Tổng thực chi</div>
-        <div class="kpi-value kpi-value--amber">{{ fmt(stats.totalCosts) }}</div>
-        <div class="kpi-sub kpi-sub--amber">Kỳ này: {{ fmt(periodStats?.costs) }}</div>
-        <div v-if="compareMode && prevPeriodStats" class="kpi-delta" :class="deltaClass(prevPeriodStats?.costs, periodStats?.costs)">
-          {{ deltaText(periodStats?.costs, prevPeriodStats?.costs) }}
+        <div class="kpi-label">Tổng thực thu KH</div>
+        <div class="kpi-value kpi-value--cyan">{{ fmt(liveStats.paidPayments) }}</div>
+        <div class="kpi-sub kpi-sub--blue">Kỳ này: {{ fmt(livePeriodStats?.paidPayments) }}</div>
+        <div v-if="compareMode && livePrevPeriodStats" class="kpi-delta" :class="deltaClass(livePeriodStats?.paidPayments, livePrevPeriodStats?.paidPayments)">
+          {{ deltaText(livePeriodStats?.paidPayments, livePrevPeriodStats?.paidPayments) }}
+        </div>
+      </div>
+      <div class="kpi-sep"></div>
+      <div class="kpi-item">
+        <div class="kpi-label">Thực chi dự án</div>
+        <div class="kpi-value kpi-value--amber">{{ fmt(liveStats.totalCosts) }}</div>
+        <div class="kpi-sub kpi-sub--amber">Kỳ này: {{ fmt(livePeriodStats?.costs) }}</div>
+        <div v-if="compareMode && livePrevPeriodStats" class="kpi-delta" :class="deltaClass(livePrevPeriodStats?.costs, livePeriodStats?.costs)">
+          {{ deltaText(livePeriodStats?.costs, livePrevPeriodStats?.costs) }}
         </div>
       </div>
       <div class="kpi-sep"></div>
       <div class="kpi-item">
         <div class="kpi-label">Thanh khoản</div>
-        <div class="kpi-value" :class="stats.paidPayments >= stats.totalCosts ? 'text-emerald-400' : 'text-rose-400'">
-          {{ (stats.paidPayments / (stats.totalCosts || 1)).toFixed(2) }}x
+        <div class="kpi-value" :class="liveStats.paidPayments >= liveStats.totalCosts ? 'text-emerald-400' : 'text-rose-400'">
+          {{ (liveStats.paidPayments / (liveStats.totalCosts || 1)).toFixed(2) }}x
         </div>
-        <div class="kpi-sub" :class="stats.paidPayments >= stats.totalCosts ? 'kpi-sub--green' : 'kpi-sub--red'">
-          {{ stats.paidPayments >= stats.totalCosts ? 'An toàn ✅' : 'Thâm hụt ⚠️' }}
+        <div class="kpi-sub" :class="liveStats.paidPayments >= liveStats.totalCosts ? 'kpi-sub--green' : 'kpi-sub--red'">
+          {{ liveStats.paidPayments >= liveStats.totalCosts ? 'An toàn ✅' : 'Thâm hụt ⚠️' }}
         </div>
       </div>
     </div>
   </div>
 
   <!-- FINANCIAL SUMMARY CARDS: ROW 1 (HIỂN THỊ SỐ ĐẦY ĐỦ) -->
-  <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
-    <StatCard :value="fmt(stats.totalPayables || 0)" label="Nợ phải trả (NPP + Thầu Phụ)" icon="DollarOutlined" variant="danger" format="text" />
-    <StatCard :value="fmt(stats.totalReceivables || 0)" label="Nợ phải thu (Khách)" icon="DollarOutlined" variant="warning" format="text" />
+  <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
+    <StatCard :value="fmt(liveStats.totalPayables || 0)" label="Nợ phải trả (NPP + Thầu Phụ)" icon="DollarOutlined" variant="danger" format="text" />
+    <StatCard :value="fmt(liveStats.totalReceivables || 0)" label="Nợ phải thu (Khách)" icon="DollarOutlined" variant="warning" format="text" />
     <StatCard
-      :value="fmt(stats.expectedProfit ?? 0)"
-      label="Lợi nhuận dự kiến"
-      :icon="(stats.expectedProfit ?? 0) >= 0 ? 'RiseOutlined' : 'FallOutlined'"
-      :variant="(stats.expectedProfit ?? 0) >= 0 ? 'success' : 'danger'"
-      :subtext="((stats.paidPayments || 0) + (stats.totalReceivables || 0)) > 0 ? `${stats.expectedProfitMargin ?? 0}%` : ''"
-      :tooltip="`Lợi nhuận dự kiến: ${fmt(stats.expectedProfit ?? 0)} = (Tổng thực thu + Nợ phải thu) - Tổng thực chi - Nợ phải trả (NPP + Thầu phụ)`"
+      :value="fmt(liveStats.expectedProfit ?? 0)"
+      label="Lợi nhuận ước tính DA"
+      :icon="(liveStats.expectedProfit ?? 0) >= 0 ? 'RiseOutlined' : 'FallOutlined'"
+      :variant="(liveStats.expectedProfit ?? 0) >= 0 ? 'success' : 'danger'"
+      :subtext="((liveStats.paidPayments || 0) + (liveStats.totalReceivables || 0)) > 0 ? `${liveStats.expectedProfitMargin ?? 0}%` : ''"
+      :tooltip="`Lợi nhuận ước tính DA: ${fmt(liveStats.expectedProfit ?? 0)} = (Tổng thực thu + Nợ phải thu) - Chi phí DA đã chi - Nợ phải trả (NPP + Thầu phụ)`"
       format="text"
+    />
+  </div>
+
+  <!-- COMPANY OVERHEAD & ASSET BREAKDOWN ROW (WHEN VIEWING ALL) -->
+  <div v-if="selectedProjectId === 'all'" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+    <StatCard
+      :value="fmt(liveStats.operatingCosts || 0)"
+      label="Chi phí vận hành"
+      icon="BankOutlined"
+      variant="primary"
+      format="text"
+      tooltip="Chi phí vận hành công ty đã duyệt (không gồm Lương công ty và Mua tài sản)"
+    />
+    <StatCard
+      :value="fmt(liveStats.payrollCosts || 0)"
+      label="Chi phí lương công ty"
+      icon="TeamOutlined"
+      variant="accent"
+      format="text"
+      tooltip="Chi phí lương văn phòng/công ty đã duyệt (project_id IS NULL)"
+    />
+    <StatCard
+      :value="fmt(liveStats.assetPurchaseCosts || 0)"
+      label="Chi phí mua tài sản"
+      icon="ToolOutlined"
+      variant="warning"
+      format="text"
+      tooltip="Tổng chi mua tài sản/thiết bị đã duyệt (đã chống cộng trùng với bảng equipment_purchases)"
+    />
+    <StatCard
+      :value="fmt(liveStats.warehouseInventoryCosts || 0)"
+      label="Vật tư kho tồn chưa xuất"
+      icon="InboxOutlined"
+      variant="success"
+      format="text"
+      :subtext="liveStats.warehouseBillsApproved ? `Nhập kho: ${fmtCompact(liveStats.warehouseBillsApproved)}` : ''"
+      tooltip="Giá trị vật tư đã nhập kho công ty (approved) trừ phần đã xuất sang dự án (chống cộng trùng)"
     />
   </div>
 
   <!-- STAT CARDS: PROJECT STATUS ROW -->
   <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
-    <StatCard :value="stats.totalProjects" label="Tổng dự án" :icon="ProjectOutlined" variant="primary" />
-    <StatCard :value="stats.activeProjects" label="Đang thi công" :icon="ThunderboltOutlined" variant="warning" />
-    <StatCard :value="stats.completedProjects" label="Hoàn thành" :icon="CheckCircleOutlined" variant="success" />
-    <StatCard :value="stats.planningProjects" label="Chờ thi công" :icon="ClockCircleOutlined" variant="accent" />
+    <StatCard :value="liveStats.totalProjects" label="Tổng dự án" :icon="ProjectOutlined" variant="primary" />
+    <StatCard :value="liveStats.activeProjects" label="Đang thi công" :icon="ThunderboltOutlined" variant="warning" />
+    <StatCard :value="liveStats.completedProjects" label="Hoàn thành" :icon="CheckCircleOutlined" variant="success" />
+    <StatCard :value="liveStats.planningProjects" label="Chờ thi công" :icon="ClockCircleOutlined" variant="accent" />
   </div>
 
-  <!-- CHARTS ROW 1: Revenue Line (Full Width) -->
+  <!-- BIỂU ĐỒ 1 (Ảnh 2): Dòng tiền dự án 2 tầng -->
   <div class="mb-8">
-    <ChartCard title="Doanh thu — Chi phí — Lợi nhuận" subtitle="12 tháng gần nhất (Dòng tiền ròng cộng dồn)" :height="340">
-      <Line :data="revenueChartData" :options="lineOpts" />
-    </ChartCard>
+    <ProjectCashflowDualChart
+      :data="liveCharts?.projectCashflowDual"
+      :title="selectedProjectId === 'all' ? 'Dòng tiền dự án theo tháng (Toàn công ty)' : 'Dòng tiền dự án theo tháng'"
+    />
+  </div>
+
+  <!-- BIỂU ĐỒ 2 (Ảnh 3): Tổng quan Thu - Chi - Công nợ theo từng công trình -->
+  <div v-if="selectedProjectId === 'all'" class="mb-8">
+    <ProjectOverviewComparisonChart :data="liveCharts?.perProjectOverview" />
   </div>
 
   <!-- CHARTS ROW 2: Cost by Group (1/2) + Monthly Revenue vs Cost (1/2) -->
   <div class="grid grid-cols-1 xl:grid-cols-2 gap-6 mb-8">
-    <ChartCard title="Chi phí theo nhóm" :subtitle="'Tổng: ' + fmt(stats.totalCosts)" :height="300">
+    <ChartCard title="Chi phí theo nhóm" :subtitle="'Tổng DA: ' + fmt(liveStats.totalCosts)" :height="300">
       <Bar :data="costGroupData" :options="hBarOpts" />
     </ChartCard>
     <ChartCard title="Thu — Chi theo tháng" subtitle="6 tháng gần nhất (thực thu)" :height="300">
@@ -135,7 +190,7 @@
         </h3>
       </div>
       <div class="p-4 space-y-4 overflow-y-auto" style="max-height: 310px;">
-        <div v-for="p in projectProgress" :key="p.id" class="border-b border-slate-50 pb-3 last:border-0 last:pb-0 cursor-pointer hover:bg-slate-50 rounded-lg p-2 transition-colors" @click="router.visit(`/projects/${p.id}`)">
+        <div v-for="p in liveProjectProgress" :key="p.id" class="border-b border-slate-50 pb-3 last:border-0 last:pb-0 cursor-pointer hover:bg-slate-50 rounded-lg p-2 transition-colors" @click="router.visit(`/projects/${p.id}`)">
           <div class="flex items-center justify-between mb-1.5">
             <div class="text-sm font-semibold text-gray-800 truncate max-w-[180px]">{{ p.name }}</div>
             <a-tag :color="p.financial_health === 'danger' ? 'red' : p.financial_health === 'warning' ? 'orange' : 'green'" class="rounded-lg text-[10px]">
@@ -156,7 +211,7 @@
             <a-progress :percent="p.cost_percentage" :size="4" :stroke-color="p.financial_health === 'danger' ? '#EF4444' : '#F59E0B'" :show-info="false" />
           </div>
         </div>
-        <div v-if="!projectProgress?.length" class="text-center text-gray-400 py-8 text-sm">Không có dự án đang thi công</div>
+        <div v-if="!liveProjectProgress?.length" class="text-center text-gray-400 py-8 text-sm">Không có dự án đang thi công</div>
       </div>
     </div>
   </div>
@@ -169,7 +224,7 @@
         <h3 class="crm-content-card__title"><span class="icon-badge icon-badge--danger"><ExclamationCircleOutlined /></span> Chi phí chờ duyệt</h3>
         <a-button type="link" @click="router.visit('/approvals')">Xem tất cả →</a-button>
       </div>
-      <a-table :columns="pendingCostCols" :data-source="pendingCostsList" :pagination="false" row-key="id" class="crm-table" size="small">
+      <a-table :columns="pendingCostCols" :data-source="livePendingCostsList" :pagination="false" row-key="id" class="crm-table" size="small">
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">
             <div class="font-medium text-sm text-gray-800">{{ record.name }}</div>
@@ -221,7 +276,7 @@
       <div class="crm-content-card__header">
         <h3 class="crm-content-card__title"><span class="icon-badge icon-badge--warning"><DollarOutlined /></span> Công nợ đối tác</h3>
       </div>
-      <a-table :columns="debtCols" :data-source="partnerDebts" :pagination="false" row-key="id" class="crm-table" size="small">
+      <a-table :columns="debtCols" :data-source="livePartnerDebts" :pagination="false" row-key="id" class="crm-table" size="small">
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">
             <span class="font-medium text-xs text-gray-800 truncate block max-w-[140px]" :title="record.name">{{ record.name }}</span>
@@ -326,22 +381,22 @@
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div class="bg-emerald-50/70 border border-emerald-200/60 rounded-xl p-3 text-center">
           <div class="text-[11px] font-bold text-emerald-700 uppercase tracking-wider">Thực Thu Trong Kỳ</div>
-          <div class="text-base font-extrabold text-emerald-800 mt-1">{{ fmt(periodStats?.paidPayments || 0) }}</div>
+          <div class="text-base font-extrabold text-emerald-800 mt-1">{{ fmt(livePeriodStats?.paidPayments || 0) }}</div>
         </div>
         <div class="bg-amber-50/70 border border-amber-200/60 rounded-xl p-3 text-center">
           <div class="text-[11px] font-bold text-amber-700 uppercase tracking-wider">Thực Chi Trong Kỳ</div>
-          <div class="text-base font-extrabold text-amber-800 mt-1">{{ fmt(periodStats?.costs || 0) }}</div>
+          <div class="text-base font-extrabold text-amber-800 mt-1">{{ fmt(livePeriodStats?.costs || 0) }}</div>
         </div>
         <div class="bg-blue-50/70 border border-blue-200/60 rounded-xl p-3 text-center">
           <div class="text-[11px] font-bold text-blue-700 uppercase tracking-wider">Dòng Tiền Ròng</div>
-          <div class="text-base font-extrabold mt-1" :class="(periodStats?.netCashFlow || 0) >= 0 ? 'text-blue-800' : 'text-rose-700'">
-            {{ fmt(periodStats?.netCashFlow || 0) }}
+          <div class="text-base font-extrabold mt-1" :class="(livePeriodStats?.netCashFlow || 0) >= 0 ? 'text-blue-800' : 'text-rose-700'">
+            {{ fmt(livePeriodStats?.netCashFlow || 0) }}
           </div>
         </div>
         <div class="bg-indigo-50/70 border border-indigo-200/60 rounded-xl p-3 text-center">
           <div class="text-[11px] font-bold text-indigo-700 uppercase tracking-wider">Dự Án Mới / Đã Xong</div>
           <div class="text-base font-extrabold text-indigo-800 mt-1">
-            +{{ periodStats?.newProjects || 0 }} / {{ periodStats?.completedProjects || 0 }}
+            +{{ livePeriodStats?.newProjects || 0 }} / {{ livePeriodStats?.completedProjects || 0 }}
           </div>
         </div>
       </div>
@@ -349,7 +404,7 @@
       <!-- CHARTS SECTION -->
       <div class="space-y-6">
         <!-- 1. Cost Distribution in Filtered Period -->
-        <ChartCard title="📊 Cơ cấu chi phí theo nhóm trong kỳ lọc" :subtitle="`Tổng chi trong kỳ: ${fmt(periodStats?.costs || 0)}`" :height="260">
+        <ChartCard title="📊 Cơ cấu chi phí theo nhóm trong kỳ lọc" :subtitle="`Tổng chi trong kỳ: ${fmt(livePeriodStats?.costs || 0)}`" :height="260">
           <Bar :data="periodCostGroupData" :options="hBarOpts" />
         </ChartCard>
 
@@ -371,24 +426,28 @@
 </template>
 
 <script setup>
-import { ref, computed, h } from 'vue'
+import { ref, computed, watch, h } from 'vue'
 import { Head, router, usePage } from '@inertiajs/vue3'
-import { Line, Doughnut, Bar } from 'vue-chartjs'
-import { Chart as ChartJS, CategoryScale, LinearScale, PointElement, LineElement, BarElement, ArcElement, Title, Tooltip, Legend, Filler } from 'chart.js'
+import axios from 'axios'
+import { Doughnut, Bar } from 'vue-chartjs'
+import { Chart as ChartJS, CategoryScale, LinearScale, BarElement, ArcElement, Title, Tooltip, Legend } from 'chart.js'
 import CrmLayout from '@/Layouts/CrmLayout.vue'
 import StatCard from '@/Components/Crm/StatCard.vue'
 import ChartCard from '@/Components/Crm/ChartCard.vue'
+import ProjectCashflowDualChart from '@/Components/Crm/Charts/ProjectCashflowDualChart.vue'
+import ProjectOverviewComparisonChart from '@/Components/Crm/Charts/ProjectOverviewComparisonChart.vue'
 import { useChart, CHART_COLORS } from '@/Composables/useChart'
+import { useAutoPolling } from '@/Composables/useAutoPolling'
 import { message, Modal } from 'ant-design-vue'
 import dayjs from 'dayjs'
 import {
   ProjectOutlined, ThunderboltOutlined, CheckCircleOutlined, ClockCircleOutlined,
   ExclamationCircleOutlined, DollarOutlined, ToolOutlined,
   BarChartOutlined, RocketOutlined, HistoryOutlined,
-  CloseOutlined, CheckOutlined, PrinterOutlined
+  CloseOutlined, CheckOutlined, PrinterOutlined, ReloadOutlined
 } from '@ant-design/icons-vue'
 
-ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, BarElement, ArcElement, Title, Tooltip, Legend, Filler)
+ChartJS.register(CategoryScale, LinearScale, BarElement, ArcElement, Title, Tooltip, Legend)
 defineOptions({ layout: CrmLayout })
 
 const props = defineProps({
@@ -408,6 +467,23 @@ const props = defineProps({
 
 const { defaultOptions, doughnutOptions, barOptions, formatCompact } = useChart()
 
+// ── Reactive live state (synced with Inertia props + 30s auto-polling) ──
+const liveStats = ref({ ...(props.stats || {}) })
+const liveCharts = ref({ ...(props.charts || {}) })
+const livePeriodStats = ref(props.periodStats ? { ...props.periodStats } : null)
+const livePrevPeriodStats = ref(props.prevPeriodStats ? { ...props.prevPeriodStats } : null)
+const liveProjectProgress = ref([...(props.projectProgress || [])])
+const livePendingCostsList = ref([...(props.pendingCostsList || [])])
+const livePartnerDebts = ref([...(props.partnerDebts || [])])
+
+watch(() => props.stats, (v) => { if (v) liveStats.value = { ...v } }, { deep: true })
+watch(() => props.charts, (v) => { if (v) liveCharts.value = { ...v } }, { deep: true })
+watch(() => props.periodStats, (v) => { livePeriodStats.value = v ? { ...v } : null }, { deep: true })
+watch(() => props.prevPeriodStats, (v) => { livePrevPeriodStats.value = v ? { ...v } : null }, { deep: true })
+watch(() => props.projectProgress, (v) => { liveProjectProgress.value = [...(v || [])] }, { deep: true })
+watch(() => props.pendingCostsList, (v) => { livePendingCostsList.value = [...(v || [])] }, { deep: true })
+watch(() => props.partnerDebts, (v) => { livePartnerDebts.value = [...(v || [])] }, { deep: true })
+
 // ── Filters ──
 const periodOptions = ['Tháng', 'Quý', 'Năm', 'Tùy chỉnh']
 const periodMap = { 'Tháng': 'month', 'Quý': 'quarter', 'Năm': 'year', 'Tùy chỉnh': 'custom' }
@@ -416,6 +492,28 @@ const activePeriod = ref(periodMapReverse[props.filters?.period] || 'Tháng')
 const compareMode = ref(props.filters?.compare || false)
 const selectedProjectId = ref(props.filters?.project_id || 'all')
 const customRange = ref(null)
+
+const fetchRealtimeDashboard = async () => {
+  const params = {
+    period: periodMap[activePeriod.value] || 'month',
+    compare: compareMode.value ? 1 : 0,
+    project_id: selectedProjectId.value,
+  }
+  if (params.period === 'custom' && customRange.value?.[0] && customRange.value?.[1]) {
+    params.from = customRange.value[0].format('YYYY-MM-DD')
+    params.to = customRange.value[1].format('YYYY-MM-DD')
+  }
+  const { data } = await axios.get('/dashboard/realtime-data', { params })
+  if (data?.stats) liveStats.value = { ...liveStats.value, ...data.stats }
+  if (data?.charts) liveCharts.value = { ...liveCharts.value, ...data.charts }
+  if (data?.periodStats !== undefined) livePeriodStats.value = data.periodStats
+  if (data?.prevPeriodStats !== undefined) livePrevPeriodStats.value = data.prevPeriodStats
+  if (data?.projectProgress) liveProjectProgress.value = data.projectProgress
+  if (data?.pendingCostsList) livePendingCostsList.value = data.pendingCostsList
+  if (data?.partnerDebts) livePartnerDebts.value = data.partnerDebts
+}
+
+const { lastUpdatedText, isPolling, refreshNow } = useAutoPolling(fetchRealtimeDashboard, { intervalMs: 30000 })
 
 const showReportModal = ref(false)
 const openReportModal = () => {
@@ -580,33 +678,18 @@ const deltaClass = (current, prev) => {
   return current >= prev ? 'kpi-delta--up' : 'kpi-delta--down'
 }
 
-// ── CHART: Revenue/Cost/Profit Line ──
-const lineOpts = computed(() => ({
-  ...defaultOptions,
-  plugins: { ...defaultOptions.plugins, tooltip: { ...defaultOptions.plugins.tooltip, callbacks: { label: (ctx) => `${ctx.dataset.label}: ${fmt(ctx.raw)}` } } },
-  scales: { ...defaultOptions.scales, y: { ...defaultOptions.scales.y, ticks: { ...defaultOptions.scales.y.ticks, callback: (v) => formatCompact(v) } } }
-}))
-const revenueChartData = computed(() => ({
-  labels: props.charts?.revenueChart?.labels || [],
-  datasets: [
-    { label: 'Dòng tiền vào (Thực thu)', data: props.charts?.revenueChart?.revenue || [], borderColor: '#10B981', backgroundColor: 'rgba(16,185,129,0.08)', fill: true, borderWidth: 3 },
-    { label: 'Dòng tiền ra (Thực chi)', data: props.charts?.revenueChart?.cost || [], borderColor: '#EF4444', backgroundColor: 'rgba(239,68,68,0.05)', fill: true, borderWidth: 2, borderDash: [5, 5] },
-    { label: 'Dòng tiền ròng', data: props.charts?.revenueChart?.profit || [], borderColor: '#3B82F6', backgroundColor: 'rgba(59,130,246,0.08)', fill: true, borderWidth: 2 },
-  ]
-}))
-
 // ── CHART: Cost by Group ──
 const hBarOpts = computed(() => ({
   ...barOptions,
   plugins: { ...barOptions.plugins, tooltip: { ...barOptions.plugins?.tooltip, callbacks: { label: (ctx) => fmt(ctx.raw) } } }
 }))
 const costGroupData = computed(() => ({
-  labels: props.charts?.costByType?.labels || [],
-  datasets: [{ label: 'Chi phí', data: props.charts?.costByType?.data || [], backgroundColor: CHART_COLORS.soft, borderColor: CHART_COLORS.primary, borderWidth: 1, borderRadius: 8 }]
+  labels: liveCharts.value?.costByType?.labels || [],
+  datasets: [{ label: 'Chi phí', data: liveCharts.value?.costByType?.data || [], backgroundColor: CHART_COLORS.soft, borderColor: CHART_COLORS.primary, borderWidth: 1, borderRadius: 8 }]
 }))
 const periodCostGroupData = computed(() => ({
-  labels: props.charts?.periodCostGroups?.labels?.length ? props.charts.periodCostGroups.labels : (props.charts?.costByType?.labels || []),
-  datasets: [{ label: 'Chi phí trong kỳ', data: props.charts?.periodCostGroups?.data?.length ? props.charts.periodCostGroups.data : (props.charts?.costByType?.data || []), backgroundColor: 'rgba(59, 130, 246, 0.75)', borderColor: '#2563EB', borderWidth: 1, borderRadius: 8 }]
+  labels: liveCharts.value?.periodCostGroups?.labels?.length ? liveCharts.value.periodCostGroups.labels : (liveCharts.value?.costByType?.labels || []),
+  datasets: [{ label: 'Chi phí trong kỳ', data: liveCharts.value?.periodCostGroups?.data?.length ? liveCharts.value.periodCostGroups.data : (liveCharts.value?.costByType?.data || []), backgroundColor: 'rgba(59, 130, 246, 0.75)', borderColor: '#2563EB', borderWidth: 1, borderRadius: 8 }]
 }))
 
 // ── CHART: Monthly Comparison ──
@@ -616,24 +699,24 @@ const vBarOpts = computed(() => ({
   scales: { ...defaultOptions.scales, y: { ...defaultOptions.scales.y, ticks: { ...defaultOptions.scales.y.ticks, callback: (v) => formatCompact(v) } } }
 }))
 const monthlyCompData = computed(() => ({
-  labels: props.charts?.monthlyComparison?.labels || [],
+  labels: liveCharts.value?.monthlyComparison?.labels || [],
   datasets: [
-    { label: 'Thu thực tế', data: props.charts?.monthlyComparison?.revenue || [], backgroundColor: 'rgba(27,79,114,0.75)', borderRadius: 8, barThickness: 24 },
-    { label: 'Chi phí', data: props.charts?.monthlyComparison?.cost || [], backgroundColor: 'rgba(231,76,60,0.65)', borderRadius: 8, barThickness: 24 },
+    { label: 'Thu thực tế', data: liveCharts.value?.monthlyComparison?.revenue || [], backgroundColor: 'rgba(27,79,114,0.75)', borderRadius: 8, barThickness: 24 },
+    { label: 'Chi phí', data: liveCharts.value?.monthlyComparison?.cost || [], backgroundColor: 'rgba(231,76,60,0.65)', borderRadius: 8, barThickness: 24 },
   ]
 }))
 
 // ── CHART: Top 5 Cost ──
 const topCostData = computed(() => ({
-  labels: props.charts?.topProjectsCost?.labels || [],
-  datasets: [{ label: 'Chi phí', data: props.charts?.topProjectsCost?.data || [], backgroundColor: ['rgba(231,76,60,0.8)', 'rgba(243,156,18,0.8)', 'rgba(46,134,193,0.8)', 'rgba(142,68,173,0.8)', 'rgba(29,131,72,0.8)'], borderRadius: 8 }]
+  labels: liveCharts.value?.topProjectsCost?.labels || [],
+  datasets: [{ label: 'Chi phí', data: liveCharts.value?.topProjectsCost?.data || [], backgroundColor: ['rgba(231,76,60,0.8)', 'rgba(243,156,18,0.8)', 'rgba(46,134,193,0.8)', 'rgba(142,68,173,0.8)', 'rgba(29,131,72,0.8)'], borderRadius: 8 }]
 }))
 
 // ── CHART: Cost Status Donut ──
 const costStatusOpts = computed(() => ({ ...doughnutOptions, cutout: '65%', plugins: { ...doughnutOptions.plugins, legend: { ...doughnutOptions.plugins.legend, position: 'bottom' } } }))
 const costStatusData = computed(() => ({
-  labels: props.charts?.costStatus?.labels || [],
-  datasets: [{ data: props.charts?.costStatus?.data || [], backgroundColor: props.charts?.costStatus?.colors || [], hoverOffset: 6 }]
+  labels: liveCharts.value?.costStatus?.labels || [],
+  datasets: [{ data: liveCharts.value?.costStatus?.data || [], backgroundColor: liveCharts.value?.costStatus?.colors || [], hoverOffset: 6 }]
 }))
 
 // ── TABLE COLUMNS ──

@@ -12,6 +12,7 @@ use App\Mcp\Support\McpContext;
 use App\Mcp\Support\McpRedactor;
 use App\Models\Project;
 use App\Models\ProjectPersonnel;
+use App\Services\AuthorizationService;
 use Illuminate\JsonSchema\JsonSchemaTypeFactory;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
@@ -38,7 +39,7 @@ class ProjectGetTool extends Tool
         ];
     }
 
-    public function handle(Request $request, McpAuthorizer $authorizer): Response
+    public function handle(Request $request, McpAuthorizer $authorizer, AuthorizationService $authz): Response
     {
         $projectId = (int) $request->get('project_id', 0);
 
@@ -77,10 +78,17 @@ class ProjectGetTool extends Tool
             return Response::error($e->getMessage());
         }
 
-        $latestEvm = $project->evmMetrics()
-            ->orderByDesc('calculation_date')
-            ->orderByDesc('id')
-            ->first();
+        $canViewEvm = $authz->can($ctx->user, Permissions::EVM_VIEW, $project)
+            || $authz->can($ctx->user, Permissions::FINANCE_VIEW, $project);
+        $canViewContract = $authz->can($ctx->user, Permissions::CONTRACT_VIEW, $project)
+            || $authz->can($ctx->user, Permissions::FINANCE_VIEW, $project);
+
+        $latestEvm = $canViewEvm
+            ? $project->evmMetrics()
+                ->orderByDesc('calculation_date')
+                ->orderByDesc('id')
+                ->first()
+            : null;
 
         $personnel = $project->personnel->map(function (ProjectPersonnel $member): array {
             return [
@@ -127,7 +135,7 @@ class ProjectGetTool extends Tool
                 'progress_percentage' => $latestEvm->progress_percentage !== null ? (float) $latestEvm->progress_percentage : null,
                 'notes' => $latestEvm->notes,
             ] : null,
-            'contract' => $project->contract ? [
+            'contract' => ($canViewContract && $project->contract) ? [
                 'id' => $project->contract->id,
                 'contract_value' => (float) $project->contract->contract_value,
                 'status' => $project->contract->status,

@@ -65,12 +65,14 @@ class SupplierContractInspectTool extends Tool
             }
         }
 
-        $canView = $authz->can($ctx->user, Permissions::SUPPLIER_VIEW, $project)
+        $canViewFinancials = $authz->can($ctx->user, Permissions::SUPPLIER_VIEW, $project)
             || $authz->can($ctx->user, Permissions::SUPPLIER_CONTRACT_VIEW, $project)
+            || $authz->can($ctx->user, Permissions::FINANCE_VIEW, $project);
+        $canView = $canViewFinancials
             || $authz->can($ctx->user, Permissions::MATERIAL_VIEW, $project);
 
         if (! $canView) {
-            return Response::error("Người dùng không có quyền 'suppliers.view', 'supplier.contract.view' hoặc 'material.view'.");
+            return Response::error("Người dùng không có quyền 'suppliers.view', 'supplier.contract.view', 'finance.view' hoặc 'material.view'.");
         }
 
         $page = max(1, (int) $request->get('page', 1));
@@ -139,7 +141,7 @@ class SupplierContractInspectTool extends Tool
 
         $paginator = $query->paginate($perPage, ['*'], 'page', $page);
 
-        $items = $paginator->getCollection()->map(function (Supplier $supplier): array {
+        $items = $paginator->getCollection()->map(function (Supplier $supplier) use ($canViewFinancials): array {
             return [
                 'id' => $supplier->id,
                 'uuid' => $supplier->uuid,
@@ -151,9 +153,9 @@ class SupplierContractInspectTool extends Tool
                 'email' => $supplier->email,
                 'tax_code' => $supplier->tax_code,
                 'status' => $supplier->status,
-                'total_debt' => (float) $supplier->total_debt,
-                'total_paid' => (float) $supplier->total_paid,
-                'remaining_debt' => (float) $supplier->remaining_debt,
+                'total_debt' => $canViewFinancials ? (float) $supplier->total_debt : null,
+                'total_paid' => $canViewFinancials ? (float) $supplier->total_paid : null,
+                'remaining_debt' => $canViewFinancials ? (float) $supplier->remaining_debt : null,
                 'contracts' => $supplier->contracts->map(fn (SupplierContract $c): array => [
                     'id' => $c->id,
                     'project_id' => $c->project_id,
@@ -162,8 +164,8 @@ class SupplierContractInspectTool extends Tool
                     'contract_date' => $c->contract_date?->toDateString(),
                     'start_date' => $c->start_date?->toDateString(),
                     'end_date' => $c->end_date?->toDateString(),
-                    'contract_value' => (float) $c->contract_value,
-                    'advance_payment' => (float) $c->advance_payment,
+                    'contract_value' => $canViewFinancials ? (float) $c->contract_value : null,
+                    'advance_payment' => $canViewFinancials ? (float) $c->advance_payment : null,
                     'status' => $c->status,
                 ])->values()->all(),
                 'acceptances' => $supplier->acceptances->map(fn (SupplierAcceptance $a): array => [
@@ -175,7 +177,7 @@ class SupplierContractInspectTool extends Tool
                     'acceptance_date' => $a->acceptance_date?->toDateString(),
                     'accepted_quantity' => (float) $a->accepted_quantity,
                     'quantity_unit' => $a->quantity_unit,
-                    'accepted_amount' => (float) $a->accepted_amount,
+                    'accepted_amount' => $canViewFinancials ? (float) $a->accepted_amount : null,
                     'quality_score' => $a->quality_score !== null ? (float) $a->quality_score : null,
                     'status' => $a->status,
                 ])->values()->all(),

@@ -34,9 +34,9 @@ class FinancialService
                 $cost->created_by = $user ? $user->id : null;
             }
 
-            // Standardize cost group & category
+            // Standardize cost group & category (only auto-detect cost_group_id for project costs)
             $autoDetect = app(CostGroupAutoDetectService::class);
-            if (empty($data['cost_group_id'])) {
+            if (!empty($data['project_id']) && empty($data['cost_group_id'])) {
                 $data['cost_group_id'] = $autoDetect->detectCostGroup($data);
             }
             if (empty($data['category'])) {

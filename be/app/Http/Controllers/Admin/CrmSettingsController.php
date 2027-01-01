@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Role;
 use App\Models\Permission;
 use App\Models\Setting;
+use App\Services\OperatingCostCategoryService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
@@ -21,7 +22,7 @@ class CrmSettingsController extends Controller
         }
     }
 
-    public function index()
+    public function index(OperatingCostCategoryService $operatingCostCategoryService)
     {
         $this->guardSuperAdmin();
 
@@ -85,12 +86,8 @@ class CrmSettingsController extends Controller
             'role_count' => $roles->count(),
         ];
 
-        // AI Config
-        $aiConfig = [
-            'api_key' => Setting::where('key', 'gemini_api_key')->first()?->value ?? '',
-            'openai_api_key' => Setting::where('key', 'openai_api_key')->first()?->value ?? '',
-            'model' => Setting::where('key', 'gemini_model')->first()?->value ?? 'gemini-2.0-flash',
-        ];
+        // Operating Cost Categories (Loại chi phí vận hành)
+        $operatingCostCategories = $operatingCostCategoryService->allWithUsage();
 
         return Inertia::render('Crm/Settings/Index', [
             'admins' => $admins,
@@ -99,8 +96,29 @@ class CrmSettingsController extends Controller
             'stats' => $stats,
             'branding' => $branding,
             'smtp' => $smtp,
-            'aiConfig' => $aiConfig,
+            'operatingCostCategories' => $operatingCostCategories,
         ]);
+    }
+
+    /**
+     * Update operating cost categories (Loại chi phí vận hành)
+     */
+    public function updateOperatingCostCategories(Request $request, OperatingCostCategoryService $service)
+    {
+        $this->guardSuperAdmin();
+
+        $validated = $request->validate([
+            'categories' => 'required|array|min:1',
+            'categories.*.key' => 'nullable|string|max:64',
+            'categories.*.label' => 'required|string|max:120',
+            'categories.*.color' => ['nullable', 'string', 'regex:/^#[0-9A-Fa-f]{6}$/'],
+            'categories.*.active' => 'required|boolean',
+            'categories.*.sort_order' => 'nullable|integer|min:0|max:9999',
+        ]);
+
+        $service->save($validated['categories']);
+
+        return back()->with('success', 'Đã lưu danh mục loại chi phí vận hành thành công.');
     }
 
     /**

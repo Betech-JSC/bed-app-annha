@@ -30,7 +30,10 @@ class OperationsController extends Controller
         $user = $request->user();
         $this->authorizePermission($user, Permissions::OPERATIONS_DASHBOARD_VIEW);
 
-        $result = $this->operationQueryService->getDashboardData();
+        $range = (string) $request->input('range', 'all');
+        $includePayroll = $request->boolean('include_payroll', false);
+
+        $result = $this->operationQueryService->getDashboardData($range, $includePayroll);
 
         return response()->json([
             'success' => true,

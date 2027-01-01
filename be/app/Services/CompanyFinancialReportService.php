@@ -2,6 +2,8 @@
 
 namespace App\Services;
 
+use App\Models\AdditionalCost;
+use App\Models\MaterialBill;
 use App\Models\Project;
 use App\Models\Cost;
 use App\Models\ProjectPayment;
@@ -11,7 +13,7 @@ use Illuminate\Support\Facades\DB;
 class CompanyFinancialReportService
 {
     /**
-     * Lấy báo cáo tài chính tổng hợp của công ty
+     * Lấy báo cáo tài chính tổng hợp của công ty (đồng bộ quy tắc chống cộng trùng kho & thực thu với CashflowAnalyticsService).
      * 
      * @param Carbon|null $startDate
      * @param Carbon|null $endDate
@@ -33,14 +35,26 @@ class CompanyFinancialReportService
         // 2. CHI PHÍ DỰ ÁN
         $projectCostsData = $this->calculateProjectCosts($startDate, $endDate);
 
-        // 3. CHI PHÍ CÔNG TY
+        // 3. CHI PHÍ CÔNG TY (gồm chi phí công ty + hóa đơn vật tư kho công ty đã duyệt)
         $companyCostsData = $this->calculateCompanyCosts($startDate, $endDate);
+
+        // 4. CHỐNG CỘNG TRÙNG VẬT TƯ XUẤT KHO SANG DỰ ÁN (đồng bộ CashflowAnalyticsService)
+        $exportedWarehouseCostIds = app(CashflowAnalyticsService::class)->getExportedWarehouseCostIds();
+        $exportedWarehouseCostsInPeriod = empty($exportedWarehouseCostIds)
+            ? 0.0
+            : (float) (Cost::whereNotNull('project_id')
+                ->whereHas('project')
+                ->where('status', 'approved')
+                ->whereIn('id', $exportedWarehouseCostIds)
+                ->whereBetween('cost_date', [$startDate, $endDate])
+                ->sum('amount') ?: 0);
 
         $totalCapital = \App\Models\Shareholder::sum('contributed_amount');
 
-        // 5. TÍNH TOÁN LỢI NHUẬN
+        // 5. TÍNH TOÁN LỢI NHUẬN (khấu trừ phần xuất kho đã tính ở MaterialBill kho để không cộng trùng)
+        $totalAllCosts = round(max(0.0, $projectCostsData['total'] + $companyCostsData['total'] - $exportedWarehouseCostsInPeriod), 2);
         $grossProfit = $revenueData['total_revenue'] - $projectCostsData['total'];
-        $netProfit = $grossProfit - $companyCostsData['total'];
+        $netProfit = $revenueData['total_revenue'] - $totalAllCosts;
 
         $grossMargin = $revenueData['total_revenue'] > 0 
             ? ($grossProfit / $revenueData['total_revenue']) * 100 
@@ -65,7 +79,8 @@ class CompanyFinancialReportService
                 'total_revenue' => $revenueData['total_revenue'],
                 'total_project_costs' => $projectCostsData['total'],
                 'total_company_costs' => $companyCostsData['total'],
-                'total_all_costs' => $projectCostsData['total'] + $companyCostsData['total'],
+                'exported_warehouse_costs_deducted' => $exportedWarehouseCostsInPeriod,
+                'total_all_costs' => $totalAllCosts,
                 'total_capital' => (float) $totalCapital,
                 'gross_profit' => $grossProfit,
                 'gross_margin' => round($grossMargin, 2),
@@ -88,22 +103,34 @@ class CompanyFinancialReportService
             ->get()
             ->sum(fn($project) => $project->contract?->contract_value ?? 0);
 
-        // Thanh toán đã nhận trong kỳ
-        $paidPayments = ProjectPayment::where('status', 'paid')
-            ->whereHas('project')
+        // Thanh toán đã nhận trong kỳ (ProjectPayment paid/confirmed + AdditionalCost confirmed, dùng actual_amount/amount)
+        $paidPayments = (float) (ProjectPayment::whereIn('status', ['paid', 'confirmed'])
+            ->whereHas('project', fn ($q) => $q->where('status', '!=', 'cancelled'))
             ->whereBetween('paid_date', [$startDate, $endDate])
-            ->sum('amount');
+            ->sum(DB::raw('COALESCE(NULLIF(actual_amount, 0), amount)')) ?: 0)
+            + (float) (AdditionalCost::where('status', 'confirmed')
+                ->whereHas('project', fn ($q) => $q->where('status', '!=', 'cancelled'))
+                ->where(function ($q) use ($startDate, $endDate) {
+                    $q->whereBetween('paid_date', [$startDate, $endDate])
+                        ->orWhere(function ($sq) use ($startDate, $endDate) {
+                            $sq->whereNull('paid_date')->whereBetween('confirmed_at', [$startDate, $endDate]);
+                        });
+                })
+                ->sum(DB::raw('COALESCE(NULLIF(actual_amount, 0), amount)')) ?: 0);
 
         // Doanh thu phát sinh hợp đồng đã duyệt
-        $totalAdditionalRevenue = \App\Models\AdditionalCost::whereIn('status', ['approved', 'confirmed', 'customer_paid'])
+        $totalAdditionalRevenue = AdditionalCost::whereIn('status', ['approved', 'confirmed', 'customer_paid'])
             ->whereHas('project', fn($q) => $q->where('status', '!=', 'cancelled'))
             ->sum('amount');
         $totalRevenue = (float) $totalContractValue + (float) $totalAdditionalRevenue;
 
-        // Thanh toán đã nhận tổng cộng
-        $totalPaidPayments = ProjectPayment::where('status', 'paid')
-            ->whereHas('project')
-            ->sum('amount');
+        // Thanh toán đã nhận tổng cộng (ProjectPayment paid/confirmed + AdditionalCost confirmed)
+        $totalPaidPayments = (float) (ProjectPayment::whereIn('status', ['paid', 'confirmed'])
+            ->whereHas('project', fn ($q) => $q->where('status', '!=', 'cancelled'))
+            ->sum(DB::raw('COALESCE(NULLIF(actual_amount, 0), amount)')) ?: 0)
+            + (float) (AdditionalCost::where('status', 'confirmed')
+                ->whereHas('project', fn ($q) => $q->where('status', '!=', 'cancelled'))
+                ->sum(DB::raw('COALESCE(NULLIF(actual_amount, 0), amount)')) ?: 0);
 
         return [
             'total_contract_value' => (float) $totalContractValue,
@@ -210,8 +237,13 @@ class CompanyFinancialReportService
                 ];
             });
 
-        // Tổng chi phí công ty
-        $totalCompanyCosts = $costsQuery->sum('amount');
+        // Tổng chi phí công ty (costs công ty + hóa đơn vật tư kho công ty đã duyệt trong kỳ)
+        $directCompanyCosts = (float) ($costsQuery->sum('amount') ?: 0);
+        $warehouseBillsApproved = (float) (MaterialBill::whereNull('project_id')
+            ->where('status', 'approved')
+            ->whereBetween('bill_date', [$startDate, $endDate])
+            ->sum('total_amount') ?: 0);
+        $totalCompanyCosts = round($directCompanyCosts + $warehouseBillsApproved, 2);
 
         // Số lượng chi phí theo status
         $statusBreakdown = Cost::whereNull('project_id')
@@ -230,6 +262,8 @@ class CompanyFinancialReportService
 
         return [
             'total' => (float) $totalCompanyCosts,
+            'direct_costs' => $directCompanyCosts,
+            'warehouse_bills' => $warehouseBillsApproved,
             'by_cost_group' => $costsByGroup->toArray(),
             'by_status' => $statusBreakdown->toArray(),
         ];

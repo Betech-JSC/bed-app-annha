@@ -67,6 +67,7 @@ class CrmProjectsController extends Controller
     protected $reportingService;
     protected $contractService;
     protected $subcontractorService;
+    protected \App\Services\CashflowAnalyticsService $cashflowAnalyticsService;
 
     public function __construct(
         AuthorizationService $authService,
@@ -87,7 +88,8 @@ class CrmProjectsController extends Controller
         \App\Services\ProjectTaskService $taskService,
         \App\Services\ProjectReportingService $reportingService,
         \App\Services\ContractService $contractService,
-        \App\Services\SubcontractorService $subcontractorService
+        \App\Services\SubcontractorService $subcontractorService,
+        ?\App\Services\CashflowAnalyticsService $cashflowAnalyticsService = null
     ) {
         $this->authService = $authService;
         $this->materialBillService = $materialBillService;
@@ -108,6 +110,7 @@ class CrmProjectsController extends Controller
         $this->reportingService = $reportingService;
         $this->contractService = $contractService;
         $this->subcontractorService = $subcontractorService;
+        $this->cashflowAnalyticsService = $cashflowAnalyticsService ?? app(\App\Services\CashflowAnalyticsService::class);
     }
 
     /**
@@ -163,10 +166,14 @@ class CrmProjectsController extends Controller
         $projects = $query->orderByDesc('created_at')->paginate(20)->withQueryString();
 
         $stats = $this->reportingService->getGlobalProjectStats($user);
+        $projectCashflowDual = $this->cashflowAnalyticsService->getProjectCashflowDualChart(null, 12);
+        $perProjectOverview = $this->cashflowAnalyticsService->getPerProjectOverviewChart(15);
 
         return Inertia::render('Crm/Projects/Index', [
             'projects' => $projects,
             'stats' => $stats,
+            'projectCashflowDual' => $projectCashflowDual,
+            'perProjectOverview' => $perProjectOverview,
             'filters' => $request->only(['search', 'status']),
             // Users used for project managers / internal selections
             'users' => User::employees()->select('id', 'name', 'email', 'phone')->orderBy('name')->get(),

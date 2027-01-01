@@ -6,14 +6,15 @@ use App\Http\Controllers\Controller;
 use App\Constants\Permissions;
 use App\Models\Contract;
 use App\Models\Cost;
-use App\Models\CostGroup;
 use App\Models\Project;
 use App\Models\Supplier;
 use App\Models\User;
+use App\Services\OperatingCostCategoryService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 
 class CrmFinanceController extends Controller
@@ -22,20 +23,33 @@ class CrmFinanceController extends Controller
 
     protected $financialService;
     protected $attachmentService;
+    protected OperatingCostCategoryService $operatingCostCategoryService;
 
-    public function __construct(\App\Services\FinancialService $financialService, \App\Services\AttachmentService $attachmentService)
-    {
+    public function __construct(
+        \App\Services\FinancialService $financialService,
+        \App\Services\AttachmentService $attachmentService,
+        OperatingCostCategoryService $operatingCostCategoryService
+    ) {
         $this->financialService = $financialService;
         $this->attachmentService = $attachmentService;
+        $this->operatingCostCategoryService = $operatingCostCategoryService;
+    }
+
+    /**
+     * Base query cho chi phí công ty (đã tách hoàn toàn các phiếu Lương sang Nhân sự).
+     */
+    private function operatingCompanyCostsQuery()
+    {
+        return Cost::operatingCompanyCosts();
     }
     public function index(Request $request)
     {
         $user = Auth::guard('admin')->user();
         $this->crmRequire($user, Permissions::FINANCE_VIEW);
-        // Summary stats (bao gồm cả phụ lục phát sinh hợp đồng đã duyệt)
-        $totalContractValue = Contract::sum('contract_value')
-            + \App\Models\AdditionalCost::whereIn('status', ['approved', 'confirmed', 'customer_paid'])->sum('amount');
-        $totalCosts = Cost::sum('amount');
+        // Summary stats (chỉ tính hợp đồng hợp lệ, phụ lục phát sinh hợp lệ và chi phí đã duyệt)
+        $totalContractValue = (float) (Contract::whereNotIn('status', ['rejected', 'cancelled'])->sum('contract_value') ?: 0)
+            + (float) (\App\Models\AdditionalCost::whereIn('status', ['approved', 'confirmed', 'customer_paid'])->sum('amount') ?: 0);
+        $totalCosts = (float) (Cost::where('status', 'approved')->sum('amount') ?: 0);
         $projectCount = Project::count();
 
         // Recent costs
@@ -68,7 +82,7 @@ class CrmFinanceController extends Controller
     {
         $user = Auth::guard('admin')->user();
         $this->crmRequire($user, Permissions::COMPANY_COST_VIEW);
-        $query = Cost::companyCosts()
+        $query = $this->operatingCompanyCostsQuery()
             ->with(['creator:id,name', 'managementApprover:id,name', 'accountantApprover:id,name', 'costGroup:id,name', 'supplier:id,name', 'attachments'])
             ->orderByDesc('cost_date');
 
@@ -100,13 +114,13 @@ class CrmFinanceController extends Controller
 
         $costs = $query->paginate(20)->withQueryString();
 
-        // Stats: Total amount includes all costs (approved + unapproved)
-        $totalAmount = Cost::companyCosts()->sum('amount') ?: 0;
-        $approvedAmount = Cost::companyCosts()->approved()->sum('amount') ?: 0;
-        $pendingCount = Cost::companyCosts()->pending()->count();
-        $draftCount = Cost::companyCosts()->draft()->count();
-        $rejectedCount = Cost::companyCosts()->where('status', 'rejected')->count();
-        $totalCount = Cost::companyCosts()->count();
+        // Stats: Total amount includes all non-payroll company costs (approved + unapproved)
+        $totalAmount = $this->operatingCompanyCostsQuery()->sum('amount') ?: 0;
+        $approvedAmount = $this->operatingCompanyCostsQuery()->approved()->sum('amount') ?: 0;
+        $pendingCount = $this->operatingCompanyCostsQuery()->pending()->count();
+        $draftCount = $this->operatingCompanyCostsQuery()->draft()->count();
+        $rejectedCount = $this->operatingCompanyCostsQuery()->where('status', 'rejected')->count();
+        $totalCount = $this->operatingCompanyCostsQuery()->count();
 
         // Chart: Monthly Company Costs (6 months)
         $monthlyCosts = [];
@@ -115,29 +129,23 @@ class CrmFinanceController extends Controller
         for ($i = 5; $i >= 0; $i--) {
             $month = $now->copy()->subMonths($i);
             $monthLabels[] = 'T' . $month->format('m');
-            $monthlyCosts[] = Cost::companyCosts()
+            $monthlyCosts[] = $this->operatingCompanyCostsQuery()
                 ->approved()
                 ->whereBetween('cost_date', [$month->copy()->startOfMonth(), $month->copy()->endOfMonth()])
                 ->sum('amount') ?: 0;
         }
 
-        // Chart: By Expense Category
-        $byExpenseCategory = Cost::companyCosts()
+        // Chart: By Expense Category (dynamic from Settings)
+        $byExpenseCategory = $this->operatingCompanyCostsQuery()
             ->approved()
             ->whereNotNull('expense_category')
             ->selectRaw('expense_category, SUM(amount) as total')
             ->groupBy('expense_category')
             ->orderByDesc('total')
             ->get();
-        
-        $expenseCategoryLabels = [
-            'capex' => 'CAPEX',
-            'opex' => 'OPEX',
-            'payroll' => 'Lương',
-        ];
 
         // Chart: By Status
-        $byStatus = Cost::companyCosts()
+        $byStatus = $this->operatingCompanyCostsQuery()
             ->selectRaw('status, COUNT(*) as cnt, SUM(amount) as total')
             ->groupBy('status')
             ->get();
@@ -160,17 +168,12 @@ class CrmFinanceController extends Controller
             'rejected' => '#EF4444',
         ];
 
-
-
         // Suppliers for form
         $suppliers = Supplier::orderBy('name')->get(['id', 'name']);
-        
-        // Active cost groups for company costs (ordered with type)
-        $costGroups = CostGroup::active()->ordered()->get(['id', 'name', 'type', 'expense_category']);
 
         $selectedCost = null;
         if ($id = $request->get('id')) {
-            $selectedCost = Cost::companyCosts()
+            $selectedCost = $this->operatingCompanyCostsQuery()
                 ->with(['creator:id,name', 'managementApprover:id,name', 'accountantApprover:id,name', 'costGroup:id,name', 'supplier:id,name', 'attachments'])
                 ->find($id);
         }
@@ -178,7 +181,12 @@ class CrmFinanceController extends Controller
         return Inertia::render('Crm/Finance/CompanyCosts', [
             'costs' => $costs,
             'selectedCost' => $selectedCost,
-            'costGroups' => $costGroups,
+            'operatingCostCategories' => [
+                'active' => $this->operatingCostCategoryService->active(),
+                'all' => $this->operatingCostCategoryService->all(),
+                'labelMap' => $this->operatingCostCategoryService->labelMap(),
+                'colorMap' => $this->operatingCostCategoryService->colorMap(),
+            ],
             'stats' => [
                 'totalAmount' => $totalAmount,
                 'approvedAmount' => $approvedAmount,
@@ -193,8 +201,9 @@ class CrmFinanceController extends Controller
                     'data' => $monthlyCosts,
                 ],
                 'byGroup' => [
-                    'labels' => $byExpenseCategory->map(fn($g) => $expenseCategoryLabels[$g->expense_category] ?? 'Khác')->toArray(),
+                    'labels' => $byExpenseCategory->map(fn($g) => $this->operatingCostCategoryService->labelFor($g->expense_category))->toArray(),
                     'data' => $byExpenseCategory->pluck('total')->toArray(),
+                    'colors' => $byExpenseCategory->map(fn($g) => $this->operatingCostCategoryService->colorFor($g->expense_category))->toArray(),
                 ],
                 'byStatus' => [
                     'labels' => $byStatus->map(fn($s) => $statusLabels[$s->status] ?? $s->status)->toArray(),
@@ -222,7 +231,7 @@ class CrmFinanceController extends Controller
         $user = Auth::guard('admin')->user();
         $this->crmRequire($user, Permissions::COMPANY_COST_VIEW);
 
-        $query = Cost::companyCosts()
+        $query = $this->operatingCompanyCostsQuery()
             ->with(['creator:id,name', 'managementApprover:id,name', 'accountantApprover:id,name', 'costGroup:id,name', 'supplier:id,name'])
             ->orderByDesc('cost_date');
 
@@ -258,11 +267,11 @@ class CrmFinanceController extends Controller
     {
         $user = Auth::guard('admin')->user();
         $this->crmRequire($user, Permissions::COMPANY_COST_CREATE);
+        $activeCategoryKeys = $this->operatingCostCategoryService->activeKeys();
         $validated = $request->validate([
             'name' => 'required|string|max:255',
             'amount' => 'required|numeric|min:0',
-            'expense_category' => 'required|in:capex,opex,payroll',
-            'cost_group_id' => 'nullable|exists:cost_groups,id',
+            'expense_category' => ['required', 'string', Rule::in($activeCategoryKeys)],
             'cost_date' => 'required|date',
             'description' => 'nullable|string',
             'quantity' => 'nullable|numeric|min:0',
@@ -276,6 +285,7 @@ class CrmFinanceController extends Controller
 
         try {
             $validated['project_id'] = null; // Explicitly company cost
+            $validated['cost_group_id'] = null; // Operating company costs use expense_category only
             $cost = $this->financialService->upsertCost($validated, null, $user);
 
             // Attach files uploaded directly via FormData
@@ -294,7 +304,7 @@ class CrmFinanceController extends Controller
     {
         $user = Auth::guard('admin')->user();
         $this->crmRequire($user, Permissions::COMPANY_COST_UPDATE);
-        $cost = Cost::companyCosts()->findOrFail($id);
+        $cost = $this->operatingCompanyCostsQuery()->findOrFail($id);
 
         $allowedStatuses = ['draft', 'rejected'];
         if ($user->hasPermission(Permissions::COMPANY_COST_APPROVE_MANAGEMENT)) $allowedStatuses[] = 'pending_management_approval';
@@ -304,11 +314,19 @@ class CrmFinanceController extends Controller
             return redirect()->back()->with('error', 'Chỉ có thể chỉnh sửa chi phí công ty ở trạng thái nháp hoặc khi đang chờ bạn duyệt.');
         }
 
+        $allowedCategoryKeys = $this->operatingCostCategoryService->activeKeys();
+        if (
+            $cost->expense_category
+            && $cost->expense_category !== 'payroll'
+            && !in_array($cost->expense_category, $allowedCategoryKeys, true)
+        ) {
+            $allowedCategoryKeys[] = $cost->expense_category;
+        }
+
         $validated = $request->validate([
             'name' => 'required|string|max:255',
             'amount' => 'required|numeric|min:0',
-            'expense_category' => 'required|in:capex,opex,payroll',
-            'cost_group_id' => 'nullable|exists:cost_groups,id',
+            'expense_category' => ['required', 'string', Rule::in($allowedCategoryKeys)],
             'cost_date' => 'required|date',
             'description' => 'nullable|string',
             'quantity' => 'nullable|numeric|min:0',
@@ -326,6 +344,7 @@ class CrmFinanceController extends Controller
             $this->attachmentService->handleDeletedRequest($request, $cost);
 
             $validated['project_id'] = null; // Explicitly company cost
+            $validated['cost_group_id'] = null; // Operating company costs use expense_category only
             $cost = $this->financialService->upsertCost($validated, $cost, $user);
 
             // Attach files uploaded directly via FormData
@@ -344,7 +363,7 @@ class CrmFinanceController extends Controller
     {
         $user = Auth::guard('admin')->user();
         $this->crmRequire($user, Permissions::COMPANY_COST_DELETE);
-        $cost = Cost::companyCosts()->findOrFail($id);
+        $cost = $this->operatingCompanyCostsQuery()->findOrFail($id);
 
         if (!in_array($cost->status, ['draft', 'rejected', 'approved'])) {
             return redirect()->back()->with('error', 'Chỉ có thể xóa chi phí ở trạng thái nháp, bị từ chối hoặc đã duyệt.');
@@ -362,7 +381,7 @@ class CrmFinanceController extends Controller
     {
         $user = Auth::guard('admin')->user();
         $this->crmRequire($user, Permissions::COMPANY_COST_SUBMIT);
-        $cost = Cost::companyCosts()->findOrFail($id);
+        $cost = $this->operatingCompanyCostsQuery()->findOrFail($id);
 
         try {
             // Handle file attachments if uploaded during submission
@@ -387,7 +406,7 @@ class CrmFinanceController extends Controller
     public function revertCompanyCostToDraft(Request $request, $id)
     {
         $user = Auth::guard('admin')->user();
-        $cost = Cost::companyCosts()->findOrFail($id);
+        $cost = $this->operatingCompanyCostsQuery()->findOrFail($id);
         $isSuperAdmin = method_exists($user, 'isSuperAdmin') && $user->isSuperAdmin();
 
         $canRevert = $isSuperAdmin
@@ -417,7 +436,7 @@ class CrmFinanceController extends Controller
     public function approveCompanyCost(Request $request, $id)
     {
         $user = Auth::guard('admin')->user();
-        $cost = Cost::companyCosts()->findOrFail($id);
+        $cost = $this->operatingCompanyCostsQuery()->findOrFail($id);
 
         try {
             if (in_array($cost->status, ['pending_management_approval', 'pending_management_revert'])) {
@@ -445,7 +464,7 @@ class CrmFinanceController extends Controller
     public function rejectCompanyCost(Request $request, $id)
     {
         $user = Auth::guard('admin')->user();
-        $cost = Cost::companyCosts()->findOrFail($id);
+        $cost = $this->operatingCompanyCostsQuery()->findOrFail($id);
         $reason = $request->get('reason', 'Không có lý do');
 
         try {

@@ -68,11 +68,19 @@ class FinanceSummaryGetTool extends Tool
             return Response::error($e->getMessage());
         }
 
-        $canViewFinance = $authz->can($ctx->user, Permissions::FINANCE_VIEW, $project)
-            || $authz->can($ctx->user, Permissions::COST_VIEW, $project);
+        $hasFinance = $authz->can($ctx->user, Permissions::FINANCE_VIEW, $project);
+        $canViewCosts = $hasFinance || $authz->can($ctx->user, Permissions::COST_VIEW, $project);
+        $canViewRevenue = $hasFinance || $authz->can($ctx->user, Permissions::REVENUE_VIEW, $project);
+        $canViewBudget = $hasFinance || $authz->can($ctx->user, Permissions::BUDGET_VIEW, $project);
+        $canViewSubcontractorDebt = $hasFinance || $authz->can($ctx->user, Permissions::SUBCONTRACTOR_PAYMENT_VIEW, $project);
+        $canViewSupplierDebt = $hasFinance
+            || $authz->can($ctx->user, Permissions::SUPPLIER_VIEW, $project)
+            || $authz->can($ctx->user, Permissions::SUPPLIER_CONTRACT_VIEW, $project);
+        $canViewCashFlow = $hasFinance || $authz->can($ctx->user, Permissions::OPERATIONS_DASHBOARD_VIEW, $project);
+        $canViewEvm = $hasFinance || $authz->can($ctx->user, Permissions::EVM_VIEW, $project);
 
-        if (! $canViewFinance) {
-            return Response::error("Người dùng không có quyền 'finance.view' hoặc 'cost.view' cho dự án #{$project->id}.");
+        if (! $canViewCosts && ! $canViewRevenue) {
+            return Response::error("Người dùng không có quyền 'finance.view', 'cost.view' hoặc 'revenue.view' cho dự án #{$project->id}.");
         }
 
         $fromDate = is_string($request->get('from_date')) && trim((string) $request->get('from_date')) !== ''
@@ -89,23 +97,49 @@ class FinanceSummaryGetTool extends Tool
             return Response::error('Định dạng ngày from_date / to_date không hợp lệ (cần YYYY-MM-DD).');
         }
 
-        $latestEvm = $project->evmMetrics()
-            ->orderByDesc('calculation_date')
-            ->orderByDesc('id')
-            ->first();
+        $latestEvm = $canViewEvm
+            ? $project->evmMetrics()
+                ->orderByDesc('calculation_date')
+                ->orderByDesc('id')
+                ->first()
+            : null;
 
-        $revenue = $financialCalculationService->calculateRevenue($project, $startCarbon, $endCarbon);
-        $costs = $financialCalculationService->calculateTotalCosts($project, $startCarbon, $endCarbon);
-        $profit = $financialCalculationService->calculateProfit($project, $startCarbon, $endCarbon);
-        $subcontractorDebt = $financeService->getSubcontractorDebt($project->id);
-        $supplierDebt = $financeService->getSupplierDebt($project->id);
+        $revenue = $canViewRevenue
+            ? $financialCalculationService->calculateRevenue($project, $startCarbon, $endCarbon)
+            : null;
+        $costs = $canViewCosts
+            ? $financialCalculationService->calculateTotalCosts($project, $startCarbon, $endCarbon)
+            : null;
+        $canViewProfit = $hasFinance || ($canViewRevenue && $canViewCosts);
+        $profit = $canViewProfit
+            ? $financialCalculationService->calculateProfit($project, $startCarbon, $endCarbon)
+            : null;
+        $subcontractorDebt = $canViewSubcontractorDebt
+            ? $financeService->getSubcontractorDebt($project->id)
+            : null;
+        $supplierDebt = $canViewSupplierDebt
+            ? $financeService->getSupplierDebt($project->id)
+            : null;
 
-        $totalRevenue = (float) ($revenue['total_revenue'] ?? 0);
-        $approvedCosts = (float) ($costs['total_costs'] ?? 0);
-        $supplierDebtRemaining = (float) ($supplierDebt['summary']['total_remaining'] ?? 0);
-        $subcontractorDebtRemaining = (float) ($subcontractorDebt['summary']['total_remaining'] ?? 0);
-        $totalPayables = round($supplierDebtRemaining + $subcontractorDebtRemaining, 2);
-        $projectedProfit = round($totalRevenue - $approvedCosts - $supplierDebtRemaining - $subcontractorDebtRemaining, 2);
+        $projectedProfitBlock = null;
+        if ($canViewProfit && $canViewSupplierDebt && $canViewSubcontractorDebt) {
+            $totalRevenue = (float) ($revenue['total_revenue'] ?? 0);
+            $approvedCosts = (float) ($costs['total_costs'] ?? 0);
+            $supplierDebtRemaining = (float) ($supplierDebt['summary']['total_remaining'] ?? 0);
+            $subcontractorDebtRemaining = (float) ($subcontractorDebt['summary']['total_remaining'] ?? 0);
+            $totalPayables = round($supplierDebtRemaining + $subcontractorDebtRemaining, 2);
+            $projectedProfit = round($totalRevenue - $approvedCosts - $supplierDebtRemaining - $subcontractorDebtRemaining, 2);
+
+            $projectedProfitBlock = [
+                'total_revenue' => round($totalRevenue, 2),
+                'approved_costs' => round($approvedCosts, 2),
+                'supplier_debt_remaining' => round($supplierDebtRemaining, 2),
+                'subcontractor_debt_remaining' => round($subcontractorDebtRemaining, 2),
+                'total_payables' => $totalPayables,
+                'projected_profit' => $projectedProfit,
+                'formula' => 'revenue - approved_costs - supplier_debt_remaining - subcontractor_debt_remaining',
+            ];
+        }
 
         return Response::json([
             'project' => [
@@ -119,21 +153,13 @@ class FinanceSummaryGetTool extends Tool
                 'costs' => $costs,
                 'profit' => $profit,
             ],
-            'projected_profit' => [
-                'total_revenue' => round($totalRevenue, 2),
-                'approved_costs' => round($approvedCosts, 2),
-                'supplier_debt_remaining' => round($supplierDebtRemaining, 2),
-                'subcontractor_debt_remaining' => round($subcontractorDebtRemaining, 2),
-                'total_payables' => $totalPayables,
-                'projected_profit' => $projectedProfit,
-                'formula' => 'revenue - approved_costs - supplier_debt_remaining - subcontractor_debt_remaining',
-            ],
-            'profit_loss' => $financeService->getProfitLoss($project->id),
-            'budget_vs_actual' => $financeService->getBudgetVsActual($project->id),
-            'cash_flow' => $financeService->getCashFlow($project->id, $fromDate, $toDate),
+            'projected_profit' => $projectedProfitBlock,
+            'profit_loss' => $canViewRevenue ? $financeService->getProfitLoss($project->id) : null,
+            'budget_vs_actual' => $canViewBudget ? $financeService->getBudgetVsActual($project->id) : null,
+            'cash_flow' => $canViewCashFlow ? $financeService->getCashFlow($project->id, $fromDate, $toDate) : null,
             'subcontractor_debt' => $subcontractorDebt,
             'supplier_debt' => $supplierDebt,
-            'latest_evm' => $latestEvm ? [
+            'latest_evm' => ($canViewEvm && $latestEvm) ? [
                 'calculation_date' => $latestEvm->calculation_date?->toDateString(),
                 'planned_value' => (float) $latestEvm->planned_value,
                 'earned_value' => (float) $latestEvm->earned_value,

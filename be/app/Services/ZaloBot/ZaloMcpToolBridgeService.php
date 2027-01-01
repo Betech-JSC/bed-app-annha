@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace App\Services\ZaloBot;
 
+use App\Constants\Permissions;
 use App\Mcp\Exceptions\McpForbiddenException;
 use App\Mcp\Exceptions\McpUnauthorizedException;
 use App\Mcp\Servers\ErpMcpServer;
 use App\Mcp\Support\McpContext;
 use App\Models\User;
 use App\Models\ZaloPendingAction;
+use App\Services\AuthorizationService;
+use App\Services\ZaloBot\Reports\BiFormattingHelper;
 use App\Services\ZaloBot\Reports\ZaloBiCommentaryService;
 use App\Services\ZaloBot\Reports\ZaloBiReportDispatcher;
 use Illuminate\Support\Str;
@@ -59,6 +62,9 @@ class ZaloMcpToolBridgeService
         }
 
         $tools = [];
+        /** @var AuthorizationService $authz */
+        $authz = app(AuthorizationService::class);
+        $visibleProjectIds = null;
 
         foreach (ErpMcpServer::toolClasses() as $toolClass) {
             /** @var Tool $tool */
@@ -75,7 +81,11 @@ class ZaloMcpToolBridgeService
                 continue;
             }
 
-            if (! $isReadOnly) {
+            if ($isReadOnly) {
+                if (! $this->canUserAccessMcpReadTool($user, $toolName, $authz, $visibleProjectIds)) {
+                    continue;
+                }
+            } else {
                 $isApproveOnly = $toolName === 'approval_transition';
 
                 if ($isApproveOnly && ! $allowApprove) {
@@ -115,7 +125,10 @@ class ZaloMcpToolBridgeService
             && $this->shouldExposeRenderChartTool($user)
             && ($allowedLookup === null || isset($allowedLookup[self::VIRTUAL_TOOL_RENDER_BI_DASHBOARD]))
         ) {
-            $tools[] = $this->renderBiDashboardToolDefinition();
+            $allowedReportTypes = BiFormattingHelper::allowedBiReportTypes($user);
+            if ($allowedReportTypes !== []) {
+                $tools[] = $this->renderBiDashboardToolDefinition($allowedReportTypes);
+            }
         }
 
         if (
@@ -152,7 +165,7 @@ class ZaloMcpToolBridgeService
         }
 
         if ($toolName === self::VIRTUAL_TOOL_RENDER_CHART) {
-            return $this->executeRenderChartTool($input);
+            return $this->executeRenderChartTool($user, $input);
         }
 
         if ($toolName === self::VIRTUAL_TOOL_SAVE_PREFERENCE) {
@@ -179,6 +192,23 @@ class ZaloMcpToolBridgeService
         $supportsDryRun = in_array('dry_run', $properties, true);
         $supportsConfirmedByHuman = in_array('confirmed_by_human', $properties, true);
         $isMutating = ! $isReadOnly || $supportsDryRun || $supportsConfirmedByHuman;
+
+        if ($isReadOnly) {
+            /** @var AuthorizationService $authz */
+            $authz = app(AuthorizationService::class);
+            $visibleProjectIds = null;
+            if (! $this->canUserAccessMcpReadTool($user, $toolName, $authz, $visibleProjectIds)) {
+                $requiredPermHint = $this->requiredPermissionsSummaryForMcpReadTool($toolName);
+                $permPart = $requiredPermHint !== '' ? " ({$requiredPermHint})" : '';
+
+                return [
+                    'is_error' => true,
+                    'content' => "Bạn không có quyền RBAC{$permPart} để thực thi công cụ '{$toolName}'.",
+                    'pending_action' => null,
+                    'attachment' => null,
+                ];
+            }
+        }
 
         // First phase for mutating/approval tools: preview via dry_run and create a pending confirmation action.
         if ($isMutating && ! $confirmedByHuman) {
@@ -410,8 +440,20 @@ class ZaloMcpToolBridgeService
      * @param  array<string, mixed>  $input
      * @return array{is_error: bool, content: string, pending_action: null, attachment: ?array<string, mixed>}
      */
-    private function executeRenderChartTool(array $input): array
+    private function executeRenderChartTool(User $user, array $input): array
     {
+        if (
+            ! BiFormattingHelper::isAdminBypass($user)
+            && BiFormattingHelper::allowedBiReportTypes($user) === []
+        ) {
+            return [
+                'is_error' => true,
+                'content' => 'Bạn chưa được cấp quyền RBAC để xuất biểu đồ dữ liệu ERP.',
+                'pending_action' => null,
+                'attachment' => null,
+            ];
+        }
+
         if (config('zalo_bot.charts_enabled', false) !== true) {
             return [
                 'is_error' => true,
@@ -598,20 +640,26 @@ class ZaloMcpToolBridgeService
     }
 
     /**
+     * @param  array<int, string>|null  $allowedReportTypes
      * @return array<string, mixed>
      */
-    private function renderBiDashboardToolDefinition(): array
+    private function renderBiDashboardToolDefinition(?array $allowedReportTypes = null): array
     {
+        $enumTypes = ($allowedReportTypes !== null && $allowedReportTypes !== [])
+            ? array_values($allowedReportTypes)
+            : ZaloBiReportDispatcher::SUPPORTED_TYPES;
+        $enumListStr = implode('`, `', $enumTypes);
+
         return [
             'name' => self::VIRTUAL_TOOL_RENDER_BI_DASHBOARD,
-            'description' => 'Tạo ảnh Power BI Dashboard chất lượng cao gửi trực tiếp qua Zalo. Hỗ trợ 2 chế độ: (1) Preset nhanh & chính xác 100% từ DB live qua `report_type` (`taichinh`, `congno`, `dongtien`, `duan`, `kpi`, `chiphi`) kèm tùy chọn `period`, `project_code` (CHỈ dùng cho `taichinh` hoặc `duan`), `include_payables` (cho `taichinh`); hoặc (2) `custom_spec` cho yêu cầu báo cáo/biểu đồ tùy chỉnh theo ngôn ngữ tự nhiên sau khi đã tra cứu dữ liệu thật từ ERP MCP.',
+            'description' => "Tạo ảnh Power BI Dashboard chất lượng cao gửi trực tiếp qua Zalo. Hỗ trợ 2 chế độ: (1) Preset nhanh & chính xác 100% từ DB live qua `report_type` (`{$enumListStr}`) kèm tùy chọn `period`, `project_code` (CHỈ dùng cho `taichinh` hoặc `duan`), `include_payables` (cho `taichinh`), `scope` (`project|company|all`) & `expense_category` (cho `chiphi`/`vanhanh`); LƯU Ý: hỏi chi phí vận hành/chi phí công ty/OPEX/CAPEX BẮT BUỘC dùng `report_type=\"vanhanh\"`, CẤM dùng chi phí dự án; hoặc (2) `custom_spec` cho yêu cầu báo cáo/biểu đồ tùy chỉnh sau khi đã tra cứu dữ liệu thật từ ERP MCP.",
             'input_schema' => [
                 'type' => 'object',
                 'properties' => [
                     'report_type' => [
                         'type' => 'string',
-                        'enum' => ['taichinh', 'congno', 'dongtien', 'duan', 'kpi', 'chiphi'],
-                        'description' => 'Chế độ 1 (khuyến nghị): loại báo cáo Power BI có sẵn lấy trực tiếp từ DB live.',
+                        'enum' => $enumTypes,
+                        'description' => 'Chế độ 1 (khuyến nghị): loại báo cáo Power BI có sẵn lấy trực tiếp từ DB live. Dùng `vanhanh` cho chi phí vận hành / chi phí công ty (project_id IS NULL); dùng `chiphi` cho chi phí dự án / theo nhóm.',
                     ],
                     'period' => [
                         'type' => 'string',
@@ -619,7 +667,16 @@ class ZaloMcpToolBridgeService
                     ],
                     'project_code' => [
                         'type' => 'string',
-                        'description' => 'Tùy chọn mã dự án cần lọc (VD: "DA-2026-006"). CHỈ dùng cho `report_type="taichinh"` hoặc `report_type="duan"`. Các preset khác (`congno`, `dongtien`, `kpi`, `chiphi`) chỉ hỗ trợ toàn công ty.',
+                        'description' => 'Tùy chọn mã dự án cần lọc (VD: "DA-2026-006"). CHỈ dùng cho `report_type="taichinh"` hoặc `report_type="duan"`. Các preset khác (`congno`, `dongtien`, `kpi`, `chiphi`, `vanhanh`) chỉ hỗ trợ toàn công ty.',
+                    ],
+                    'scope' => [
+                        'type' => 'string',
+                        'enum' => ['project', 'company', 'all'],
+                        'description' => 'Phạm vi chi phí cho `report_type="chiphi"`: `project` (chỉ chi phí dự án), `company` (chỉ chi phí công ty), `all` (gộp cả hai nếu có quyền).',
+                    ],
+                    'expense_category' => [
+                        'type' => 'string',
+                        'description' => 'Lọc theo mã danh mục chi phí vận hành (VD: opex, capex) cho `report_type="vanhanh"` hoặc `chiphi`.',
                     ],
                     'include_payables' => [
                         'type' => 'boolean',
@@ -677,9 +734,14 @@ class ZaloMcpToolBridgeService
                                         'label' => ['type' => 'string'],
                                         'value' => ['type' => 'string'],
                                         'unit' => ['type' => 'string'],
+                                        'subtitle' => ['type' => 'string'],
                                         'subvalue' => ['type' => 'string'],
                                         'delta' => ['type' => 'string'],
                                         'delta_pct' => ['type' => 'number'],
+                                        'prev_label' => ['type' => 'string', 'description' => 'Nhãn so sánh kỳ trước (VD: "Kỳ trước" hoặc "T11/2026").'],
+                                        'prev_delta' => ['type' => 'string', 'description' => 'Biến động so với kỳ trước (VD: "+12,4%").'],
+                                        'yoy_label' => ['type' => 'string', 'description' => 'Nhãn so sánh cùng kỳ năm trước (VD: "Cùng kỳ").'],
+                                        'yoy_delta' => ['type' => 'string', 'description' => 'Biến động so với cùng kỳ năm trước (VD: "+18,5%").'],
                                         'trend' => ['type' => 'string', 'enum' => ['up', 'down', 'neutral']],
                                         'good_direction' => ['type' => 'string', 'enum' => ['up', 'down']],
                                         'highlight' => ['type' => 'boolean'],
@@ -693,15 +755,36 @@ class ZaloMcpToolBridgeService
                             ],
                             'charts' => [
                                 'type' => 'array',
-                                'description' => 'Danh sách 1–2 biểu đồ executive. Dùng waterfall cho cầu lợi nhuận/P&L, bullet cho KPI/dự toán vs mục tiêu, donut_kpi cho cơ cấu chi phí, combo cho xu hướng, horizontal_bar cho xếp hạng Top.',
+                                'description' => 'Danh sách 1–4 biểu đồ Power BI executive. Chọn loại phù hợp nhất: waterfall (cầu lợi nhuận/P&L), sankey (dòng chảy Thu → Chi/Lợi nhuận), dual_gap (so sánh 2 đường có vùng chênh lệch cam — HĐ+PS vs Thực thu, Dự toán vs Thực chi), dumbbell (đối chiếu 2 chỉ số trên từng dự án/nhóm), kpi_heatmap (ma trận sức khỏe dự án/KPI 0=Báo động/1=Theo dõi/2=Đạt), lollipop (% vượt/tiết kiệm dự toán, định mức vật tư, lệch KPI), aging_matrix (ma trận tuổi nợ quá hạn 1-30 / 31-90 / >90 ngày AR/AP), gauge_trend (đồng hồ thanh khoản/CPI/SPI + xu hướng 6 kỳ kèm ngưỡng 1.0x), bullet (mục tiêu), donut_kpi (cơ cấu tỷ trọng), combo (xu hướng kết hợp), horizontal_bar (xếp hạng Top), grouped_bar, stacked_bar, bar, line, donut, pie, gauge.',
                                 'items' => [
                                     'type' => 'object',
                                     'properties' => [
                                         'type' => [
                                             'type' => 'string',
-                                            'enum' => ['waterfall', 'bullet', 'donut_kpi', 'combo', 'grouped_bar', 'stacked_bar', 'horizontal_bar', 'bar', 'line', 'donut', 'pie', 'gauge'],
+                                            'enum' => [
+                                                'waterfall',
+                                                'bullet',
+                                                'donut_kpi',
+                                                'combo',
+                                                'grouped_bar',
+                                                'stacked_bar',
+                                                'horizontal_bar',
+                                                'bar',
+                                                'line',
+                                                'donut',
+                                                'pie',
+                                                'gauge',
+                                                'sankey',
+                                                'dual_gap',
+                                                'dumbbell',
+                                                'kpi_heatmap',
+                                                'lollipop',
+                                                'aging_matrix',
+                                                'gauge_trend',
+                                            ],
                                         ],
                                         'title' => ['type' => 'string'],
+                                        'subtitle' => ['type' => 'string'],
                                         'unit' => ['type' => 'string'],
                                         'labels' => [
                                             'type' => 'array',
@@ -725,8 +808,106 @@ class ZaloMcpToolBridgeService
                                         ],
                                         'items' => [
                                             'type' => 'array',
-                                            'description' => 'Dùng cho waterfall ({label, value, kind: start|increase|decrease|total}) hoặc bullet ({label, actual, target, max, unit, thresholds}).',
+                                            'description' => 'Dùng cho waterfall ({label, value, kind: start|increase|decrease|total}), bullet ({label, actual, target, max, unit, thresholds}), dumbbell ({label, start, end}), hoặc lollipop ({label, value, color?}).',
                                             'items' => ['type' => 'object'],
+                                        ],
+                                        'nodes' => [
+                                            'type' => 'array',
+                                            'description' => 'Dùng cho sankey: danh sách nút [{name, itemStyle?: {color}}].',
+                                            'items' => [
+                                                'type' => 'object',
+                                                'properties' => [
+                                                    'name' => ['type' => 'string'],
+                                                    'color' => ['type' => 'string'],
+                                                    'itemStyle' => [
+                                                        'type' => 'object',
+                                                        'properties' => [
+                                                            'color' => ['type' => 'string'],
+                                                        ],
+                                                    ],
+                                                ],
+                                                'required' => ['name'],
+                                            ],
+                                        ],
+                                        'links' => [
+                                            'type' => 'array',
+                                            'description' => 'Dùng cho sankey: luồng giá trị dương [{source, target, value}].',
+                                            'items' => [
+                                                'type' => 'object',
+                                                'properties' => [
+                                                    'source' => ['type' => 'string'],
+                                                    'target' => ['type' => 'string'],
+                                                    'value' => ['type' => 'number'],
+                                                ],
+                                                'required' => ['source', 'target', 'value'],
+                                            ],
+                                        ],
+                                        'gap_label' => [
+                                            'type' => 'string',
+                                            'description' => 'Dùng cho dual_gap: nhãn vùng chênh lệch giữa 2 đường (VD: "Phải thu chưa thu").',
+                                        ],
+                                        'gap_color' => [
+                                            'type' => 'string',
+                                            'description' => 'Dùng cho dual_gap: màu nền vùng chênh lệch (mặc định rgba(245, 158, 11, 0.24)).',
+                                        ],
+                                        'orientation' => [
+                                            'type' => 'string',
+                                            'enum' => ['horizontal', 'vertical'],
+                                            'description' => 'Dùng cho dumbbell: hướng ngang (mặc định, tối ưu nhãn tiếng Việt) hoặc dọc.',
+                                        ],
+                                        'rows' => [
+                                            'type' => 'array',
+                                            'items' => ['type' => 'string'],
+                                            'description' => 'Dùng cho kpi_heatmap và aging_matrix: danh sách tên hàng (dự án hoặc loại công nợ).',
+                                        ],
+                                        'columns' => [
+                                            'type' => 'array',
+                                            'items' => ['type' => 'string'],
+                                            'description' => 'Dùng cho kpi_heatmap (tiêu chí sức khỏe) và aging_matrix (nhóm tuổi nợ: 1-30 ngày, 31-90 ngày, >90 ngày).',
+                                        ],
+                                        'cells' => [
+                                            'type' => 'array',
+                                            'description' => 'Dùng cho kpi_heatmap ([[colIdx, rowIdx, statusCode(0|1|2), label]]) và aging_matrix ([[colIdx, rowIdx, amount, count?]]).',
+                                            'items' => ['type' => 'array'],
+                                        ],
+                                        'good_direction' => [
+                                            'type' => 'string',
+                                            'enum' => ['up', 'down'],
+                                            'description' => 'Dùng cho lollipop: "up" (dương là tốt, VD vượt KPI) hoặc "down" (âm là tốt, VD tiết kiệm chi phí/dự toán).',
+                                        ],
+                                        'baseline' => [
+                                            'type' => 'number',
+                                            'description' => 'Dùng cho lollipop: đường mốc chuẩn (mặc định 0).',
+                                        ],
+                                        'value' => [
+                                            'type' => 'number',
+                                            'description' => 'Dùng cho gauge / gauge_trend: giá trị hiện tại.',
+                                        ],
+                                        'max' => [
+                                            'type' => 'number',
+                                            'description' => 'Dùng cho gauge / gauge_trend: giá trị tối đa trên đồng hồ.',
+                                        ],
+                                        'threshold' => [
+                                            'type' => 'number',
+                                            'description' => 'Dùng cho gauge_trend: ngưỡng an toàn (VD: 1.0 cho Hệ số thanh khoản, CPI, SPI).',
+                                        ],
+                                        'threshold_label' => [
+                                            'type' => 'string',
+                                            'description' => 'Dùng cho gauge_trend: nhãn đường ngưỡng (VD: "Ngưỡng an toàn 1,0x").',
+                                        ],
+                                        'trend_labels' => [
+                                            'type' => 'array',
+                                            'items' => ['type' => 'string'],
+                                            'description' => 'Dùng cho gauge_trend: nhãn thời gian đường xu hướng bên phải.',
+                                        ],
+                                        'trend_values' => [
+                                            'type' => 'array',
+                                            'items' => ['type' => 'number'],
+                                            'description' => 'Dùng cho gauge_trend: chuỗi số liệu đường xu hướng bên phải.',
+                                        ],
+                                        'trend_title' => [
+                                            'type' => 'string',
+                                            'description' => 'Dùng cho gauge_trend: tiêu đề phụ biểu đồ xu hướng bên phải.',
                                         ],
                                         'center_label' => ['type' => 'string'],
                                         'center_value' => ['type' => 'string'],
@@ -788,7 +969,7 @@ class ZaloMcpToolBridgeService
         if ($reportType === '' && ($customSpec === null || $customSpec === [])) {
             return [
                 'is_error' => true,
-                'content' => 'Thiếu tham số: cần cung cấp `report_type` (taichinh|congno|dongtien|duan|kpi|chiphi) hoặc `custom_spec`.',
+                'content' => 'Thiếu tham số: cần cung cấp `report_type` (taichinh|congno|dongtien|duan|kpi|chiphi|vanhanh) hoặc `custom_spec`.',
                 'pending_action' => null,
                 'attachment' => null,
             ];
@@ -802,6 +983,12 @@ class ZaloMcpToolBridgeService
                 $params = [];
                 if (is_string($input['period'] ?? null) && trim($input['period']) !== '') {
                     $params['period'] = trim($input['period']);
+                }
+                if (is_string($input['scope'] ?? null) && trim($input['scope']) !== '') {
+                    $params['scope'] = trim($input['scope']);
+                }
+                if (is_string($input['expense_category'] ?? null) && trim($input['expense_category']) !== '') {
+                    $params['expense_category'] = trim($input['expense_category']);
                 }
 
                 $projectCode = is_string($input['project_code'] ?? null) ? trim($input['project_code']) : '';
@@ -874,6 +1061,15 @@ class ZaloMcpToolBridgeService
                     'commentary' => $commentary !== '' ? $commentary : null,
                 ];
             } else {
+                if (BiFormattingHelper::allowedBiReportTypes($user) === []) {
+                    return [
+                        'is_error' => true,
+                        'content' => 'Tài khoản CRM của bạn chưa có quyền xuất báo cáo Power BI Dashboard.',
+                        'pending_action' => null,
+                        'attachment' => null,
+                    ];
+                }
+
                 if (! isset($customSpec['theme']) || trim((string) $customSpec['theme']) === '') {
                     $customSpec['theme'] = (string) config('zalo_bot.bi_renderer.theme', 'executive_light');
                 }
@@ -948,6 +1144,181 @@ class ZaloMcpToolBridgeService
                 'attachment' => null,
             ];
         }
+    }
+
+    /**
+     * Filter read-only MCP tools exposed to Claude so each Zalo user only sees tools matching their CRM RBAC.
+     *
+     * @param  array<int, int>|null  $visibleProjectIds
+     */
+    private function canUserAccessMcpReadTool(
+        User $user,
+        string $toolName,
+        AuthorizationService $authz,
+        ?array &$visibleProjectIds
+    ): bool {
+        if ($toolName === 'mcp_whoami' || BiFormattingHelper::isAdminBypass($user)) {
+            return true;
+        }
+
+        $checkGlobal = static function (array $permissions) use ($user, $authz): bool {
+            foreach ($permissions as $permission) {
+                if ($authz->can($user, $permission, null)) {
+                    return true;
+                }
+            }
+
+            return false;
+        };
+
+        $checkGlobalOrProject = function (array $permissions) use ($user, $checkGlobal, &$visibleProjectIds): bool {
+            if ($checkGlobal($permissions)) {
+                return true;
+            }
+
+            $visibleProjectIds ??= BiFormattingHelper::getVisibleProjectIds($user, false);
+
+            return $visibleProjectIds !== []
+                && BiFormattingHelper::canAnyOnAnyVisibleProject($user, $permissions, $visibleProjectIds);
+        };
+
+        return match ($toolName) {
+            'projects_list', 'projects_get', 'company_overview_report' => $checkGlobalOrProject([
+                Permissions::PROJECT_VIEW,
+            ]),
+            'finance_summary_get', 'finance_all_projects_summary' => $checkGlobalOrProject([
+                Permissions::FINANCE_VIEW,
+                Permissions::COST_VIEW,
+            ]),
+            'finance_ledger_inspect' => $checkGlobal([
+                Permissions::COMPANY_COST_VIEW,
+                Permissions::COMPANY_FINANCIAL_VIEW,
+                Permissions::OPERATIONS_DASHBOARD_VIEW,
+            ]) || $checkGlobalOrProject([
+                Permissions::COST_VIEW,
+                Permissions::FINANCE_VIEW,
+                Permissions::PAYMENT_VIEW,
+                Permissions::ADDITIONAL_COST_VIEW,
+                Permissions::BUDGET_VIEW,
+                Permissions::INVOICE_VIEW,
+                Permissions::INPUT_INVOICE_VIEW,
+            ]),
+            'operations_cashflow_inspect' => $checkGlobal([
+                Permissions::OPERATIONS_DASHBOARD_VIEW,
+                Permissions::SHAREHOLDER_VIEW,
+                Permissions::FINANCE_VIEW,
+                Permissions::COMPANY_FINANCIAL_VIEW,
+            ]),
+            'material_catalog_search', 'warehouse_inventory_inspect' => $checkGlobalOrProject([
+                Permissions::MATERIAL_VIEW,
+            ]),
+            'supplier_contract_inspect' => $checkGlobalOrProject([
+                Permissions::SUPPLIER_VIEW,
+                Permissions::SUPPLIER_CONTRACT_VIEW,
+                Permissions::FINANCE_VIEW,
+                Permissions::MATERIAL_VIEW,
+            ]),
+            'subcontractor_inspect' => $checkGlobalOrProject([
+                Permissions::SUBCONTRACTOR_VIEW,
+                Permissions::SUBCONTRACTOR_PAYMENT_VIEW,
+            ]),
+            'equipment_inspect' => $checkGlobal([
+                Permissions::COMPANY_ASSET_VIEW,
+            ]) || $checkGlobalOrProject([
+                Permissions::EQUIPMENT_VIEW,
+                Permissions::COMPANY_ASSET_VIEW,
+            ]),
+            'project_execution_inspect' => $checkGlobalOrProject([
+                Permissions::PROJECT_TASK_VIEW,
+                Permissions::LOG_VIEW,
+                Permissions::DEFECT_VIEW,
+                Permissions::PROJECT_RISK_VIEW,
+            ]),
+            'approval_queue_list' => $checkGlobal([
+                Permissions::COMPANY_COST_VIEW,
+                Permissions::COMPANY_COST_APPROVE_MANAGEMENT,
+                Permissions::COMPANY_COST_APPROVE_ACCOUNTANT,
+                Permissions::HR_SALARY_VIEW,
+                Permissions::HR_SALARY_MANAGE,
+            ]) || $checkGlobalOrProject([
+                Permissions::COST_VIEW,
+                Permissions::COST_APPROVE_MANAGEMENT,
+                Permissions::COST_APPROVE_ACCOUNTANT,
+                Permissions::MATERIAL_VIEW,
+                Permissions::MATERIAL_APPROVE,
+                Permissions::MATERIAL_APPROVE_MANAGEMENT,
+                Permissions::MATERIAL_APPROVE_ACCOUNTANT,
+                Permissions::SUBCONTRACTOR_PAYMENT_VIEW,
+                Permissions::SUBCONTRACTOR_PAYMENT_APPROVE,
+                Permissions::SUBCONTRACTOR_PAYMENT_MARK_PAID,
+                Permissions::ADDITIONAL_COST_VIEW,
+                Permissions::ADDITIONAL_COST_APPROVE,
+                Permissions::ADDITIONAL_COST_CONFIRM,
+                Permissions::PAYMENT_VIEW,
+                Permissions::PAYMENT_APPROVE,
+                Permissions::PAYMENT_CONFIRM,
+                Permissions::BUDGET_VIEW,
+                Permissions::BUDGET_APPROVE,
+                Permissions::CONTRACT_VIEW,
+                Permissions::CONTRACT_APPROVE_LEVEL_1,
+                Permissions::CONTRACT_APPROVE_LEVEL_2,
+                Permissions::EQUIPMENT_VIEW,
+                Permissions::EQUIPMENT_APPROVE,
+                Permissions::COMPANY_ASSET_VIEW,
+                Permissions::ACCEPTANCE_VIEW,
+                Permissions::ACCEPTANCE_APPROVE_LEVEL_1,
+                Permissions::ACCEPTANCE_APPROVE_LEVEL_2,
+                Permissions::ACCEPTANCE_APPROVE_LEVEL_3,
+                Permissions::CHANGE_REQUEST_VIEW,
+                Permissions::CHANGE_REQUEST_APPROVE,
+                Permissions::ATTENDANCE_VIEW,
+                Permissions::ATTENDANCE_APPROVE,
+                Permissions::DEFECT_VIEW,
+                Permissions::DEFECT_VERIFY,
+                Permissions::WARRANTY_VIEW,
+                Permissions::WARRANTY_APPROVE,
+            ]),
+            'hr_attendance_inspect' => $checkGlobalOrProject([
+                Permissions::ATTENDANCE_VIEW,
+                Permissions::HR_EMPLOYEE_VIEW,
+            ]),
+            'hr_kpi_inspect' => $checkGlobalOrProject([
+                Permissions::KPI_VIEW,
+                Permissions::HR_EMPLOYEE_VIEW,
+            ]),
+            'hr_directory_payroll_inspect' => $checkGlobal([
+                Permissions::HR_EMPLOYEE_VIEW,
+                Permissions::HR_SALARY_VIEW,
+            ]),
+            'activity_log_query' => $checkGlobal([
+                Permissions::SETTINGS_VIEW,
+                Permissions::SETTINGS_MANAGE,
+            ]) || $checkGlobalOrProject([
+                Permissions::REPORT_VIEW,
+                Permissions::LOG_VIEW,
+                Permissions::PROJECT_VIEW,
+            ]),
+            default => false,
+        };
+    }
+
+    private function requiredPermissionsSummaryForMcpReadTool(string $toolName): string
+    {
+        return match ($toolName) {
+            'projects_list', 'projects_get', 'company_overview_report' => Permissions::PROJECT_VIEW,
+            'finance_summary_get', 'finance_all_projects_summary' => Permissions::FINANCE_VIEW.' / '.Permissions::COST_VIEW,
+            'finance_ledger_inspect' => Permissions::COMPANY_COST_VIEW.' / '.Permissions::COST_VIEW.' / '.Permissions::FINANCE_VIEW,
+            'operations_cashflow_inspect' => Permissions::OPERATIONS_DASHBOARD_VIEW.' / '.Permissions::SHAREHOLDER_VIEW,
+            'material_catalog_search', 'warehouse_inventory_inspect' => Permissions::MATERIAL_VIEW,
+            'supplier_contract_inspect' => Permissions::SUPPLIER_VIEW.' / '.Permissions::SUPPLIER_CONTRACT_VIEW,
+            'subcontractor_inspect' => Permissions::SUBCONTRACTOR_VIEW.' / '.Permissions::SUBCONTRACTOR_PAYMENT_VIEW,
+            'equipment_inspect' => Permissions::EQUIPMENT_VIEW.' / '.Permissions::COMPANY_ASSET_VIEW,
+            'project_execution_inspect' => Permissions::PROJECT_TASK_VIEW.' / '.Permissions::LOG_VIEW,
+            'hr_attendance_inspect' => Permissions::ATTENDANCE_VIEW.' / '.Permissions::HR_EMPLOYEE_VIEW,
+            'hr_kpi_inspect' => Permissions::KPI_VIEW.' / '.Permissions::HR_EMPLOYEE_VIEW,
+            'hr_directory_payroll_inspect' => Permissions::HR_EMPLOYEE_VIEW.' / '.Permissions::HR_SALARY_VIEW,
+            default => '',
+        };
     }
 
     private function chartGenerator(): ZaloChartGeneratorService

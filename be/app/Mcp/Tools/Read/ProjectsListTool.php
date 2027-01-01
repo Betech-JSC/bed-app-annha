@@ -102,12 +102,17 @@ class ProjectsListTool extends Tool
         $lastPage = max(1, (int) ceil($total / $perPage));
         $slice = $candidates->forPage($page, $perPage)->values();
 
-        $projectIds = $slice->pluck('id')->all();
+        $evmAllowedProjectIds = $slice
+            ->filter(fn (Project $project): bool => $authz->can($ctx->user, Permissions::EVM_VIEW, $project)
+                || $authz->can($ctx->user, Permissions::FINANCE_VIEW, $project))
+            ->pluck('id')
+            ->all();
+
         $latestEvmByProject = [];
 
-        if ($projectIds !== []) {
+        if ($evmAllowedProjectIds !== []) {
             $evmRows = ProjectEvmMetric::query()
-                ->whereIn('project_id', $projectIds)
+                ->whereIn('project_id', $evmAllowedProjectIds)
                 ->orderByDesc('calculation_date')
                 ->orderByDesc('id')
                 ->get();

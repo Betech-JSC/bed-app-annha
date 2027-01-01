@@ -11,10 +11,32 @@ use App\Mcp\Support\McpAuthorizer;
 use App\Mcp\Support\McpContext;
 use App\Mcp\Support\McpRedactor;
 use App\Models\Acceptance;
+use App\Models\AcceptanceItem;
+use App\Models\AcceptanceStage;
+use App\Models\AdditionalCost;
 use App\Models\Approval;
 use App\Models\ApprovalLog;
+use App\Models\AssetUsage;
+use App\Models\Attendance;
 use App\Models\ChangeRequest;
+use App\Models\Contract;
+use App\Models\Cost;
+use App\Models\Defect;
+use App\Models\Equipment;
+use App\Models\EquipmentPurchase;
+use App\Models\EquipmentRental;
+use App\Models\MaterialBill;
+use App\Models\MaterialTransaction;
+use App\Models\Payroll;
 use App\Models\Project;
+use App\Models\ProjectBudget;
+use App\Models\ProjectMaintenance;
+use App\Models\ProjectPayment;
+use App\Models\ProjectWarranty;
+use App\Models\ScheduleAdjustment;
+use App\Models\SubcontractorAcceptance;
+use App\Models\SubcontractorPayment;
+use App\Models\SupplierAcceptance;
 use App\Models\User;
 use App\Services\AuthorizationService;
 use Illuminate\JsonSchema\JsonSchemaTypeFactory;
@@ -254,28 +276,108 @@ class ApprovalQueueListTool extends Tool
     protected function canViewApproval(User $user, Approval $approval, AuthorizationService $authz): bool
     {
         $projectId = $approval->project_id;
+        $type = ltrim((string) $approval->approvable_type, '\\');
 
-        if ($authz->can($user, Permissions::PROJECT_VIEW, $projectId)) {
-            return true;
-        }
+        // Strict CRM 1:1 module-based permissions (no PROJECT_VIEW bypass shortcut).
+        $requiredPermissions = match ($type) {
+            Cost::class => $projectId === null
+                ? [
+                    Permissions::COMPANY_COST_VIEW,
+                    Permissions::COMPANY_COST_APPROVE_MANAGEMENT,
+                    Permissions::COMPANY_COST_APPROVE_ACCOUNTANT,
+                ]
+                : [
+                    Permissions::COST_VIEW,
+                    Permissions::COST_APPROVE_MANAGEMENT,
+                    Permissions::COST_APPROVE_ACCOUNTANT,
+                    Permissions::FINANCE_VIEW,
+                ],
+            MaterialBill::class, MaterialTransaction::class => [
+                Permissions::MATERIAL_VIEW,
+                Permissions::MATERIAL_APPROVE,
+                Permissions::MATERIAL_APPROVE_MANAGEMENT,
+                Permissions::MATERIAL_APPROVE_ACCOUNTANT,
+            ],
+            SubcontractorPayment::class, SubcontractorAcceptance::class => [
+                Permissions::SUBCONTRACTOR_PAYMENT_VIEW,
+                Permissions::SUBCONTRACTOR_PAYMENT_APPROVE,
+                Permissions::SUBCONTRACTOR_PAYMENT_MARK_PAID,
+                Permissions::SUBCONTRACTOR_VIEW,
+                Permissions::SUBCONTRACTOR_APPROVE,
+            ],
+            AdditionalCost::class => [
+                Permissions::ADDITIONAL_COST_VIEW,
+                Permissions::ADDITIONAL_COST_APPROVE,
+                Permissions::ADDITIONAL_COST_CONFIRM,
+                Permissions::FINANCE_VIEW,
+            ],
+            ProjectPayment::class => [
+                Permissions::PAYMENT_VIEW,
+                Permissions::PAYMENT_APPROVE,
+                Permissions::PAYMENT_CONFIRM,
+                Permissions::FINANCE_VIEW,
+            ],
+            ProjectBudget::class => [
+                Permissions::BUDGET_VIEW,
+                Permissions::BUDGET_APPROVE,
+                Permissions::FINANCE_VIEW,
+            ],
+            Contract::class => [
+                Permissions::CONTRACT_VIEW,
+                Permissions::CONTRACT_APPROVE_LEVEL_1,
+                Permissions::CONTRACT_APPROVE_LEVEL_2,
+                Permissions::FINANCE_VIEW,
+            ],
+            Equipment::class, EquipmentPurchase::class, EquipmentRental::class, AssetUsage::class => [
+                Permissions::EQUIPMENT_VIEW,
+                Permissions::EQUIPMENT_APPROVE,
+                Permissions::COMPANY_ASSET_VIEW,
+            ],
+            SupplierAcceptance::class => [
+                Permissions::SUPPLIER_ACCEPTANCE_VIEW,
+                Permissions::SUPPLIER_VIEW,
+                Permissions::SUPPLIER_CONTRACT_APPROVE,
+            ],
+            Acceptance::class, AcceptanceStage::class, AcceptanceItem::class => [
+                Permissions::ACCEPTANCE_VIEW,
+                Permissions::ACCEPTANCE_APPROVE_LEVEL_1,
+                Permissions::ACCEPTANCE_APPROVE_LEVEL_2,
+                Permissions::ACCEPTANCE_APPROVE_LEVEL_3,
+            ],
+            ChangeRequest::class => [
+                Permissions::CHANGE_REQUEST_VIEW,
+                Permissions::CHANGE_REQUEST_APPROVE,
+            ],
+            Attendance::class => [
+                Permissions::ATTENDANCE_VIEW,
+                Permissions::ATTENDANCE_APPROVE,
+                Permissions::ATTENDANCE_MANAGE,
+            ],
+            Payroll::class => [
+                Permissions::HR_SALARY_VIEW,
+                Permissions::HR_SALARY_MANAGE,
+            ],
+            Defect::class => [
+                Permissions::DEFECT_VIEW,
+                Permissions::DEFECT_VERIFY,
+            ],
+            ProjectWarranty::class, ProjectMaintenance::class => [
+                Permissions::WARRANTY_VIEW,
+                Permissions::WARRANTY_APPROVE,
+            ],
+            ScheduleAdjustment::class => [
+                Permissions::PROGRESS_VIEW,
+                Permissions::PROGRESS_UPDATE,
+                Permissions::GANTT_VIEW,
+                Permissions::GANTT_UPDATE,
+            ],
+            default => [
+                Permissions::SETTINGS_MANAGE,
+                Permissions::PROJECT_MANAGE,
+            ],
+        };
 
-        $approvalPermissions = [
-            Permissions::COST_APPROVE_MANAGEMENT,
-            Permissions::COST_APPROVE_ACCOUNTANT,
-            Permissions::MATERIAL_APPROVE_MANAGEMENT,
-            Permissions::MATERIAL_APPROVE_ACCOUNTANT,
-            Permissions::SUBCONTRACTOR_PAYMENT_APPROVE,
-            Permissions::ADDITIONAL_COST_APPROVE,
-            Permissions::BUDGET_APPROVE,
-            Permissions::EQUIPMENT_APPROVE,
-            Permissions::ACCEPTANCE_APPROVE_LEVEL_1,
-            Permissions::ACCEPTANCE_APPROVE_LEVEL_2,
-            Permissions::ACCEPTANCE_APPROVE_LEVEL_3,
-            Permissions::CHANGE_REQUEST_APPROVE,
-            Permissions::ATTENDANCE_APPROVE,
-        ];
-
-        foreach ($approvalPermissions as $permission) {
+        foreach ($requiredPermissions as $permission) {
             if ($authz->can($user, $permission, $projectId)) {
                 return true;
             }

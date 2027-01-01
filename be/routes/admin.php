@@ -112,18 +112,30 @@ use App\Http\Controllers\Admin\CrmAcceptanceTemplateController;
 use App\Http\Controllers\Admin\CrmAiChatController;
 use App\Http\Controllers\Admin\CrmPettyCashController;
 use App\Http\Controllers\Admin\CrmMonthlyPlanController;
+use App\Http\Controllers\Admin\CrmReportsController;
 
 Route::name('crm.')->middleware(['auth:admin'])->group(function () {
 
     // Dashboard
     Route::get('/', [CrmDashboardController::class, 'index'])->name('dashboard');
     Route::get('/dashboard', [CrmDashboardController::class, 'index']);
+    Route::get('/dashboard/realtime-data', [CrmDashboardController::class, 'realtimeData'])->name('dashboard.realtime-data');
+
+    // Reports (Báo cáo tổng quan — 5 hạng mục đầu sidebar, strictly READ-ONLY)
+    Route::prefix('reports')->name('reports.')->group(function () {
+        Route::get('/projects', [CrmReportsController::class, 'projects'])->name('projects');
+        Route::get('/cashflow', [CrmReportsController::class, 'cashflow'])->name('cashflow');
+        Route::get('/cashflow/realtime-data', [CrmReportsController::class, 'cashflowRealtimeData'])->name('cashflow.realtime-data');
+        Route::get('/materials', [CrmReportsController::class, 'materials'])->name('materials');
+        Route::get('/subcontractors', [CrmReportsController::class, 'subcontractors'])->name('subcontractors');
+        Route::get('/suppliers', [CrmReportsController::class, 'suppliers'])->name('suppliers');
+    });
 
     // Global Search
     Route::get('/search-global', [CrmDashboardController::class, 'searchGlobal'])->name('search-global');
 
-    // AI Chat
-    Route::post('/ai-chat/send', [CrmAiChatController::class, 'send'])->name('ai-chat.send');
+    // AI Chat — Disabled (Phase 3: CRM AI bot hidden, keep controller/service intact)
+    // Route::post('/ai-chat/send', [CrmAiChatController::class, 'send'])->name('ai-chat.send');
 
     // Approval Center (Trung tâm duyệt yêu cầu)
     Route::prefix('approvals')->name('approvals.')->group(function () {
@@ -746,13 +758,16 @@ Route::name('crm.')->middleware(['auth:admin'])->group(function () {
         Route::post('/logo', [CrmSettingsController::class, 'uploadLogo'])->name('logo');
         Route::put('/smtp', [CrmSettingsController::class, 'updateSmtp'])->name('smtp');
         Route::post('/smtp/test', [CrmSettingsController::class, 'testSmtp'])->name('smtp.test');
-        Route::put('/ai-config', [CrmSettingsController::class, 'updateAiConfig'])->name('ai-config');
-        Route::post('/ai-config/test', [CrmSettingsController::class, 'testAiChat'])->name('ai-config.test');
+        Route::put('/operating-cost-categories', [CrmSettingsController::class, 'updateOperatingCostCategories'])->name('operating-cost-categories.update');
+        // AI Config — Disabled (Phase 3: CRM AI bot hidden, keep controller/service intact)
+        // Route::put('/ai-config', [CrmSettingsController::class, 'updateAiConfig'])->name('ai-config');
+        // Route::post('/ai-config/test', [CrmSettingsController::class, 'testAiChat'])->name('ai-config.test');
     });
 
     // Operations (Vận hành — Dòng tiền, Nguồn vốn, Tài sản)
     Route::prefix('operations')->name('operations.')->group(function () {
         Route::get('/', [CrmOperationsController::class, 'index'])->name('index');
+        Route::get('/realtime-data', [CrmOperationsController::class, 'realtimeData'])->name('realtime-data');
 
         // Shareholders
         Route::get('/shareholders', [CrmOperationsController::class, 'shareholders'])->name('shareholders');

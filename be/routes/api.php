@@ -61,6 +61,7 @@ use App\Http\Controllers\Api\ApprovalCenterController;
 use App\Http\Controllers\Api\WbsTemplateController;
 use App\Http\Controllers\Api\GanttController;
 use App\Http\Controllers\Api\FinanceController;
+use App\Http\Controllers\Api\CashflowApiController;
 use App\Http\Controllers\Api\MaterialQuotaController;
 use App\Http\Controllers\Api\AttendanceController;
 use App\Http\Controllers\Api\LaborProductivityController;
@@ -234,6 +235,7 @@ Route::middleware(['auth:sanctum', 'throttle:api'])->group(function () {
     Route::prefix('company-costs')->group(function () {
         Route::get('/', [\App\Http\Controllers\Api\CompanyCostController::class, 'index']);
         Route::get('/summary', [\App\Http\Controllers\Api\CompanyCostController::class, 'summary']);
+        Route::get('/categories', [\App\Http\Controllers\Api\CompanyCostController::class, 'categories']);
         Route::post('/', [\App\Http\Controllers\Api\CompanyCostController::class, 'store']);
         Route::get('/{id}', [\App\Http\Controllers\Api\CompanyCostController::class, 'show']);
         Route::put('/{id}', [\App\Http\Controllers\Api\CompanyCostController::class, 'update']);
@@ -242,6 +244,11 @@ Route::middleware(['auth:sanctum', 'throttle:api'])->group(function () {
         Route::post('/{id}/approve-management', [\App\Http\Controllers\Api\CompanyCostController::class, 'approveByManagement']);
         Route::post('/{id}/approve-accountant', [\App\Http\Controllers\Api\CompanyCostController::class, 'approveByAccountant']);
         Route::post('/{id}/reject', [\App\Http\Controllers\Api\CompanyCostController::class, 'reject']);
+    });
+
+    // Finance Dashboard (Mobile API — đồng bộ CashflowAnalyticsService)
+    Route::prefix('finance')->group(function () {
+        Route::get('/dashboard', [CashflowApiController::class, 'dashboard']);
     });
 
     // Company Financial Reports (Báo cáo tài chính toàn công ty)
@@ -603,6 +610,7 @@ Route::middleware(['auth:sanctum', 'throttle:api'])->group(function () {
 
         // ============ Sprint 2 — Module 3: Finance ============
         Route::get('/{projectId}/cash-flow', [FinanceController::class, 'cashFlow'])->middleware('permission:finance.view,projectId');
+        Route::get('/{projectId}/cash-flow-dual', [CashflowApiController::class, 'projectCashFlowDual'])->middleware('permission:finance.view,projectId');
         Route::post('/{projectId}/cash-flow', [FinanceController::class, 'storeCashFlow'])->middleware('permission:finance.manage,projectId');
         Route::get('/{projectId}/profit-loss', [FinanceController::class, 'profitLoss'])->middleware('permission:finance.view,projectId');
         Route::get('/{projectId}/budget-vs-actual', [FinanceController::class, 'budgetVsActual'])->middleware('permission:finance.view,projectId');

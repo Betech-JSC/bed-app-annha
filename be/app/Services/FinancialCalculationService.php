@@ -25,15 +25,31 @@ class FinancialCalculationService
         }
         $additionalRevenue = $additionalRevenueQuery->sum('amount');
 
-        // Doanh thu từ thanh toán đã xác nhận (đã thực thu)
+        // Doanh thu từ thanh toán đã xác nhận bởi Kế toán (KHÔNG tính customer_paid chưa xác nhận)
         $paidPaymentsQuery = $project->payments()
-            ->whereIn('status', ['paid', 'confirmed', 'customer_paid']);
-        
+            ->whereIn('status', ['paid', 'confirmed']);
+
         if ($startDate && $endDate) {
             $paidPaymentsQuery->whereBetween('paid_date', [$startDate, $endDate]);
         }
-        
-        $paidPayments = $paidPaymentsQuery->sum(\DB::raw('COALESCE(actual_amount, amount)'));
+
+        $paidProjectPayments = (float) ($paidPaymentsQuery->sum(\Illuminate\Support\Facades\DB::raw('COALESCE(NULLIF(actual_amount, 0), amount)')) ?: 0);
+
+        // Thực thu phát sinh hợp đồng đã được Kế toán xác nhận
+        $confirmedAdditionalQuery = $project->additionalCosts()
+            ->where('status', 'confirmed');
+
+        if ($startDate && $endDate) {
+            $confirmedAdditionalQuery->where(function ($q) use ($startDate, $endDate) {
+                $q->whereBetween('paid_date', [$startDate, $endDate])
+                    ->orWhere(function ($sq) use ($startDate, $endDate) {
+                        $sq->whereNull('paid_date')->whereBetween('confirmed_at', [$startDate, $endDate]);
+                    });
+            });
+        }
+
+        $confirmedAdditionalPayments = (float) ($confirmedAdditionalQuery->sum(\Illuminate\Support\Facades\DB::raw('COALESCE(NULLIF(actual_amount, 0), amount)')) ?: 0);
+        $paidPayments = round($paidProjectPayments + $confirmedAdditionalPayments, 2);
 
         // Tổng doanh thu = Giá trị hợp đồng + Phát sinh
         $totalRevenue = $contractValue + $additionalRevenue;
@@ -273,25 +289,43 @@ class FinancialCalculationService
                 ];
             });
 
-        // Monthly Revenue from payments
-        $monthlyRevenue = \Illuminate\Support\Facades\DB::table('project_payments')
-            ->where('project_id', $project->id)
-            ->where('status', 'paid')
-            ->select(
-                \Illuminate\Support\Facades\DB::raw('YEAR(COALESCE(paid_date, due_date)) as year'),
-                \Illuminate\Support\Facades\DB::raw('MONTH(COALESCE(paid_date, due_date)) as month'),
-                \Illuminate\Support\Facades\DB::raw('SUM(amount) as total')
-            )
-            ->groupBy('year', 'month')
-            ->orderBy('year')
-            ->orderBy('month')
-            ->get()
-            ->map(function ($item) {
-                return [
-                    'period' => "{$item->year}-" . str_pad($item->month, 2, '0', STR_PAD_LEFT),
-                    'amount' => (float) $item->total,
-                ];
-            });
+        // Monthly Revenue from confirmed/paid project payments + confirmed additional costs
+        $monthlyRevenueMap = [];
+        $confirmedPayments = \App\Models\ProjectPayment::where('project_id', $project->id)
+            ->whereIn('status', ['paid', 'confirmed'])
+            ->get(['amount', 'actual_amount', 'paid_date', 'due_date', 'confirmed_at', 'created_at']);
+
+        foreach ($confirmedPayments as $p) {
+            $date = $p->paid_date ?? $p->confirmed_at ?? $p->due_date ?? $p->created_at;
+            if (!$date) {
+                continue;
+            }
+            $period = Carbon::parse($date)->format('Y-m');
+            $amt = (float) ($p->actual_amount !== null && (float) $p->actual_amount > 0 ? $p->actual_amount : $p->amount);
+            $monthlyRevenueMap[$period] = ($monthlyRevenueMap[$period] ?? 0.0) + $amt;
+        }
+
+        $confirmedAdditional = \App\Models\AdditionalCost::where('project_id', $project->id)
+            ->where('status', 'confirmed')
+            ->get(['amount', 'actual_amount', 'paid_date', 'confirmed_at', 'created_at']);
+
+        foreach ($confirmedAdditional as $ac) {
+            $date = $ac->paid_date ?? $ac->confirmed_at ?? $ac->created_at;
+            if (!$date) {
+                continue;
+            }
+            $period = Carbon::parse($date)->format('Y-m');
+            $amt = (float) ($ac->actual_amount !== null && (float) $ac->actual_amount > 0 ? $ac->actual_amount : $ac->amount);
+            $monthlyRevenueMap[$period] = ($monthlyRevenueMap[$period] ?? 0.0) + $amt;
+        }
+
+        ksort($monthlyRevenueMap);
+        $monthlyRevenue = collect($monthlyRevenueMap)->map(function ($total, $period) {
+            return [
+                'period' => $period,
+                'amount' => (float) $total,
+            ];
+        })->values();
 
         // Merge periods
         $allPeriods = collect($monthlyCosts->pluck('period'))

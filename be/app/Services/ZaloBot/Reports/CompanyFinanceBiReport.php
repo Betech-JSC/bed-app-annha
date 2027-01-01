@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace App\Services\ZaloBot\Reports;
 
+use App\Constants\Permissions;
+use App\Models\AdditionalCost;
+use App\Models\Contract;
 use App\Models\Cost;
 use App\Models\MaterialBill;
 use App\Models\Project;
@@ -43,6 +46,7 @@ class CompanyFinanceBiReport
         $includePayables = filter_var($params['include_payables'] ?? false, FILTER_VALIDATE_BOOLEAN);
 
         $project = null;
+        $includeCompanyCosts = false;
         if ($targetProject !== '') {
             $visibleIds = BiFormattingHelper::getVisibleProjectIds($user, false);
             if (empty($visibleIds)) {
@@ -54,15 +58,39 @@ class CompanyFinanceBiReport
                 return ['_error' => "Không tìm thấy dự án '{$targetProject}' trong phạm vi quyền của bạn."];
             }
 
+            $canViewProjectFinance = BiFormattingHelper::canAny($user, [
+                Permissions::FINANCE_VIEW,
+                Permissions::COST_VIEW,
+                Permissions::REVENUE_VIEW,
+            ], $project);
+            if (! $canViewProjectFinance) {
+                return ['_error' => "Tài khoản CRM của bạn chưa có quyền xem báo cáo tài chính dự án '{$project->code}'."];
+            }
+
             $isGlobal = false;
+            $includeCompanyCosts = false;
             $projectIds = [(int) $project->id];
         } else {
-            $isGlobal = BiFormattingHelper::hasGlobalFinanceAccess($user);
+            $canViewGlobalFinance = BiFormattingHelper::canAny($user, [
+                Permissions::FINANCE_VIEW,
+                Permissions::COMPANY_FINANCIAL_VIEW,
+                Permissions::REVENUE_VIEW,
+                Permissions::REPORT_FINANCIAL,
+            ]);
+            if (! $canViewGlobalFinance) {
+                return ['_error' => 'Tài khoản CRM của bạn chưa có quyền xem Báo cáo Tài chính Công ty.'];
+            }
+
+            $isGlobal = true;
+            $includeCompanyCosts = BiFormattingHelper::hasCompanyCostAccess($user);
             $projectIds = BiFormattingHelper::getVisibleProjectIds($user, true);
         }
 
-        $current = $this->computePeriodMetrics($period['start'], $period['end'], $isGlobal, $projectIds);
-        $previous = $this->computePeriodMetrics($period['prev_start'], $period['prev_end'], $isGlobal, $projectIds);
+        $current = $this->computePeriodMetrics($period['start'], $period['end'], $isGlobal, $projectIds, $includeCompanyCosts);
+        $previous = $this->computePeriodMetrics($period['prev_start'], $period['prev_end'], $isGlobal, $projectIds, $includeCompanyCosts);
+        $yoyStart = $period['start']->copy()->subYear();
+        $yoyEnd = $period['end']->copy()->subYear();
+        $yoy = $this->computePeriodMetrics($yoyStart, $yoyEnd, $isGlobal, $projectIds, $includeCompanyCosts);
 
         // Contract portfolio context via existing CompanyFinancialReportService (when global)
         $portfolioNote = null;
@@ -74,24 +102,42 @@ class CompanyFinanceBiReport
             if ($totalContractRev > 0) {
                 $portfolioNote = 'Tổng giá trị HĐ tích lũy: ' . BiFormattingHelper::formatVnd($totalContractRev);
             }
+            if (! $includeCompanyCosts) {
+                $portfolioNote = trim(($portfolioNote ? $portfolioNote . ' • ' : '') . 'Ẩn CP công ty theo quyền CRM');
+            }
         } else {
             $portfolioNote = 'Phạm vi: ' . count($projectIds) . ' dự án được phân quyền';
         }
 
-        // Optional payables (Supplier + Subcontractor debt)
+        // Optional payables (Supplier + Subcontractor debt) — strictly gated by CRM permissions
+        $canSupplierDebt = $includePayables && BiFormattingHelper::canAny($user, [
+            Permissions::SUPPLIER_VIEW,
+            Permissions::SUPPLIER_CONTRACT_VIEW,
+            Permissions::FINANCE_VIEW,
+        ], $project);
+        $canSubcontractorDebt = $includePayables && BiFormattingHelper::canAny($user, [
+            Permissions::SUBCONTRACTOR_PAYMENT_VIEW,
+            Permissions::SUBCONTRACTOR_VIEW,
+            Permissions::FINANCE_VIEW,
+        ], $project);
+
         $supplierDebt = 0.0;
         $subcontractorDebt = 0.0;
         $totalPayables = 0.0;
         $projectedProfit = $current['net_profit'];
 
         if ($includePayables) {
-            $supplierDebt = $this->computeSupplierPayablesTotal($projectIds, $isGlobal);
-            $subcontractorDebt = $this->computeSubcontractorPayablesTotal($projectIds);
+            if ($canSupplierDebt) {
+                $supplierDebt = $this->computeSupplierPayablesTotal($projectIds, $isGlobal && $includeCompanyCosts);
+            }
+            if ($canSubcontractorDebt) {
+                $subcontractorDebt = $this->computeSubcontractorPayablesTotal($projectIds);
+            }
             $totalPayables = $supplierDebt + $subcontractorDebt;
             $projectedProfit = $current['net_profit'] - $totalPayables;
         }
 
-        // Deltas
+        // Deltas (MoM / QoQ + YoY)
         $revDelta = BiFormattingHelper::computeDelta($current['revenue'], $previous['revenue']);
         $costDelta = BiFormattingHelper::computeDelta($current['total_costs'], $previous['total_costs']);
         $projCostDelta = BiFormattingHelper::computeDelta($current['project_costs'], $previous['project_costs']);
@@ -99,8 +145,14 @@ class CompanyFinanceBiReport
         $profitDelta = BiFormattingHelper::computeDelta($current['net_profit'], $previous['net_profit']);
         $marginDiff = round($current['net_margin'] - $previous['net_margin'], 1);
 
-        // 6-month trend ending at current period end
-        $trend = $this->computeSixMonthTrend($period['end'], $isGlobal, $projectIds);
+        $revYoyDelta = BiFormattingHelper::computeDelta($current['revenue'], $yoy['revenue']);
+        $costYoyDelta = BiFormattingHelper::computeDelta($current['total_costs'], $yoy['total_costs']);
+        $profitYoyDelta = BiFormattingHelper::computeDelta($current['net_profit'], $yoy['net_profit']);
+        $hasYoyData = ($yoy['revenue'] > 0 || $yoy['total_costs'] > 0);
+
+        // 6-month trend ending at current period end + cumulative Contract vs Collected gap
+        $trend = $this->computeSixMonthTrend($period['end'], $isGlobal, $projectIds, $includeCompanyCosts);
+        $dualGap = $this->computeContractVsCollectedTrend($period['end'], $isGlobal, $projectIds);
 
         // Choose crisp chart units
         $trendUnit = BiFormattingHelper::chooseChartUnit(array_merge(
@@ -108,17 +160,10 @@ class CompanyFinanceBiReport
             $trend['costs'],
             $trend['profit']
         ));
-
-        $compareUnit = BiFormattingHelper::chooseChartUnit([
-            $current['revenue'],
-            $previous['revenue'],
-            $current['project_costs'],
-            $previous['project_costs'],
-            $current['company_costs'],
-            $previous['company_costs'],
-            $current['net_profit'],
-            $previous['net_profit'],
-        ]);
+        $dualGapUnit = BiFormattingHelper::chooseChartUnit(array_merge(
+            $dualGap['contract'],
+            $dualGap['collected']
+        ));
 
         // Title, subtitle & caption
         if ($project !== null) {
@@ -138,7 +183,7 @@ class CompanyFinanceBiReport
             $caption .= ' (đã tính công nợ NCC & NTP)';
         }
 
-        // KPI cards
+        // KPI cards (with Power BI dual-comparison prev + YoY deltas when available)
         $kpis = [
             [
                 'label' => 'Doanh thu kỳ',
@@ -146,15 +191,23 @@ class CompanyFinanceBiReport
                 'unit' => 'Thực thu KH',
                 'delta' => $revDelta['delta_label'],
                 'delta_pct' => $revDelta['delta_pct'],
+                'prev_label' => 'Kỳ trước',
+                'prev_delta' => $revDelta['pct_label'],
+                'yoy_label' => $hasYoyData ? 'Cùng kỳ' : null,
+                'yoy_delta' => $hasYoyData ? $revYoyDelta['pct_label'] : null,
                 'trend' => $revDelta['trend'],
                 'good_direction' => 'up',
             ],
             [
                 'label' => 'Tổng chi phí',
                 'value' => BiFormattingHelper::formatVnd($current['total_costs']),
-                'unit' => $isGlobal ? 'Dự án + Công ty' : 'Chi phí dự án',
+                'unit' => $includeCompanyCosts ? 'Dự án + Công ty' : 'Chi phí dự án',
                 'delta' => $costDelta['delta_label'],
                 'delta_pct' => $costDelta['delta_pct'],
+                'prev_label' => 'Kỳ trước',
+                'prev_delta' => $costDelta['pct_label'],
+                'yoy_label' => $hasYoyData ? 'Cùng kỳ' : null,
+                'yoy_delta' => $hasYoyData ? $costYoyDelta['pct_label'] : null,
                 'trend' => $costDelta['trend'],
                 'good_direction' => 'down',
             ],
@@ -164,6 +217,10 @@ class CompanyFinanceBiReport
                 'unit' => 'Doanh thu - Chi phí',
                 'delta' => $profitDelta['delta_label'],
                 'delta_pct' => $profitDelta['delta_pct'],
+                'prev_label' => 'Kỳ trước',
+                'prev_delta' => $profitDelta['pct_label'],
+                'yoy_label' => $hasYoyData ? 'Cùng kỳ' : null,
+                'yoy_delta' => $hasYoyData ? $profitYoyDelta['pct_label'] : null,
                 'trend' => $profitDelta['trend'],
                 'good_direction' => 'up',
                 'highlight' => ! $includePayables,
@@ -176,20 +233,20 @@ class CompanyFinanceBiReport
             $projectedMargin = $current['revenue'] > 0 ? round(($projectedProfit / $current['revenue']) * 100, 1) : 0.0;
             $kpis[] = [
                 'label' => 'Nợ phải trả NCC',
-                'value' => BiFormattingHelper::formatVnd($supplierDebt),
+                'value' => $canSupplierDebt ? BiFormattingHelper::formatVnd($supplierDebt) : 'Ẩn (thiếu quyền)',
                 'unit' => 'Công nợ nhà cung cấp',
-                'delta' => 'Tổng nợ: ' . BiFormattingHelper::formatVnd($totalPayables),
+                'delta' => $canSupplierDebt ? ('Tổng nợ: ' . BiFormattingHelper::formatVnd($totalPayables)) : 'Cần quyền xem NCC',
                 'delta_pct' => null,
-                'trend' => $supplierDebt > 0 ? 'down' : 'neutral',
+                'trend' => ($canSupplierDebt && $supplierDebt > 0) ? 'down' : 'neutral',
                 'good_direction' => 'down',
             ];
             $kpis[] = [
                 'label' => 'Nợ phải trả NTP',
-                'value' => BiFormattingHelper::formatVnd($subcontractorDebt),
+                'value' => $canSubcontractorDebt ? BiFormattingHelper::formatVnd($subcontractorDebt) : 'Ẩn (thiếu quyền)',
                 'unit' => 'Công nợ nhà thầu phụ',
-                'delta' => 'NCC + NTP: ' . BiFormattingHelper::formatVnd($totalPayables),
+                'delta' => $canSubcontractorDebt ? ('NCC + NTP: ' . BiFormattingHelper::formatVnd($totalPayables)) : 'Cần quyền xem NTP',
                 'delta_pct' => null,
-                'trend' => $subcontractorDebt > 0 ? 'down' : 'neutral',
+                'trend' => ($canSubcontractorDebt && $subcontractorDebt > 0) ? 'down' : 'neutral',
                 'good_direction' => 'down',
             ];
             $kpis[] = [
@@ -219,63 +276,61 @@ class CompanyFinanceBiReport
             ];
         }
 
-        // Charts
-        $charts = [
-            [
-                'title' => 'Xu hướng Doanh thu, Chi phí & Lợi nhuận (6 tháng)',
-                'type' => 'combo',
-                'unit' => $trendUnit['unit'],
-                'labels' => $trend['labels'],
-                'series' => [
-                    [
-                        'name' => 'Doanh thu',
-                        'type' => 'bar',
-                        'color' => '#2563EB',
-                        'data' => BiFormattingHelper::scaleSeries($trend['revenue'], $trendUnit),
-                    ],
-                    [
-                        'name' => 'Chi phí',
-                        'type' => 'bar',
-                        'color' => '#F59E0B',
-                        'data' => BiFormattingHelper::scaleSeries($trend['costs'], $trendUnit),
-                    ],
-                    [
-                        'name' => 'Lợi nhuận',
-                        'type' => 'line',
-                        'color' => '#10B981',
-                        'data' => BiFormattingHelper::scaleSeries($trend['profit'], $trendUnit),
-                    ],
+        // Charts: Dual-Gap (HĐ+PS vs Thực thu), Sankey (Thu → Chi/LN), & 6-month Combo trend
+        $dualGapChart = [
+            'title' => 'Hợp đồng + Phát sinh vs Thực thu KH (Lũy kế 6 tháng)',
+            'subtitle' => 'Dải cam thể hiện phần Phải thu chưa thu (Backlog công nợ KH)',
+            'type' => 'dual_gap',
+            'unit' => $dualGapUnit['unit'],
+            'gap_label' => 'Phải thu chưa thu',
+            'labels' => $dualGap['labels'],
+            'series' => [
+                [
+                    'name' => 'Hợp đồng + Phát sinh',
+                    'color' => '#1D4ED8',
+                    'data' => BiFormattingHelper::scaleSeries($dualGap['contract'], $dualGapUnit),
                 ],
-            ],
-            [
-                'title' => "So sánh {$period['label']} vs {$period['prev_label']}",
-                'type' => 'grouped_bar',
-                'unit' => $compareUnit['unit'],
-                'labels' => ['Doanh thu', 'CP Dự án', 'CP Công ty', 'Lợi nhuận'],
-                'series' => [
-                    [
-                        'name' => $period['label'],
-                        'color' => '#2563EB',
-                        'data' => BiFormattingHelper::scaleSeries([
-                            $current['revenue'],
-                            $current['project_costs'],
-                            $current['company_costs'],
-                            $current['net_profit'],
-                        ], $compareUnit),
-                    ],
-                    [
-                        'name' => $period['prev_label'],
-                        'color' => '#94A3B8',
-                        'data' => BiFormattingHelper::scaleSeries([
-                            $previous['revenue'],
-                            $previous['project_costs'],
-                            $previous['company_costs'],
-                            $previous['net_profit'],
-                        ], $compareUnit),
-                    ],
+                [
+                    'name' => 'Thực thu KH lũy kế',
+                    'color' => '#059669',
+                    'data' => BiFormattingHelper::scaleSeries($dualGap['collected'], $dualGapUnit),
                 ],
             ],
         ];
+
+        $comboTrendChart = [
+            'title' => 'Xu hướng Doanh thu, Chi phí & Lợi nhuận (6 tháng)',
+            'type' => 'combo',
+            'unit' => $trendUnit['unit'],
+            'labels' => $trend['labels'],
+            'series' => [
+                [
+                    'name' => 'Doanh thu',
+                    'type' => 'bar',
+                    'color' => '#2563EB',
+                    'data' => BiFormattingHelper::scaleSeries($trend['revenue'], $trendUnit),
+                ],
+                [
+                    'name' => 'Chi phí',
+                    'type' => 'bar',
+                    'color' => '#F59E0B',
+                    'data' => BiFormattingHelper::scaleSeries($trend['costs'], $trendUnit),
+                ],
+                [
+                    'name' => 'Lợi nhuận',
+                    'type' => 'line',
+                    'color' => '#10B981',
+                    'data' => BiFormattingHelper::scaleSeries($trend['profit'], $trendUnit),
+                ],
+            ],
+        ];
+
+        $sankeyChart = $this->buildRevenueFlowSankey($current, $includeCompanyCosts, $period['label']);
+
+        $charts = [$comboTrendChart, $dualGapChart];
+        if (! $includePayables && ! empty($sankeyChart['links'])) {
+            $charts[] = $sankeyChart;
+        }
 
         if ($includePayables) {
             $payablesRaw = [
@@ -327,10 +382,10 @@ class CompanyFinanceBiReport
             ],
             [
                 'Chi phí vận hành CT',
-                BiFormattingHelper::formatVndTable($current['company_costs']),
-                BiFormattingHelper::formatVndTable($previous['company_costs']),
-                $compCostDelta['delta_label'],
-                $compCostDelta['pct_label'],
+                $includeCompanyCosts ? BiFormattingHelper::formatVndTable($current['company_costs']) : 'Ẩn (thiếu quyền)',
+                $includeCompanyCosts ? BiFormattingHelper::formatVndTable($previous['company_costs']) : '—',
+                $includeCompanyCosts ? $compCostDelta['delta_label'] : '—',
+                $includeCompanyCosts ? $compCostDelta['pct_label'] : '—',
             ],
             [
                 'Tổng chi phí',
@@ -358,14 +413,14 @@ class CompanyFinanceBiReport
             ];
             $tableRows[] = [
                 'Nợ phải trả NCC',
-                BiFormattingHelper::formatVndTable($supplierDebt),
+                $canSupplierDebt ? BiFormattingHelper::formatVndTable($supplierDebt) : 'Ẩn (thiếu quyền)',
                 '—',
                 '—',
                 '—',
             ];
             $tableRows[] = [
                 'Nợ phải trả NTP',
-                BiFormattingHelper::formatVndTable($subcontractorDebt),
+                $canSubcontractorDebt ? BiFormattingHelper::formatVndTable($subcontractorDebt) : 'Ẩn (thiếu quyền)',
                 '—',
                 '—',
                 '—',
@@ -570,7 +625,7 @@ class CompanyFinanceBiReport
      * @param  array<int, int>  $projectIds
      * @return array{revenue: float, project_costs: float, company_costs: float, total_costs: float, net_profit: float, net_margin: float}
      */
-    private function computePeriodMetrics(Carbon $start, Carbon $end, bool $isGlobal, array $projectIds): array
+    private function computePeriodMetrics(Carbon $start, Carbon $end, bool $isGlobal, array $projectIds, bool $includeCompanyCosts = false): array
     {
         $revenue = 0.0;
         $projectCosts = 0.0;
@@ -596,7 +651,7 @@ class CompanyFinanceBiReport
             $projectCosts = (float) ($projCostQuery->sum('amount') ?: 0);
         }
 
-        if ($isGlobal) {
+        if ($includeCompanyCosts) {
             $companyCosts = (float) (Cost::whereNull('project_id')
                 ->where('status', 'approved')
                 ->whereBetween('cost_date', [$start, $end])
@@ -623,7 +678,7 @@ class CompanyFinanceBiReport
      * @param  array<int, int>  $projectIds
      * @return array{labels: array<int, string>, revenue: array<int, float>, costs: array<int, float>, profit: array<int, float>}
      */
-    private function computeSixMonthTrend(Carbon $anchorEnd, bool $isGlobal, array $projectIds): array
+    private function computeSixMonthTrend(Carbon $anchorEnd, bool $isGlobal, array $projectIds, bool $includeCompanyCosts = false): array
     {
         $anchor = $anchorEnd->copy()->min(Carbon::now())->startOfMonth();
         $labels = [];
@@ -634,7 +689,7 @@ class CompanyFinanceBiReport
         for ($i = 5; $i >= 0; $i--) {
             $mStart = $anchor->copy()->subMonths($i)->startOfMonth();
             $mEnd = $mStart->copy()->endOfMonth();
-            $metrics = $this->computePeriodMetrics($mStart, $mEnd, $isGlobal, $projectIds);
+            $metrics = $this->computePeriodMetrics($mStart, $mEnd, $isGlobal, $projectIds, $includeCompanyCosts);
 
             $labels[] = 'T' . $mStart->format('m/y');
             $revenue[] = $metrics['revenue'];
@@ -647,6 +702,128 @@ class CompanyFinanceBiReport
             'revenue' => $revenue,
             'costs' => $costs,
             'profit' => $profit,
+        ];
+    }
+
+    /**
+     * Build 6-month cumulative Contract + Approved Additional Costs vs Customer Collected Payments
+     * for the Power BI `dual_gap` chart (read-only, strictly scoped by RBAC).
+     *
+     * @param  array<int, int>  $projectIds
+     * @return array{labels: array<int, string>, contract: array<int, float>, collected: array<int, float>}
+     */
+    private function computeContractVsCollectedTrend(Carbon $anchorEnd, bool $isGlobal, array $projectIds): array
+    {
+        $anchor = $anchorEnd->copy()->min(Carbon::now())->startOfMonth();
+        $labels = [];
+        $contractSeries = [];
+        $collectedSeries = [];
+
+        for ($i = 5; $i >= 0; $i--) {
+            $mStart = $anchor->copy()->subMonths($i)->startOfMonth();
+            $mEnd = $mStart->copy()->endOfMonth();
+            $labels[] = 'T' . $mStart->format('m/y');
+
+            if (! $isGlobal && empty($projectIds)) {
+                $contractSeries[] = 0.0;
+                $collectedSeries[] = 0.0;
+                continue;
+            }
+
+            $contractQuery = Contract::whereNotIn('status', ['rejected', 'cancelled'])
+                ->where(function ($q) use ($mEnd) {
+                    $q->whereDate('signed_date', '<=', $mEnd)
+                        ->orWhere(function ($sq) use ($mEnd) {
+                            $sq->whereNull('signed_date')->where('created_at', '<=', $mEnd);
+                        });
+                });
+
+            $additionalQuery = AdditionalCost::whereIn('status', ['approved', 'confirmed', 'customer_paid'])
+                ->where('created_at', '<=', $mEnd);
+
+            $paidQuery = ProjectPayment::whereIn('status', ['paid', 'confirmed'])
+                ->where(function ($q) use ($mEnd) {
+                    $q->whereDate('paid_date', '<=', $mEnd)
+                        ->orWhere(function ($sq) use ($mEnd) {
+                            $sq->whereNull('paid_date')->where('created_at', '<=', $mEnd);
+                        });
+                });
+
+            if ($isGlobal) {
+                $contractQuery->whereHas('project', fn ($q) => $q->where('status', '!=', 'cancelled'));
+                $additionalQuery->whereHas('project', fn ($q) => $q->where('status', '!=', 'cancelled'));
+                $paidQuery->whereHas('project', fn ($q) => $q->where('status', '!=', 'cancelled'));
+            } else {
+                $contractQuery->whereIn('project_id', $projectIds);
+                $additionalQuery->whereIn('project_id', $projectIds);
+                $paidQuery->whereIn('project_id', $projectIds);
+            }
+
+            $cumContract = (float) ($contractQuery->sum('contract_value') ?: 0)
+                + (float) ($additionalQuery->sum('amount') ?: 0);
+            $cumCollected = (float) ($paidQuery->sum(DB::raw('COALESCE(actual_amount, amount)')) ?: 0);
+
+            $contractSeries[] = $cumContract;
+            $collectedSeries[] = $cumCollected;
+        }
+
+        return [
+            'labels' => $labels,
+            'contract' => $contractSeries,
+            'collected' => $collectedSeries,
+        ];
+    }
+
+    /**
+     * Build Power BI Sankey chart spec showing Revenue → Cost / Net Profit flow for the current period.
+     *
+     * @param  array{revenue: float, project_costs: float, company_costs: float, total_costs: float, net_profit: float, net_margin: float}  $current
+     * @return array<string, mixed>
+     */
+    private function buildRevenueFlowSankey(array $current, bool $includeCompanyCosts, string $periodLabel): array
+    {
+        $nodes = [];
+        $links = [];
+        $hubName = 'Tổng nguồn phân bổ';
+
+        $rev = max(0.0, (float) $current['revenue']);
+        $projCost = max(0.0, (float) $current['project_costs']);
+        $compCost = $includeCompanyCosts ? max(0.0, (float) $current['company_costs']) : 0.0;
+        $totalCost = $projCost + $compCost;
+        $surplus = max(0.0, $rev - $totalCost);
+        $deficit = max(0.0, $totalCost - $rev);
+
+        if ($rev > 0) {
+            $nodes[] = ['name' => 'Thực thu KH', 'itemStyle' => ['color' => '#059669']];
+            $links[] = ['source' => 'Thực thu KH', 'target' => $hubName, 'value' => round($rev)];
+        }
+        if ($deficit > 0) {
+            $nodes[] = ['name' => 'Thâm hụt / Bù quỹ', 'itemStyle' => ['color' => '#DC2626']];
+            $links[] = ['source' => 'Thâm hụt / Bù quỹ', 'target' => $hubName, 'value' => round($deficit)];
+        }
+
+        if ($links !== []) {
+            $nodes[] = ['name' => $hubName, 'itemStyle' => ['color' => '#1D4ED8']];
+            if ($projCost > 0) {
+                $nodes[] = ['name' => 'Chi phí Dự án', 'itemStyle' => ['color' => '#D97706']];
+                $links[] = ['source' => $hubName, 'target' => 'Chi phí Dự án', 'value' => round($projCost)];
+            }
+            if ($compCost > 0) {
+                $nodes[] = ['name' => 'CP Vận hành CT', 'itemStyle' => ['color' => '#4F46E5']];
+                $links[] = ['source' => $hubName, 'target' => 'CP Vận hành CT', 'value' => round($compCost)];
+            }
+            if ($surplus > 0) {
+                $nodes[] = ['name' => 'Lợi nhuận ròng', 'itemStyle' => ['color' => '#10B981']];
+                $links[] = ['source' => $hubName, 'target' => 'Lợi nhuận ròng', 'value' => round($surplus)];
+            }
+        }
+
+        return [
+            'title' => "Cơ cấu Dòng chảy Doanh thu → Chi phí & Lợi nhuận ({$periodLabel})",
+            'type' => 'sankey',
+            'unit' => 'VNĐ',
+            'nodes' => $nodes,
+            'links' => $links,
         ];
     }
 }

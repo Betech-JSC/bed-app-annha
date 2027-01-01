@@ -12,37 +12,40 @@ use Illuminate\Support\Facades\DB;
 
 class OperationQueryService
 {
-    /**
-     * Get operations dashboard data
-     */
-    public function getDashboardData(): array
+    protected CashflowAnalyticsService $cashflowService;
+
+    public function __construct(?CashflowAnalyticsService $cashflowService = null)
     {
+        $this->cashflowService = $cashflowService ?: app(CashflowAnalyticsService::class);
+    }
+
+    /**
+     * Get operations dashboard data (synchronized with CashflowAnalyticsService — approved only).
+     */
+    public function getDashboardData(string $range = 'all', bool $includePayroll = false): array
+    {
+        $summary = $this->cashflowService->getFinancialSummary(null);
+
         // Total capital
-        $totalCapital = Shareholder::where('status', 'active')->sum('contributed_amount');
+        $totalCapital = (float) (Shareholder::where('status', 'active')->sum('contributed_amount') ?: 0);
 
         // Project revenue (completed projects - hợp đồng gốc + phụ lục phát sinh đã duyệt)
-        $projectRevenue = \App\Models\Contract::whereHas('project', function($query) {
+        $projectRevenue = (float) (\App\Models\Contract::whereHas('project', function ($query) {
                 $query->where('status', 'completed');
             })
             ->where('status', 'approved')
-            ->sum('contract_value')
-            + \App\Models\AdditionalCost::whereHas('project', function ($query) {
+            ->sum('contract_value') ?: 0)
+            + (float) (\App\Models\AdditionalCost::whereHas('project', function ($query) {
                 $query->where('status', 'completed');
             })
             ->whereIn('status', ['approved', 'confirmed', 'customer_paid'])
-            ->sum('amount');
-
-        // Project costs
-        $projectCosts = Cost::whereNotNull('project_id')->where('status', 'approved')->sum('amount');
-
-        // Operations costs (company costs)
-        $operationsCosts = Cost::whereNull('project_id')->where('status', 'approved')->sum('amount');
+            ->sum('amount') ?: 0);
 
         // Asset stats
         $totalAssets = Equipment::count();
-        $totalAssetValue = Equipment::sum('current_value');
-        $totalPurchaseValue = Equipment::sum('purchase_price');
-        $totalDepreciation = Equipment::sum('accumulated_depreciation');
+        $totalAssetValue = (float) (Equipment::sum('current_value') ?: 0);
+        $totalPurchaseValue = (float) (Equipment::sum('purchase_price') ?: 0);
+        $totalDepreciation = (float) (Equipment::sum('accumulated_depreciation') ?: 0);
 
         // Assets by status
         $assetsByStatus = Equipment::selectRaw('status, count(*) as count')
@@ -52,13 +55,13 @@ class OperationQueryService
         // Material stats
         $materialStats = [
             'total_items' => Material::count(),
-            'total_value' => (float) MaterialInventory::join('materials', 'material_inventory.material_id', '=', 'materials.id')
+            'total_value' => (float) (MaterialInventory::join('materials', 'material_inventory.material_id', '=', 'materials.id')
                 ->selectRaw('SUM(material_inventory.current_stock * materials.unit_price) as total_value')
-                ->value('total_value'),
+                ->value('total_value') ?: 0),
             'low_stock_count' => MaterialInventory::lowStock()->count(),
         ];
 
-        // Monthly expense breakdown (last 6 months)
+        // Monthly expense breakdown (last 6 months, approved only)
         $monthlyExpenses = $this->getMonthlyExpenseBreakdown(6);
 
         // Top 5 shareholders
@@ -68,15 +71,31 @@ class OperationQueryService
             ->get(['id', 'name', 'contributed_amount', 'share_percentage']);
 
         return [
-            'total_capital' => (float) $totalCapital,
-            'project_revenue' => (float) $projectRevenue,
-            'project_costs' => (float) $projectCosts,
-            'operations_costs' => (float) $operationsCosts,
+            'total_capital' => $totalCapital,
+            'project_revenue' => $projectRevenue,
+            'valid_contract_total' => $summary['validContractTotal'],
+            'paid_payments' => $summary['paidPayments'],
+            'total_receivables' => $summary['totalReceivables'],
+            'project_costs' => $summary['projectCosts'],
+            'total_supplier_debt' => $summary['totalSupplierDebt'],
+            'total_subcontractor_debt' => $summary['totalSubcontractorDebt'],
+            'total_payables' => $summary['totalPayables'],
+            'expected_profit' => $summary['expectedProfit'],
+            'expected_profit_margin' => $summary['expectedProfitMargin'],
+            'operations_costs' => $summary['operatingCosts'],
+            'payroll_costs' => $summary['payrollCosts'],
+            'asset_purchase_costs' => $summary['assetPurchaseCosts'],
+            'warehouse_inventory_costs' => $summary['warehouseInventoryCosts'],
+            'company_net_cashflow' => $summary['companyNetCashFlow'],
+            'costs_by_category' => $this->cashflowService->getOperatingCostsByCategory(),
+            'operating_category_meta' => $this->cashflowService->getOperatingCategoryMeta(),
+            'operating_cost_monthly_chart' => $this->cashflowService->getMonthlyOperatingCostsChart($includePayroll, 12),
+            'daily_net_cashflow_chart' => $this->cashflowService->getDailyNetCashflowChart($range),
             'assets' => [
                 'total' => $totalAssets,
-                'total_value' => (float) $totalAssetValue,
-                'total_purchase' => (float) $totalPurchaseValue,
-                'total_depreciation' => (float) $totalDepreciation,
+                'total_value' => $totalAssetValue,
+                'total_purchase' => $totalPurchaseValue,
+                'total_depreciation' => $totalDepreciation,
                 'by_status' => $assetsByStatus,
             ],
             'materials' => $materialStats,
@@ -86,34 +105,49 @@ class OperationQueryService
     }
 
     /**
-     * Get monthly expense breakdown for the company
+     * Get monthly expense breakdown for the company (approved only, payroll separated).
      */
     private function getMonthlyExpenseBreakdown(int $months = 6): array
     {
         $monthlyExpenses = [];
         for ($i = $months - 1; $i >= 0; $i--) {
             $month = Carbon::now()->subMonths($i);
+            $start = $month->copy()->startOfMonth()->toDateString();
+            $end = $month->copy()->endOfMonth()->toDateString();
+
+            $capex = (float) (Cost::whereNull('project_id')
+                ->where('status', 'approved')
+                ->where('expense_category', 'capex')
+                ->whereBetween('cost_date', [$start, $end])
+                ->sum('amount') ?: 0);
+
+            $opex = (float) (Cost::whereNull('project_id')
+                ->where('status', 'approved')
+                ->whereNull('payroll_id')
+                ->whereNull('equipment_purchase_id')
+                ->whereNull('equipment_id')
+                ->where(function ($q) {
+                    $q->whereNull('expense_category')
+                        ->orWhereNotIn('expense_category', ['payroll', 'capex']);
+                })
+                ->whereBetween('cost_date', [$start, $end])
+                ->sum('amount') ?: 0);
+
+            $payroll = (float) (Cost::whereNull('project_id')
+                ->where('status', 'approved')
+                ->where(function ($q) {
+                    $q->whereNotNull('payroll_id')
+                        ->orWhere('expense_category', 'payroll');
+                })
+                ->whereBetween('cost_date', [$start, $end])
+                ->sum('amount') ?: 0);
+
             $monthlyExpenses[] = [
                 'month' => $month->format('m/Y'),
                 'label' => 'T' . $month->format('m'),
-                'capex' => (float) Cost::whereNull('project_id')
-                    ->where('status', 'approved')
-                    ->where('expense_category', 'capex')
-                    ->whereYear('cost_date', $month->year)
-                    ->whereMonth('cost_date', $month->month)
-                    ->sum('amount'),
-                'opex' => (float) Cost::whereNull('project_id')
-                    ->where('status', 'approved')
-                    ->where('expense_category', 'opex')
-                    ->whereYear('cost_date', $month->year)
-                    ->whereMonth('cost_date', $month->month)
-                    ->sum('amount'),
-                'payroll' => (float) Cost::whereNull('project_id')
-                    ->where('status', 'approved')
-                    ->where('expense_category', 'payroll')
-                    ->whereYear('cost_date', $month->year)
-                    ->whereMonth('cost_date', $month->month)
-                    ->sum('amount'),
+                'capex' => $capex,
+                'opex' => $opex,
+                'payroll' => $payroll,
             ];
         }
         return $monthlyExpenses;

@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\AdditionalCost;
 use App\Models\CashFlow;
 use App\Models\Cost;
 use App\Models\Project;
@@ -9,6 +10,7 @@ use App\Models\ProjectPayment;
 use App\Models\WarrantyRetention;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 
 class FinanceService
 {
@@ -21,31 +23,37 @@ class FinanceService
 
         // Tự động mở rộng phạm vi ngày để bao quát toàn bộ chi phí và thanh toán thực tế
         $latestCost = Cost::where('project_id', $projectId)->where('status', 'approved')->orderByRaw('COALESCE(cost_date, created_at) DESC')->first();
-        $latestPayment = ProjectPayment::where('project_id', $projectId)->whereIn('status', ['paid', 'confirmed'])->orderByRaw('COALESCE(paid_date, created_at) DESC')->first();
+        $latestPayment = ProjectPayment::where('project_id', $projectId)->whereIn('status', ['paid', 'confirmed'])->orderByRaw('COALESCE(paid_date, confirmed_at, created_at) DESC')->first();
+        $latestAdditional = AdditionalCost::where('project_id', $projectId)->where('status', 'confirmed')->orderByRaw('COALESCE(paid_date, confirmed_at, created_at) DESC')->first();
         $latestCostDate = $latestCost ? ($latestCost->cost_date ?: $latestCost->created_at) : null;
-        $latestPaymentDate = $latestPayment ? ($latestPayment->paid_date ?: $latestPayment->created_at) : null;
+        $latestPaymentDate = $latestPayment ? ($latestPayment->paid_date ?: ($latestPayment->confirmed_at ?: $latestPayment->created_at)) : null;
+        $latestAdditionalDate = $latestAdditional ? ($latestAdditional->paid_date ?: ($latestAdditional->confirmed_at ?: $latestAdditional->created_at)) : null;
 
         $candidateTos = array_filter([
             $project->end_date ? Carbon::parse($project->end_date)->endOfMonth() : null,
             $latestCostDate ? Carbon::parse($latestCostDate)->endOfMonth() : null,
             $latestPaymentDate ? Carbon::parse($latestPaymentDate)->endOfMonth() : null,
+            $latestAdditionalDate ? Carbon::parse($latestAdditionalDate)->endOfMonth() : null,
             now()->endOfMonth(),
         ]);
-        $defaultTo = !empty($candidateTos) ? max($candidateTos) : now()->addMonths(6)->endOfMonth();
+        $defaultTo = max($candidateTos);
         $to = $toDate ? Carbon::parse($toDate)->endOfDay() : $defaultTo;
 
         $earliestCost = Cost::where('project_id', $projectId)->where('status', 'approved')->orderByRaw('COALESCE(cost_date, created_at) ASC')->first();
-        $earliestPayment = ProjectPayment::where('project_id', $projectId)->whereIn('status', ['paid', 'confirmed'])->orderByRaw('COALESCE(paid_date, created_at) ASC')->first();
+        $earliestPayment = ProjectPayment::where('project_id', $projectId)->whereIn('status', ['paid', 'confirmed'])->orderByRaw('COALESCE(paid_date, confirmed_at, created_at) ASC')->first();
+        $earliestAdditional = AdditionalCost::where('project_id', $projectId)->where('status', 'confirmed')->orderByRaw('COALESCE(paid_date, confirmed_at, created_at) ASC')->first();
         $earliestCostDate = $earliestCost ? ($earliestCost->cost_date ?: $earliestCost->created_at) : null;
-        $earliestPaymentDate = $earliestPayment ? ($earliestPayment->paid_date ?: $earliestPayment->created_at) : null;
+        $earliestPaymentDate = $earliestPayment ? ($earliestPayment->paid_date ?: ($earliestPayment->confirmed_at ?: $earliestPayment->created_at)) : null;
+        $earliestAdditionalDate = $earliestAdditional ? ($earliestAdditional->paid_date ?: ($earliestAdditional->confirmed_at ?: $earliestAdditional->created_at)) : null;
 
         $candidateFroms = array_filter([
             $project->start_date ? Carbon::parse($project->start_date)->startOfMonth() : null,
             $earliestCostDate ? Carbon::parse($earliestCostDate)->startOfMonth() : null,
             $earliestPaymentDate ? Carbon::parse($earliestPaymentDate)->startOfMonth() : null,
+            $earliestAdditionalDate ? Carbon::parse($earliestAdditionalDate)->startOfMonth() : null,
             now()->subMonths(6)->startOfMonth(),
         ]);
-        $defaultFrom = !empty($candidateFroms) ? min($candidateFroms) : now()->subMonths(6)->startOfMonth();
+        $defaultFrom = min($candidateFroms);
         $from = $fromDate ? Carbon::parse($fromDate)->startOfDay() : $defaultFrom;
 
         // 1. Lấy tất cả cash flow records thủ công
@@ -57,16 +65,44 @@ class FinanceService
             ->orderBy('planned_date')
             ->get();
 
-        // 2. Lấy các phiếu thanh toán thực tế của khách hàng (Inflow)
+        // 2. Lấy các phiếu thanh toán thực tế của khách hàng (Inflow) + Phát sinh hợp đồng đã Kế toán xác nhận
         $actualPayments = ProjectPayment::where('project_id', $projectId)
             ->whereIn('status', ['paid', 'confirmed'])
             ->where(function ($q) use ($from, $to) {
                 $q->whereBetween('paid_date', [$from, $to])
                   ->orWhere(function ($sub) use ($from, $to) {
-                      $sub->whereNull('paid_date')->whereBetween('created_at', [$from, $to]);
+                      $sub->whereNull('paid_date')
+                          ->where(function ($sq) use ($from, $to) {
+                              $sq->whereBetween('confirmed_at', [$from, $to])
+                                  ->orWhere(function ($ssq) use ($from, $to) {
+                                      $ssq->whereNull('confirmed_at')->whereBetween('created_at', [$from, $to]);
+                                  });
+                          });
                   });
             })
             ->get();
+
+        $actualAdditionalCosts = AdditionalCost::where('project_id', $projectId)
+            ->where('status', 'confirmed')
+            ->where(function ($q) use ($from, $to) {
+                $q->whereBetween('paid_date', [$from, $to])
+                  ->orWhere(function ($sub) use ($from, $to) {
+                      $sub->whereNull('paid_date')
+                          ->where(function ($sq) use ($from, $to) {
+                              $sq->whereBetween('confirmed_at', [$from, $to])
+                                  ->orWhere(function ($ssq) use ($from, $to) {
+                                      $ssq->whereNull('confirmed_at')->whereBetween('created_at', [$from, $to]);
+                                  });
+                          });
+                  });
+            })
+            ->get();
+
+        $effectiveAmount = static fn ($record): float => (float) (
+            $record->actual_amount !== null && (float) $record->actual_amount > 0
+                ? $record->actual_amount
+                : $record->amount
+        );
 
         // 3. Lấy các chi phí thực tế đã được duyệt (Outflow)
         $actualCosts = Cost::where('project_id', $projectId)
@@ -89,10 +125,15 @@ class FinanceService
             $plannedIn = $flows->where('type', 'inflow')->filter(fn($f) => $f->planned_date instanceof \DateTimeInterface && $f->planned_date->format('Y-m') === $monthKey)->sum('amount');
             $plannedOut = $flows->where('type', 'outflow')->filter(fn($f) => $f->planned_date instanceof \DateTimeInterface && $f->planned_date->format('Y-m') === $monthKey)->sum('amount');
             
-            // Actual Inflow = manual actual inflow + actual project payments
+            // Actual Inflow = manual actual inflow + actual project payments + confirmed additional costs
             $manualActualIn = $flows->where('type', 'inflow')->filter(fn($f) => $f->actual_date && Carbon::parse($f->actual_date)->format('Y-m') === $monthKey)->sum('amount');
-            $paymentActualIn = $actualPayments->filter(fn($p) => ($p->paid_date || $p->created_at) && Carbon::parse($p->paid_date ?: $p->created_at)->format('Y-m') === $monthKey)->sum('amount');
-            $actualIn = $manualActualIn + $paymentActualIn;
+            $paymentActualIn = $actualPayments
+                ->filter(fn($p) => ($p->paid_date || $p->confirmed_at || $p->created_at) && Carbon::parse($p->paid_date ?: ($p->confirmed_at ?: $p->created_at))->format('Y-m') === $monthKey)
+                ->sum($effectiveAmount);
+            $additionalActualIn = $actualAdditionalCosts
+                ->filter(fn($ac) => ($ac->paid_date || $ac->confirmed_at || $ac->created_at) && Carbon::parse($ac->paid_date ?: ($ac->confirmed_at ?: $ac->created_at))->format('Y-m') === $monthKey)
+                ->sum($effectiveAmount);
+            $actualIn = $manualActualIn + $paymentActualIn + $additionalActualIn;
 
             // Actual Outflow = manual actual outflow + approved costs
             $manualActualOut = $flows->where('type', 'outflow')->filter(fn($f) => $f->actual_date && Carbon::parse($f->actual_date)->format('Y-m') === $monthKey)->sum('amount');
@@ -122,7 +163,9 @@ class FinanceService
             $m['cumulative_actual_net']  = $cumActualIn - $cumActualOut;
         }
 
-        $totalInflow = $flows->where('type', 'inflow')->sum('amount') + $actualPayments->sum('amount');
+        $totalInflow = $flows->where('type', 'inflow')->sum('amount')
+            + $actualPayments->sum($effectiveAmount)
+            + $actualAdditionalCosts->sum($effectiveAmount);
         $totalOutflow = $flows->where('type', 'outflow')->sum('amount') + $actualCosts->sum('amount');
 
         $totals = [
@@ -149,10 +192,13 @@ class FinanceService
             ->sum('amount');
         $totalRevenue = $contractValue + (float) $additionalValue;
 
-        // Payments received
-        $paymentsReceived = $project->payments()
+        // Payments received (ProjectPayment paid/confirmed + AdditionalCost confirmed, using COALESCE(NULLIF(actual_amount, 0), amount))
+        $paymentsReceived = (float) ($project->payments()
             ->whereIn('status', ['paid', 'confirmed'])
-            ->sum('amount');
+            ->sum(DB::raw('COALESCE(NULLIF(actual_amount, 0), amount)')) ?: 0)
+            + (float) ($project->additionalCosts()
+                ->where('status', 'confirmed')
+                ->sum(DB::raw('COALESCE(NULLIF(actual_amount, 0), amount)')) ?: 0);
 
         // COSTS (Chi phí) — grouped by category
         $approvedCosts = Cost::where('project_id', $projectId)
@@ -198,10 +244,10 @@ class FinanceService
         // WARRANTY
         $warrantyCosts = $approvedCosts->where('is_warranty_cost', true)->sum('amount');
 
-        // SUBCONTRACTOR PAYMENTS
+        // SUBCONTRACTOR PAYMENTS (chỉ tính các phiếu thực chi: paid / accountant_confirmed)
         $subPayments = 0;
         foreach ($project->subcontractors as $sub) {
-            $subPayments += $sub->payments()->whereIn('status', ['approved', 'paid'])->sum('amount');
+            $subPayments += $sub->payments()->whereIn('status', ['paid', 'accountant_confirmed'])->sum('amount');
         }
 
         // P/L Actual

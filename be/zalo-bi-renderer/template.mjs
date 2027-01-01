@@ -7,7 +7,8 @@
  * - IBCS / Executive CFO restrained semantic palette (60/30/10)
  * - Hybrid VND formatting: compact (1,47 tỷ / 79,5 tr) on charts, exact VND in tables & subvalues
  * - Executive chart suite: waterfall, bullet/progress_bar, donut_kpi, combo, grouped_bar,
- *   stacked_bar, horizontal_bar, bar, line, donut, pie, gauge
+ *   stacked_bar, horizontal_bar, bar, line, donut, pie, gauge,
+ *   sankey, dual_gap, dumbbell, kpi_heatmap, lollipop, aging_matrix, gauge_trend
  */
 
 import fs from 'node:fs';
@@ -421,6 +422,52 @@ function renderCalloutHtml(callout) {
   `;
 }
 
+function resolveComparisonChip(labelText, rawDelta, goodDir = 'up', explicitTone = null) {
+  if (rawDelta === undefined || rawDelta === null || String(rawDelta).trim() === '') {
+    return null;
+  }
+
+  let valStr = '';
+  let trend = 'neutral';
+  if (typeof rawDelta === 'number' && Number.isFinite(rawDelta)) {
+    const sign = rawDelta > 0 ? '+' : '';
+    valStr = `${sign}${trimTrailingZeros(rawDelta.toFixed(1).replace('.', ','))}%`;
+    trend = rawDelta > 0 ? 'up' : (rawDelta < 0 ? 'down' : 'neutral');
+  } else {
+    const rawStr = String(rawDelta).trim().replace(/^[▲▼]\s*/, '');
+    const parsedVnd = parseViVndString(rawStr);
+    if (parsedVnd !== null && Math.abs(parsedVnd) >= 1_000_000) {
+      valStr = fmtCompactVi(parsedVnd, 'VNĐ', {
+        forceCompact: true,
+        withSign: rawStr.startsWith('+'),
+      });
+    } else {
+      valStr = rawStr;
+    }
+
+    const numeric = Number(rawStr.replace(/[%▲▼,\sđvnđ]/gi, '').replace(',', '.'));
+    if (rawStr.startsWith('-') || (Number.isFinite(numeric) && numeric < 0)) {
+      trend = 'down';
+    } else if (rawStr.startsWith('+') || (Number.isFinite(numeric) && numeric > 0)) {
+      trend = 'up';
+    }
+  }
+
+  let tone = 'neutral';
+  if (explicitTone) {
+    tone = normalizeTone(explicitTone, 'neutral');
+  } else if (trend !== 'neutral') {
+    tone = trend === goodDir ? 'positive' : 'negative';
+  }
+
+  const arrow = trend === 'up' ? '▲' : (trend === 'down' ? '▼' : '•');
+  return {
+    label: String(labelText || '').trim(),
+    value: `${arrow} ${valStr}`,
+    tone,
+  };
+}
+
 function renderKpisHtml(kpis, layout) {
   if (!Array.isArray(kpis) || kpis.length === 0) return '';
 
@@ -473,7 +520,9 @@ function renderKpisHtml(kpis, layout) {
       ? `<span class="status-pill status-pill--${statusTone}"><span class="status-dot"></span>${escapeHtml(statusLabel)}</span>`
       : '';
 
-    const unitText = kpi.unit ? String(kpi.unit).trim() : '';
+    const unitText = kpi.unit
+      ? String(kpi.unit).trim()
+      : (kpi.subtitle ? String(kpi.subtitle).trim() : '');
     const subParts = [];
     if (subvalueStr) subParts.push(`<span class="kpi-subvalue">${escapeHtml(subvalueStr)}</span>`);
     if (unitText && unitText !== subvalueStr) {
@@ -483,10 +532,31 @@ function renderKpisHtml(kpis, layout) {
       ? `<div class="kpi-subrow">${subParts.join('<span class="kpi-subdot">·</span>')}</div>`
       : '';
 
-    const delta = resolveKpiDelta(kpi);
-    const deltaHtml = delta
-      ? `<div class="kpi-delta kpi-delta--${delta.tone}">${escapeHtml(delta.label)}</div>`
-      : '';
+    const goodDir = kpi.good_direction === 'down' ? 'down' : 'up';
+    const dualChips = [];
+    const prevChip = resolveComparisonChip(kpi.prev_label || 'Kỳ trước', kpi.prev_delta, goodDir, kpi.prev_tone);
+    const yoyChip = resolveComparisonChip(kpi.yoy_label || 'Cùng kỳ', kpi.yoy_delta, goodDir, kpi.yoy_tone);
+    if (prevChip) dualChips.push(prevChip);
+    if (yoyChip) dualChips.push(yoyChip);
+
+    let deltaHtml = '';
+    if (dualChips.length > 0) {
+      deltaHtml = `
+        <div class="kpi-dual-deltas">
+          ${dualChips.map((chip) => `
+            <span class="kpi-cmp-chip kpi-cmp-chip--${chip.tone}">
+              <span class="kpi-cmp-label">${escapeHtml(chip.label)}</span>
+              <span class="kpi-cmp-val">${escapeHtml(chip.value)}</span>
+            </span>
+          `).join('')}
+        </div>
+      `;
+    } else {
+      const delta = resolveKpiDelta(kpi);
+      if (delta) {
+        deltaHtml = `<div class="kpi-delta kpi-delta--${delta.tone}">${escapeHtml(delta.label)}</div>`;
+      }
+    }
 
     // Optional progress bar inside KPI card
     let progressHtml = '';
@@ -644,12 +714,13 @@ function normalizeBulletItems(chart) {
 }
 
 function normalizeDonutKpiData(chart) {
+  const customColors = Array.isArray(chart.colors) ? chart.colors : [];
   let items = [];
   if (Array.isArray(chart.data) && chart.data.length > 0) {
     items = chart.data.map((d, idx) => ({
       name: String(d.name ?? d.label ?? `Mục ${idx + 1}`),
       value: Math.max(0, Number(d.value ?? 0) || 0),
-      color: d.color || EXECUTIVE_PALETTE[idx % EXECUTIVE_PALETTE.length],
+      color: d.color || customColors[idx] || EXECUTIVE_PALETTE[idx % EXECUTIVE_PALETTE.length],
     }));
   } else {
     const labels = Array.isArray(chart.labels) ? chart.labels : [];
@@ -657,7 +728,7 @@ function normalizeDonutKpiData(chart) {
     items = labels.map((lbl, idx) => ({
       name: String(lbl),
       value: Math.max(0, Number(firstSeries.data[idx] ?? 0) || 0),
-      color: EXECUTIVE_PALETTE[idx % EXECUTIVE_PALETTE.length],
+      color: customColors[idx] || EXECUTIVE_PALETTE[idx % EXECUTIVE_PALETTE.length],
     }));
   }
 
@@ -784,12 +855,306 @@ function renderDonutKpiHtml(chart, idx) {
   `;
 }
 
+function normalizeSankeyData(chart) {
+  const rawLinks = Array.isArray(chart.links) ? chart.links : [];
+  const rawNodes = Array.isArray(chart.nodes) ? chart.nodes : [];
+
+  const nodeColorMap = new Map();
+  const orderedNames = [];
+
+  for (const n of rawNodes) {
+    const name = String(n?.name ?? '').trim();
+    if (!name) continue;
+    if (!nodeColorMap.has(name)) {
+      orderedNames.push(name);
+      nodeColorMap.set(name, n?.itemStyle?.color || n?.color || null);
+    }
+  }
+
+  const links = [];
+  const inSum = new Map();
+  const outSum = new Map();
+
+  for (const l of rawLinks) {
+    const source = String(l?.source ?? '').trim();
+    const target = String(l?.target ?? '').trim();
+    const value = Number(l?.value ?? 0);
+    if (!source || !target || source === target || !Number.isFinite(value) || value <= 0) continue;
+
+    if (!nodeColorMap.has(source)) {
+      orderedNames.push(source);
+      nodeColorMap.set(source, null);
+    }
+    if (!nodeColorMap.has(target)) {
+      orderedNames.push(target);
+      nodeColorMap.set(target, null);
+    }
+
+    links.push({ source, target, value });
+    outSum.set(source, (outSum.get(source) || 0) + value);
+    inSum.set(target, (inSum.get(target) || 0) + value);
+  }
+
+  // Keep only nodes referenced by at least one valid link
+  const activeSet = new Set();
+  for (const l of links) {
+    activeSet.add(l.source);
+    activeSet.add(l.target);
+  }
+
+  const nodes = orderedNames
+    .filter((name) => activeSet.has(name))
+    .map((name, idx) => {
+      const explicitColor = nodeColorMap.get(name);
+      const low = name.toLowerCase();
+      let color = explicitColor;
+      if (!color) {
+        if (/thâm hụt|bù quỹ|thiếu hụt|lỗ/.test(low)) color = '#DC2626';
+        else if (/thu|doanh thu|lợi nhuận|tiền dư|dư quỹ|giữ lại/.test(low)) color = '#059669';
+        else if (/tổng|nguồn/.test(low)) color = '#1D4ED8';
+        else color = EXECUTIVE_PALETTE[(idx + 2) % EXECUTIVE_PALETTE.length];
+      }
+      const total = Math.max(inSum.get(name) || 0, outSum.get(name) || 0);
+      const isLeaf = (outSum.get(name) || 0) === 0;
+      const isRoot = (inSum.get(name) || 0) === 0;
+      return { name, color, total, isLeaf, isRoot };
+    });
+
+  return { nodes, links };
+}
+
+function normalizeDumbbellData(chart) {
+  const orientation = String(chart.orientation || 'horizontal').toLowerCase() === 'vertical' ? 'vertical' : 'horizontal';
+  const rawSeries = normalizeChartSeries(chart);
+
+  if (rawSeries.length >= 2 && Array.isArray(chart.labels) && chart.labels.length > 0) {
+    const labels = chart.labels.slice(0, 12).map((l) => String(l));
+    return {
+      orientation,
+      labels,
+      nameA: rawSeries[0].name || 'Chỉ tiêu A',
+      colorA: rawSeries[0].color || '#1D4ED8',
+      valuesA: labels.map((_, i) => Number(rawSeries[0].data[i] ?? 0)),
+      nameB: rawSeries[1].name || 'Chỉ tiêu B',
+      colorB: rawSeries[1].color || '#D97706',
+      valuesB: labels.map((_, i) => Number(rawSeries[1].data[i] ?? 0)),
+    };
+  }
+
+  if (Array.isArray(chart.items) && chart.items.length > 0) {
+    const items = chart.items.slice(0, 12);
+    return {
+      orientation,
+      labels: items.map((it, i) => String(it?.label ?? it?.name ?? `Mục ${i + 1}`)),
+      nameA: String(chart.start_label || chart.series_a_label || 'Kế hoạch / Dự toán'),
+      colorA: String(chart.start_color || '#1D4ED8'),
+      valuesA: items.map((it) => {
+        const v = Number(it?.start ?? it?.a ?? it?.planned ?? it?.first ?? 0);
+        return Number.isFinite(v) ? v : 0;
+      }),
+      nameB: String(chart.end_label || chart.series_b_label || 'Thực tế'),
+      colorB: String(chart.end_color || '#D97706'),
+      valuesB: items.map((it) => {
+        const v = Number(it?.end ?? it?.b ?? it?.actual ?? it?.second ?? 0);
+        return Number.isFinite(v) ? v : 0;
+      }),
+    };
+  }
+
+  return {
+    orientation,
+    labels: [],
+    nameA: 'Chỉ tiêu A',
+    colorA: '#1D4ED8',
+    valuesA: [],
+    nameB: 'Chỉ tiêu B',
+    colorB: '#D97706',
+    valuesB: [],
+  };
+}
+
+function normalizeHeatmapData(chart) {
+  const rows = Array.isArray(chart.rows) ? chart.rows.slice(0, 12).map((r) => String(r)) : [];
+  const columns = Array.isArray(chart.columns) ? chart.columns.slice(0, 8).map((c) => String(c)) : [];
+  const rawCells = Array.isArray(chart.cells) ? chart.cells : [];
+
+  const cells = [];
+  for (const c of rawCells) {
+    let colIdx;
+    let rowIdx;
+    let statusCode;
+    let label;
+    if (Array.isArray(c)) {
+      colIdx = Number(c[0]);
+      rowIdx = Number(c[1]);
+      statusCode = c[2] === null || c[2] === undefined ? -1 : Number(c[2]);
+      label = c[3] !== undefined && c[3] !== null ? String(c[3]) : '';
+    } else if (c && typeof c === 'object') {
+      colIdx = Number(c.col ?? c.colIdx ?? 0);
+      rowIdx = Number(c.row ?? c.rowIdx ?? 0);
+      statusCode = c.status === null || c.status === undefined ? -1 : Number(c.status);
+      label = c.label !== undefined && c.label !== null ? String(c.label) : '';
+    } else {
+      continue;
+    }
+
+    if (!Number.isInteger(colIdx) || !Number.isInteger(rowIdx)) continue;
+    if (colIdx < 0 || colIdx >= columns.length || rowIdx < 0 || rowIdx >= rows.length) continue;
+    if (![0, 1, 2, -1].includes(statusCode)) statusCode = -1;
+
+    if (!label) {
+      label = statusCode === 2 ? 'Đạt' : (statusCode === 1 ? 'Theo dõi' : (statusCode === 0 ? 'Báo động' : '—'));
+    }
+    cells.push([colIdx, rowIdx, statusCode, label]);
+  }
+
+  return { rows, columns, cells };
+}
+
+function normalizeLollipopData(chart) {
+  const goodDir = String(chart.good_direction || 'up').toLowerCase() === 'down' ? 'down' : 'up';
+  const baseline = typeof chart.baseline === 'number' && Number.isFinite(chart.baseline) ? chart.baseline : 0;
+
+  let items = [];
+  if (Array.isArray(chart.items) && chart.items.length > 0) {
+    items = chart.items.slice(0, 14).map((it, i) => ({
+      label: String(it?.label ?? it?.name ?? `Mục ${i + 1}`),
+      value: Number.isFinite(Number(it?.value ?? 0)) ? Number(it?.value ?? 0) : 0,
+      color: it?.color ? String(it.color) : null,
+    }));
+  } else {
+    const labels = Array.isArray(chart.labels) ? chart.labels.slice(0, 14).map((l) => String(l)) : [];
+    const firstSeries = normalizeChartSeries(chart)[0] || { data: [] };
+    items = labels.map((lbl, i) => ({
+      label: lbl,
+      value: Number.isFinite(Number(firstSeries.data[i] ?? 0)) ? Number(firstSeries.data[i] ?? 0) : 0,
+      color: null,
+    }));
+  }
+
+  return { goodDir, baseline, items };
+}
+
+function normalizeAgingMatrixData(chart) {
+  const rows = Array.isArray(chart.rows) ? chart.rows.slice(0, 8).map((r) => String(r)) : [];
+  const columns = Array.isArray(chart.columns) ? chart.columns.slice(0, 6).map((c) => String(c)) : [];
+  const rawCells = Array.isArray(chart.cells) ? chart.cells : [];
+
+  const cells = [];
+  let maxAmount = 0;
+
+  for (const c of rawCells) {
+    let colIdx;
+    let rowIdx;
+    let amount;
+    let count;
+    if (Array.isArray(c)) {
+      colIdx = Number(c[0]);
+      rowIdx = Number(c[1]);
+      amount = Number(c[2] ?? 0);
+      count = c[3] !== undefined && c[3] !== null ? Number(c[3]) : null;
+    } else if (c && typeof c === 'object') {
+      colIdx = Number(c.col ?? c.colIdx ?? 0);
+      rowIdx = Number(c.row ?? c.rowIdx ?? 0);
+      amount = Number(c.amount ?? c.value ?? 0);
+      count = c.count !== undefined && c.count !== null ? Number(c.count) : null;
+    } else {
+      continue;
+    }
+
+    if (!Number.isInteger(colIdx) || !Number.isInteger(rowIdx)) continue;
+    if (colIdx < 0 || colIdx >= columns.length || rowIdx < 0 || rowIdx >= rows.length) continue;
+    if (!Number.isFinite(amount) || amount < 0) amount = 0;
+    if (count !== null && (!Number.isFinite(count) || count < 0)) count = 0;
+
+    maxAmount = Math.max(maxAmount, amount);
+    cells.push([colIdx, rowIdx, amount, count]);
+  }
+
+  return { rows, columns, cells, maxAmount };
+}
+
+function normalizeGaugeTrendData(chart) {
+  const rawSeries = normalizeChartSeries(chart);
+  const firstSeries = rawSeries[0] || { name: '', data: [] };
+  const rawVal = chart.value !== undefined && chart.value !== null
+    ? Number(chart.value)
+    : Number(firstSeries.data[0] ?? 0);
+  const value = Number.isFinite(rawVal) ? rawVal : 0;
+  const unit = String(chart.unit ?? 'x');
+  const threshold = typeof chart.threshold === 'number' && Number.isFinite(chart.threshold)
+    ? chart.threshold
+    : (unit === '%' ? 80 : 1.0);
+  const trendLabels = Array.isArray(chart.trend_labels) ? chart.trend_labels.map((l) => String(l)) : [];
+  const trendValues = Array.isArray(chart.trend_values)
+    ? chart.trend_values.map((v) => (Number.isFinite(Number(v)) ? Number(v) : 0))
+    : [];
+  const peak = Math.max(value, threshold * 1.5, ...trendValues, unit === '%' ? 100 : 2.0);
+  const maxVal = typeof chart.max === 'number' && Number.isFinite(chart.max) && chart.max > 0
+    ? chart.max
+    : (unit === '%' ? Math.max(100, Math.ceil(peak / 10) * 10) : Math.max(2.0, Math.ceil(peak * 1.25 * 10) / 10));
+
+  return {
+    value,
+    name: String(chart.name || firstSeries.name || (Array.isArray(chart.labels) ? chart.labels[0] : '') || 'Chỉ số'),
+    unit,
+    max: maxVal,
+    threshold,
+    thresholdLabel: String(chart.threshold_label || `Ngưỡng ${trimTrailingZeros(threshold.toFixed(2).replace('.', ','))}${unit}`),
+    trendLabels,
+    trendValues,
+    trendTitle: String(chart.trend_title || 'Xu hướng 6 kỳ gần nhất'),
+  };
+}
+
+function renderGaugeTrendHtml(chart, idx) {
+  const gt = normalizeGaugeTrendData(chart);
+  const hasTrend = gt.trendLabels.length > 0 && gt.trendValues.length > 0;
+  return `
+    <div class="gauge-trend-grid">
+      <div class="gauge-trend-left">
+        <div id="chart-${idx}" class="chart-canvas gauge-trend-canvas"></div>
+      </div>
+      <div class="gauge-trend-right">
+        <div class="gauge-trend-heading">${escapeHtml(gt.trendTitle)}</div>
+        ${hasTrend
+          ? `<div id="chart-${idx}-trend" class="chart-canvas gauge-trend-spark"></div>`
+          : '<div class="empty-chart">Chưa có dữ liệu xu hướng theo kỳ</div>'}
+      </div>
+    </div>
+  `;
+}
+
 function buildChartHeight(chart, layout) {
   const type = String(chart.type || 'bar').toLowerCase();
   const labelsCount = Array.isArray(chart.labels) ? chart.labels.length : (Array.isArray(chart.items) ? chart.items.length : 0);
 
   if (type === 'horizontal_bar') {
     return Math.max(300, Math.min(780, labelsCount * 54 + 92));
+  }
+  if (type === 'dumbbell') {
+    if (String(chart.orientation || 'horizontal').toLowerCase() === 'vertical') {
+      return layout === 'landscape' ? 370 : 390;
+    }
+    return Math.max(300, Math.min(720, labelsCount * 52 + 96));
+  }
+  if (type === 'lollipop') {
+    return Math.max(290, Math.min(700, labelsCount * 46 + 90));
+  }
+  if (type === 'kpi_heatmap') {
+    const rowsCount = Array.isArray(chart.rows) ? chart.rows.length : 4;
+    return Math.max(250, Math.min(640, rowsCount * 48 + 114));
+  }
+  if (type === 'aging_matrix') {
+    const rowsCount = Array.isArray(chart.rows) ? chart.rows.length : 3;
+    return Math.max(300, Math.min(540, rowsCount * 96 + 92));
+  }
+  if (type === 'sankey') {
+    const sk = normalizeSankeyData(chart);
+    return Math.max(350, Math.min(520, sk.nodes.length * 44 + 80));
+  }
+  if (type === 'dual_gap') {
+    return layout === 'landscape' ? 380 : 410;
   }
   if (type === 'waterfall') {
     return layout === 'landscape' ? 390 : 410;
@@ -815,7 +1180,7 @@ function renderChartsHtml(charts, layout) {
     const subtitleParts = [];
     if (chart.subtitle) subtitleParts.push(chart.subtitle);
     if (chart.unit) {
-      const hasAxis = !['donut_kpi', 'donut', 'pie', 'gauge', 'bullet', 'progress_bar'].includes(type);
+      const hasAxis = !['donut_kpi', 'donut', 'pie', 'gauge', 'gauge_trend', 'bullet', 'progress_bar', 'sankey', 'kpi_heatmap', 'aging_matrix'].includes(type);
       subtitleParts.push(isVndUnit(chart.unit) && hasAxis ? 'Đơn vị: VNĐ (rút gọn trên trục)' : `Đơn vị: ${chart.unit}`);
     }
     const subtitleHtml = subtitleParts.length > 0
@@ -828,6 +1193,13 @@ function renderChartsHtml(charts, layout) {
       progress_bar: 'So sánh mục tiêu',
       donut_kpi: 'Cơ cấu tỷ trọng',
       combo: 'Xu hướng kết hợp',
+      sankey: 'Dòng chảy tài chính',
+      dual_gap: 'Khoảng chênh lệch',
+      dumbbell: 'So sánh đối chiếu',
+      kpi_heatmap: 'Ma trận sức khỏe',
+      lollipop: 'Biến động / Lệch chuẩn',
+      aging_matrix: 'Ma trận tuổi nợ',
+      gauge_trend: 'Chỉ số & Xu hướng',
     };
     const typeBadge = typeBadgeMap[type]
       ? `<span class="chart-type-badge">${typeBadgeMap[type]}</span>`
@@ -838,6 +1210,20 @@ function renderChartsHtml(charts, layout) {
       bodyHtml = renderBulletHtml(chart);
     } else if (type === 'donut_kpi') {
       bodyHtml = renderDonutKpiHtml(chart, idx);
+    } else if (type === 'gauge_trend') {
+      bodyHtml = renderGaugeTrendHtml(chart, idx);
+    } else if (type === 'sankey' && normalizeSankeyData(chart).links.length === 0) {
+      bodyHtml = '<div class="empty-chart">Chưa có dữ liệu dòng chảy trong kỳ</div>';
+    } else if (type === 'kpi_heatmap' && (normalizeHeatmapData(chart).rows.length === 0 || normalizeHeatmapData(chart).columns.length === 0)) {
+      bodyHtml = '<div class="empty-chart">Chưa có dữ liệu ma trận sức khỏe</div>';
+    } else if (type === 'aging_matrix' && (normalizeAgingMatrixData(chart).rows.length === 0 || normalizeAgingMatrixData(chart).columns.length === 0)) {
+      bodyHtml = '<div class="empty-chart">Chưa có dữ liệu tuổi nợ quá hạn</div>';
+    } else if (type === 'dumbbell' && normalizeDumbbellData(chart).labels.length === 0) {
+      bodyHtml = '<div class="empty-chart">Chưa có dữ liệu đối chiếu</div>';
+    } else if (type === 'lollipop' && normalizeLollipopData(chart).items.length === 0) {
+      bodyHtml = '<div class="empty-chart">Chưa có dữ liệu biến động</div>';
+    } else if (type === 'dual_gap' && (!Array.isArray(chart.labels) || chart.labels.length === 0 || normalizeChartSeries(chart).length < 2)) {
+      bodyHtml = '<div class="empty-chart">Chưa đủ dữ liệu so sánh 2 chỉ tiêu</div>';
     } else {
       const height = buildChartHeight(chart, layout);
       bodyHtml = `<div id="chart-${idx}" class="chart-canvas" style="height:${height}px;"></div>`;
@@ -1060,6 +1446,21 @@ function prepareChartConfigs(charts) {
         }
       }
       base.center_value = centerValStr;
+    } else if (type === 'sankey') {
+      base.sankey = normalizeSankeyData(chart);
+    } else if (type === 'dual_gap') {
+      base.gap_label = String(chart.gap_label || 'Khoảng chênh lệch');
+      base.gap_color = chart.gap_color ? String(chart.gap_color) : 'rgba(245, 158, 11, 0.24)';
+    } else if (type === 'dumbbell') {
+      base.dumbbell = normalizeDumbbellData(chart);
+    } else if (type === 'kpi_heatmap') {
+      base.heatmap = normalizeHeatmapData(chart);
+    } else if (type === 'lollipop') {
+      base.lollipop = normalizeLollipopData(chart);
+    } else if (type === 'aging_matrix') {
+      base.agingMatrix = normalizeAgingMatrixData(chart);
+    } else if (type === 'gauge_trend') {
+      base.gaugeTrend = normalizeGaugeTrendData(chart);
     }
 
     return base;
@@ -1529,6 +1930,87 @@ export function buildDashboardHtml(spec) {
     .kpi-delta--negative { background: var(--negative-bg); color: var(--negative); border-color: var(--negative-border); }
     .kpi-delta--info     { background: var(--info-bg);     color: var(--info);     border-color: var(--info-border); }
     .kpi-delta--neutral  { background: var(--neutral-bg);  color: var(--neutral);  border-color: var(--neutral-border); }
+
+    /* Dual-Comparison KPI Deltas (Power BI Prev / YoY style) */
+    .kpi-dual-deltas {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 2px;
+    }
+
+    .kpi-cmp-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11.5px;
+      line-height: 1.25;
+      padding: 3px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--neutral-border);
+      background: var(--neutral-bg);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .kpi-cmp-label {
+      font-weight: 500;
+      color: var(--text-tertiary);
+    }
+
+    .kpi-cmp-val {
+      font-weight: 700;
+    }
+
+    .kpi-cmp-chip--positive { background: var(--positive-bg); border-color: var(--positive-border); color: var(--positive); }
+    .kpi-cmp-chip--negative { background: var(--negative-bg); border-color: var(--negative-border); color: var(--negative); }
+    .kpi-cmp-chip--warning  { background: var(--warning-bg);  border-color: var(--warning-border);  color: var(--warning); }
+    .kpi-cmp-chip--info     { background: var(--info-bg);     border-color: var(--info-border);     color: var(--info); }
+    .kpi-cmp-chip--neutral  { background: var(--neutral-bg);  border-color: var(--neutral-border);  color: var(--neutral); }
+
+    /* Gauge + Right Sparkline Trend Split Layout */
+    .gauge-trend-grid {
+      display: grid;
+      grid-template-columns: 310px 1fr;
+      align-items: stretch;
+      gap: 12px;
+      padding: 10px 18px 14px 12px;
+    }
+
+    .gauge-trend-left {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-right: 1px solid var(--border-hairline);
+      padding-right: 10px;
+    }
+
+    .gauge-trend-canvas {
+      width: 100%;
+      height: 255px;
+      padding: 0;
+    }
+
+    .gauge-trend-right {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .gauge-trend-heading {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-tertiary);
+      padding: 4px 10px 2px 10px;
+    }
+
+    .gauge-trend-spark {
+      width: 100%;
+      height: 228px;
+      padding: 0 4px;
+    }
 
     /* Cards (Charts & Tables) */
     .card {
@@ -2055,6 +2537,9 @@ export function buildDashboardHtml(spec) {
         if (unit === '%') {
           return sign + fmtExact(abs) + '%';
         }
+        if (unit === 'x') {
+          return sign + trimZeros(abs.toFixed(2).replace('.', ',')) + 'x';
+        }
         return sign + fmtExact(abs);
       }
 
@@ -2076,6 +2561,15 @@ export function buildDashboardHtml(spec) {
         }
         if (current) lines.push(current);
         return lines.join('\\n');
+      }
+
+      function niceCeilVal(val) {
+        if (!Number.isFinite(val) || val <= 0) return 0;
+        const exp = Math.floor(Math.log10(val));
+        const mag = Math.pow(10, exp);
+        const norm = val / mag;
+        const step = norm <= 1.2 ? 0.2 : (norm <= 2.5 ? 0.5 : (norm <= 5 ? 1 : 2));
+        return Math.ceil(norm / step) * step * mag;
       }
 
       function buildBenchmarkMarkLine(benchmark, unit, exact) {
@@ -2452,6 +2946,901 @@ export function buildDashboardHtml(spec) {
           };
         }
 
+        // 2B. GAUGE_TREND (Left gauge half — paired with right sparkline in init loop)
+        if (type === 'gauge_trend') {
+          const gt = cfg.gaugeTrend || { value: 0, name: 'Chỉ số', unit: 'x', max: 2.0, threshold: 1.0, thresholdLabel: 'Ngưỡng 1,0x' };
+          const val = Number(gt.value || 0);
+          const maxVal = Number(gt.max || 2.0);
+          const threshold = Number(gt.threshold ?? 1.0);
+          const clampedVal = Math.min(maxVal, Math.max(0, val));
+          const color = val >= threshold ? '#059669' : (val >= threshold * 0.8 ? '#D97706' : '#DC2626');
+          const statusWord = val >= threshold ? 'An toàn' : (val >= threshold * 0.8 ? 'Cần theo dõi' : 'Dưới ngưỡng');
+
+          return {
+            animation: false,
+            textStyle: baseTextStyle,
+            series: [{
+              type: 'gauge',
+              startAngle: 205,
+              endAngle: -25,
+              min: 0,
+              max: maxVal,
+              center: ['50%', '60%'],
+              radius: '92%',
+              progress: {
+                show: true,
+                width: 20,
+                roundCap: true,
+                itemStyle: { color },
+              },
+              pointer: { show: false },
+              axisLine: {
+                roundCap: true,
+                lineStyle: { width: 20, color: [[1, THEME.surfaceTrack || '#E8EDF3']] },
+              },
+              axisTick: { show: false },
+              splitLine: { show: false },
+              axisLabel: { show: false },
+              title: {
+                show: true,
+                offsetCenter: [0, '50%'],
+                fontSize: 13,
+                fontWeight: 700,
+                color: THEME.textSecondary || '#334155',
+              },
+              detail: {
+                valueAnimation: false,
+                offsetCenter: [0, '-4%'],
+                formatter: function () {
+                  return '{val|' + fmtCompact(val, gt.unit) + '}\\n{st|' + statusWord + '}';
+                },
+                rich: {
+                  val: {
+                    fontSize: 32,
+                    fontWeight: 800,
+                    color: THEME.textPrimary || '#0F172A',
+                    fontFamily: FONT_FAMILY,
+                    lineHeight: 38,
+                  },
+                  st: {
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    color: color,
+                    fontFamily: FONT_FAMILY,
+                    padding: [2, 0, 0, 0],
+                  },
+                },
+              },
+              data: [{ value: clampedVal, name: gt.name }],
+            }],
+          };
+        }
+
+        // 2C. SANKEY (Cashflow / Revenue-to-Cost Flow)
+        if (type === 'sankey') {
+          const sk = cfg.sankey || { nodes: [], links: [] };
+          const nodes = (sk.nodes || []).map((n) => ({
+            name: n.name,
+            itemStyle: { color: n.color, borderColor: n.color, borderRadius: 3 },
+            label: {
+              position: 'right',
+              distance: 8,
+              formatter: function () {
+                const shortName = wrapLabel(n.name, 22);
+                const valStr = fmtCompact(n.total, unit || 'VNĐ', { exact });
+                return '{name|' + shortName + '}\\n{val|' + valStr + '}';
+              },
+              rich: {
+                name: {
+                  fontSize: 12,
+                  fontWeight: 700,
+                  color: THEME.textPrimary || '#0F172A',
+                  lineHeight: 16,
+                  fontFamily: FONT_FAMILY,
+                  textBorderColor: THEME.cardBg || '#FFFFFF',
+                  textBorderWidth: 3,
+                },
+                val: {
+                  fontSize: 11.5,
+                  fontWeight: 700,
+                  color: THEME.textTertiary || '#64748B',
+                  lineHeight: 15,
+                  fontFamily: FONT_FAMILY,
+                  textBorderColor: THEME.cardBg || '#FFFFFF',
+                  textBorderWidth: 3,
+                },
+              },
+            },
+          }));
+
+          return {
+            animation: false,
+            textStyle: baseTextStyle,
+            series: [{
+              type: 'sankey',
+              orient: 'horizontal',
+              left: 16,
+              right: 195,
+              top: 18,
+              bottom: 18,
+              nodeWidth: 16,
+              nodeGap: 18,
+              nodeAlign: 'justify',
+              layoutIterations: 0,
+              draggable: false,
+              emphasis: { disabled: true },
+              lineStyle: {
+                color: 'gradient',
+                curveness: 0.48,
+                opacity: 0.36,
+              },
+              data: nodes,
+              links: sk.links || [],
+            }],
+          };
+        }
+
+        // 2D. DUAL_GAP (Dual Line with Shaded Amber/Orange Gap Band + Callout)
+        if (type === 'dual_gap') {
+          const upper = seriesList[0] || { name: 'Chỉ tiêu trên', color: '#1D4ED8', data: [] };
+          const lower = seriesList[1] || { name: 'Chỉ tiêu dưới', color: '#059669', data: [] };
+          const gapLabel = cfg.gap_label || 'Khoảng chênh lệch';
+          const gapColor = cfg.gap_color || 'rgba(245, 158, 11, 0.24)';
+          const count = labels.length;
+          const uData = labels.map((_, i) => Number(upper.data[i] ?? 0));
+          const lData = labels.map((_, i) => Number(lower.data[i] ?? 0));
+
+          const allVals = uData.concat(lData);
+          const rawMax = Math.max(1, ...allVals);
+          const rawMin = Math.min(0, ...allVals);
+          const span = Math.max(1, rawMax - rawMin);
+          const yMax = niceCeilVal(rawMax + span * 0.16);
+          const yMin = rawMin < 0 ? -niceCeilVal(Math.abs(rawMin) + span * 0.12) : 0;
+
+          // Choose callout point: latest point with non-zero gap (fallback: last point)
+          let calloutIdx = Math.max(0, count - 1);
+          if (count > 1 && Math.abs(uData[calloutIdx] - lData[calloutIdx]) < 0.001) {
+            let bestGap = 0;
+            for (let i = 0; i < count; i++) {
+              const g = Math.abs(uData[i] - lData[i]);
+              if (g > bestGap) {
+                bestGap = g;
+                calloutIdx = i;
+              }
+            }
+          }
+
+          return {
+            animation: false,
+            textStyle: baseTextStyle,
+            legend: {
+              top: 4,
+              left: 12,
+              itemWidth: 12,
+              itemHeight: 10,
+              itemGap: 18,
+              textStyle: { fontSize: 12, fontWeight: 600, color: THEME.textSecondary || '#334155' },
+              data: [
+                { name: upper.name, icon: 'roundRect', itemStyle: { color: upper.color || '#1D4ED8' } },
+                { name: lower.name, icon: 'roundRect', itemStyle: { color: lower.color || '#059669' } },
+                { name: gapLabel, icon: 'roundRect', itemStyle: { color: '#F59E0B' } },
+              ],
+            },
+            grid: {
+              left: 16,
+              right: 26,
+              top: 52,
+              bottom: 16,
+              containLabel: true,
+            },
+            xAxis: {
+              type: 'category',
+              boundaryGap: true,
+              data: labels.map((l) => wrapLabel(l, 14)),
+              axisLine: { lineStyle: { color: THEME.zeroLine || '#94A3B8', width: 1.1 } },
+              axisTick: { show: false },
+              axisLabel: {
+                color: THEME.textSecondary || '#334155',
+                fontSize: 11.5,
+                fontWeight: 600,
+                interval: 0,
+                margin: 10,
+              },
+            },
+            yAxis: {
+              type: 'value',
+              min: yMin,
+              max: yMax,
+              splitLine: { lineStyle: { color: THEME.gridLine || '#E2E8F0', type: 'dashed' } },
+              axisLabel: {
+                color: THEME.textTertiary || '#64748B',
+                fontSize: 11.5,
+                formatter: (v) => fmtCompact(v, unit, { exact }),
+              },
+            },
+            series: [
+              // Legend placeholder for gap area
+              { name: gapLabel, type: 'bar', data: [], itemStyle: { color: '#F59E0B' } },
+              // Shaded gap band polygon between upper and lower lines
+              {
+                type: 'custom',
+                silent: true,
+                z: 1,
+                renderItem: function (params, api) {
+                  const i = params.dataIndex;
+                  if (i >= count - 1) return null;
+                  const pU0 = api.coord([i, uData[i]]);
+                  const pU1 = api.coord([i + 1, uData[i + 1]]);
+                  const pL1 = api.coord([i + 1, lData[i + 1]]);
+                  const pL0 = api.coord([i, lData[i]]);
+                  const avgDiff = ((uData[i] - lData[i]) + (uData[i + 1] - lData[i + 1])) / 2;
+                  const fill = avgDiff >= 0 ? gapColor : 'rgba(239, 68, 68, 0.20)';
+                  return {
+                    type: 'polygon',
+                    shape: { points: [pU0, pU1, pL1, pL0] },
+                    style: { fill },
+                  };
+                },
+                data: labels.map((_, i) => [i, uData[i]]),
+              },
+              {
+                name: upper.name,
+                type: 'line',
+                z: 4,
+                smooth: false,
+                symbol: 'circle',
+                symbolSize: 8,
+                itemStyle: { color: upper.color || '#1D4ED8', borderColor: THEME.cardBg || '#FFFFFF', borderWidth: 2 },
+                lineStyle: { width: 3, color: upper.color || '#1D4ED8' },
+                label: {
+                  show: count <= 10,
+                  position: 'top',
+                  distance: 7,
+                  fontSize: 11,
+                  fontWeight: 700,
+                  color: upper.color || '#1D4ED8',
+                  formatter: (p) => fmtCompact(p.value, unit, { exact }),
+                },
+                labelLayout: { hideOverlap: true },
+                data: uData,
+              },
+              {
+                name: lower.name,
+                type: 'line',
+                z: 4,
+                smooth: false,
+                symbol: 'circle',
+                symbolSize: 8,
+                itemStyle: { color: lower.color || '#059669', borderColor: THEME.cardBg || '#FFFFFF', borderWidth: 2 },
+                lineStyle: { width: 3, color: lower.color || '#059669' },
+                label: {
+                  show: count <= 10,
+                  position: 'bottom',
+                  distance: 7,
+                  fontSize: 11,
+                  fontWeight: 700,
+                  color: lower.color || '#059669',
+                  formatter: (p) => fmtCompact(p.value, unit, { exact }),
+                },
+                labelLayout: { hideOverlap: true },
+                data: lData,
+              },
+              // Gap callout annotation at the latest/max-gap point
+              {
+                type: 'custom',
+                silent: true,
+                z: 6,
+                renderItem: function (params, api) {
+                  if (params.dataIndex !== 0 || count === 0) return null;
+                  const diff = uData[calloutIdx] - lData[calloutIdx];
+                  if (Math.abs(diff) < 0.001) return null;
+                  const pTop = api.coord([calloutIdx, Math.max(uData[calloutIdx], lData[calloutIdx])]);
+                  const pBot = api.coord([calloutIdx, Math.min(uData[calloutIdx], lData[calloutIdx])]);
+                  const midY = (pTop[1] + pBot[1]) / 2;
+                  const isPos = diff >= 0;
+                  const accent = isPos ? '#B45309' : '#DC2626';
+                  const bg = isPos ? (THEME.warningBg || '#FFFBEB') : (THEME.negativeBg || '#FEF2F2');
+                  const border = isPos ? (THEME.warningBorder || '#FDE68A') : (THEME.negativeBorder || '#FECACA');
+                  const txt = gapLabel + ': ' + fmtCompact(Math.abs(diff), unit, { exact });
+                  const pillW = Math.min(240, Math.max(120, txt.length * 7.2 + 20));
+                  const pillH = 26;
+                  const placeLeft = calloutIdx >= Math.max(1, Math.floor(count / 2));
+                  const pillX = placeLeft ? (pTop[0] - pillW - 14) : (pTop[0] + 14);
+                  const pillY = midY - pillH / 2;
+
+                  return {
+                    type: 'group',
+                    children: [
+                      {
+                        type: 'line',
+                        shape: { x1: pTop[0], y1: pTop[1] + 5, x2: pBot[0], y2: pBot[1] - 5 },
+                        style: { stroke: accent, lineWidth: 1.8, lineDash: [3, 3] },
+                      },
+                      {
+                        type: 'line',
+                        shape: { x1: pTop[0], y1: midY, x2: placeLeft ? (pillX + pillW) : pillX, y2: midY },
+                        style: { stroke: accent, lineWidth: 1.4 },
+                      },
+                      {
+                        type: 'rect',
+                        shape: { x: pillX, y: pillY, width: pillW, height: pillH, r: 6 },
+                        style: { fill: bg, stroke: border, lineWidth: 1.2 },
+                      },
+                      {
+                        type: 'text',
+                        style: {
+                          text: txt,
+                          x: pillX + pillW / 2,
+                          y: midY + 1,
+                          textAlign: 'center',
+                          textVerticalAlign: 'middle',
+                          fill: accent,
+                          font: '700 11.5px ' + FONT_FAMILY,
+                        },
+                      },
+                    ],
+                  };
+                },
+                data: [[calloutIdx, uData[calloutIdx] || 0]],
+              },
+            ],
+          };
+        }
+
+        // 2E. DUMBBELL (Paired Dot + Connecting Stem Comparing 2 Metrics)
+        if (type === 'dumbbell') {
+          const db = cfg.dumbbell || { orientation: 'horizontal', labels: [], nameA: 'A', colorA: '#1D4ED8', valuesA: [], nameB: 'B', colorB: '#D97706', valuesB: [] };
+          const dLabels = db.labels || [];
+          const valsA = db.valuesA || [];
+          const valsB = db.valuesB || [];
+          const allVals = valsA.concat(valsB);
+          const rawMax = Math.max(1, ...allVals);
+          const rawMin = Math.min(0, ...allVals);
+          const span = Math.max(1, rawMax - rawMin);
+          const axisMax = niceCeilVal(rawMax + span * 0.20);
+          const axisMin = rawMin < 0 ? -niceCeilVal(Math.abs(rawMin) + span * 0.20) : 0;
+
+          if (db.orientation === 'vertical') {
+            return {
+              animation: false,
+              textStyle: baseTextStyle,
+              legend: {
+                top: 4,
+                left: 12,
+                itemWidth: 12,
+                itemHeight: 12,
+                itemGap: 20,
+                textStyle: { fontSize: 12.5, fontWeight: 600, color: THEME.textSecondary || '#334155' },
+              },
+              grid: { left: 16, right: 20, top: 48, bottom: 20, containLabel: true },
+              xAxis: {
+                type: 'category',
+                data: dLabels.map((l) => wrapLabel(l, 16)),
+                axisLine: { lineStyle: { color: THEME.zeroLine || '#94A3B8' } },
+                axisTick: { show: false },
+                axisLabel: { color: THEME.textPrimary || '#0F172A', fontSize: 11.5, fontWeight: 600, interval: 0, margin: 10 },
+              },
+              yAxis: {
+                type: 'value',
+                min: axisMin,
+                max: axisMax,
+                splitLine: { lineStyle: { color: THEME.gridLine || '#E2E8F0', type: 'dashed' } },
+                axisLabel: { color: THEME.textTertiary || '#64748B', fontSize: 11.5, formatter: (v) => fmtCompact(v, unit, { exact }) },
+              },
+              series: [
+                {
+                  type: 'custom',
+                  silent: true,
+                  z: 2,
+                  renderItem: function (params, api) {
+                    const i = params.dataIndex;
+                    const pA = api.coord([i, valsA[i]]);
+                    const pB = api.coord([i, valsB[i]]);
+                    const stemColor = valsB[i] > valsA[i] ? '#F59E0B' : '#94A3B8';
+                    return {
+                      type: 'line',
+                      shape: { x1: pA[0], y1: pA[1], x2: pB[0], y2: pB[1] },
+                      style: { stroke: stemColor, lineWidth: 5, lineCap: 'round' },
+                    };
+                  },
+                  data: dLabels.map((_, i) => [i, valsA[i]]),
+                },
+                {
+                  name: db.nameA,
+                  type: 'scatter',
+                  z: 5,
+                  symbolSize: 14,
+                  itemStyle: { color: db.colorA, borderColor: THEME.cardBg || '#FFFFFF', borderWidth: 2 },
+                  label: {
+                    show: true,
+                    position: 'top',
+                    distance: 7,
+                    fontSize: 11,
+                    fontWeight: 700,
+                    color: db.colorA,
+                    formatter: (p) => fmtCompact(p.value, unit, { exact }),
+                  },
+                  labelLayout: { hideOverlap: true },
+                  data: valsA,
+                },
+                {
+                  name: db.nameB,
+                  type: 'scatter',
+                  z: 5,
+                  symbolSize: 14,
+                  itemStyle: { color: db.colorB, borderColor: THEME.cardBg || '#FFFFFF', borderWidth: 2 },
+                  label: {
+                    show: true,
+                    position: 'bottom',
+                    distance: 7,
+                    fontSize: 11,
+                    fontWeight: 700,
+                    color: db.colorB,
+                    formatter: (p) => fmtCompact(p.value, unit, { exact }),
+                  },
+                  labelLayout: { hideOverlap: true },
+                  data: valsB,
+                },
+              ],
+            };
+          }
+
+          // Default: Horizontal Dumbbell (optimal for Vietnamese project & cost-group labels)
+          return {
+            animation: false,
+            textStyle: baseTextStyle,
+            legend: {
+              top: 4,
+              left: 12,
+              itemWidth: 12,
+              itemHeight: 12,
+              itemGap: 20,
+              textStyle: { fontSize: 12.5, fontWeight: 600, color: THEME.textSecondary || '#334155' },
+            },
+            grid: { left: 16, right: 92, top: 46, bottom: 18, containLabel: true },
+            xAxis: {
+              type: 'value',
+              min: axisMin,
+              max: axisMax,
+              splitLine: { lineStyle: { color: THEME.gridLine || '#E2E8F0', type: 'dashed' } },
+              axisLabel: {
+                color: THEME.textTertiary || '#64748B',
+                fontSize: 11,
+                formatter: (v) => fmtCompact(v, unit, { exact }),
+              },
+            },
+            yAxis: {
+              type: 'category',
+              inverse: true,
+              data: dLabels.map((l) => wrapLabel(l, 28)),
+              axisLine: { lineStyle: { color: THEME.zeroLine || '#CBD5E1' } },
+              axisTick: { show: false },
+              axisLabel: {
+                color: THEME.textPrimary || '#0F172A',
+                fontSize: 12,
+                fontWeight: 600,
+                lineHeight: 16,
+              },
+            },
+            series: [
+              {
+                type: 'custom',
+                silent: true,
+                z: 2,
+                renderItem: function (params, api) {
+                  const i = params.dataIndex;
+                  const a = valsA[i];
+                  const b = valsB[i];
+                  const pA = api.coord([a, i]);
+                  const pB = api.coord([b, i]);
+                  const leftX = Math.min(pA[0], pB[0]);
+                  const rightX = Math.max(pA[0], pB[0]);
+                  const isBHigher = b > a;
+                  const stemColor = isBHigher ? '#F59E0B' : '#94A3B8';
+
+                  const children = [
+                    {
+                      type: 'line',
+                      shape: { x1: pA[0], y1: pA[1], x2: pB[0], y2: pB[1] },
+                      style: { stroke: stemColor, lineWidth: 5, lineCap: 'round' },
+                    },
+                  ];
+
+                  // Crisp non-overlapping outer labels for both dots
+                  const labelRightVal = isBHigher ? b : a;
+                  const labelRightColor = isBHigher ? db.colorB : db.colorA;
+                  const labelLeftVal = isBHigher ? a : b;
+                  const labelLeftColor = isBHigher ? db.colorA : db.colorB;
+
+                  children.push({
+                    type: 'text',
+                    style: {
+                      text: fmtCompact(labelRightVal, unit, { exact }),
+                      x: rightX + 12,
+                      y: pA[1] + 1,
+                      textAlign: 'left',
+                      textVerticalAlign: 'middle',
+                      fill: labelRightColor,
+                      font: '700 11.5px ' + FONT_FAMILY,
+                    },
+                  });
+
+                  if (Math.abs(a - b) > 0.001 && (rightX - leftX) >= 10) {
+                    const leftText = fmtCompact(labelLeftVal, unit, { exact });
+                    if (leftX > 125) {
+                      children.push({
+                        type: 'text',
+                        style: {
+                          text: leftText,
+                          x: leftX - 12,
+                          y: pA[1] + 1,
+                          textAlign: 'right',
+                          textVerticalAlign: 'middle',
+                          fill: labelLeftColor,
+                          font: '700 11px ' + FONT_FAMILY,
+                        },
+                      });
+                    } else {
+                      children.push({
+                        type: 'text',
+                        style: {
+                          text: leftText,
+                          x: leftX,
+                          y: pA[1] - 14,
+                          textAlign: 'center',
+                          textVerticalAlign: 'bottom',
+                          fill: labelLeftColor,
+                          font: '700 10.5px ' + FONT_FAMILY,
+                        },
+                      });
+                    }
+                  }
+
+                  return { type: 'group', children };
+                },
+                data: dLabels.map((_, i) => [valsA[i], i]),
+              },
+              {
+                name: db.nameA,
+                type: 'scatter',
+                z: 5,
+                symbolSize: 14,
+                itemStyle: { color: db.colorA, borderColor: THEME.cardBg || '#FFFFFF', borderWidth: 2 },
+                data: valsA.map((v, i) => [v, i]),
+              },
+              {
+                name: db.nameB,
+                type: 'scatter',
+                z: 5,
+                symbolSize: 14,
+                itemStyle: { color: db.colorB, borderColor: THEME.cardBg || '#FFFFFF', borderWidth: 2 },
+                data: valsB.map((v, i) => [v, i]),
+              },
+            ],
+          };
+        }
+
+        // 2F. KPI_HEATMAP (Project / KPI Status Matrix: 0=Báo động, 1=Theo dõi, 2=Đạt)
+        if (type === 'kpi_heatmap') {
+          const hm = cfg.heatmap || { rows: [], columns: [], cells: [] };
+          const hasNa = (hm.cells || []).some((c) => c[2] === -1);
+          const pieces = [
+            { value: 2, label: 'Đạt', color: '#10B981' },
+            { value: 1, label: 'Theo dõi', color: '#F59E0B' },
+            { value: 0, label: 'Báo động', color: '#EF4444' },
+          ];
+          if (hasNa) {
+            pieces.push({ value: -1, label: 'N/A', color: THEME.isDark ? '#334155' : '#CBD5E1' });
+          }
+
+          const heatData = (hm.cells || []).map((c) => {
+            const st = c[2];
+            const textColor = st === 1
+              ? '#0F172A'
+              : (st === -1 ? (THEME.textSecondary || '#475569') : '#FFFFFF');
+            return {
+              value: [c[0], c[1], st],
+              cellLabel: c[3],
+              label: { color: textColor },
+            };
+          });
+
+          return {
+            animation: false,
+            textStyle: baseTextStyle,
+            visualMap: {
+              type: 'piecewise',
+              orient: 'horizontal',
+              left: 'center',
+              top: 4,
+              itemWidth: 13,
+              itemHeight: 13,
+              itemGap: 18,
+              textStyle: { fontSize: 12, fontWeight: 600, color: THEME.textSecondary || '#334155' },
+              pieces,
+            },
+            grid: {
+              left: 28,
+              right: 22,
+              top: 66,
+              bottom: 14,
+              containLabel: true,
+            },
+            xAxis: {
+              type: 'category',
+              position: 'top',
+              data: (hm.columns || []).map((c) => wrapLabel(c, 14)),
+              axisLine: { show: false },
+              axisTick: { show: false },
+              axisLabel: {
+                color: THEME.textPrimary || '#0F172A',
+                fontSize: 12,
+                fontWeight: 700,
+                interval: 0,
+                margin: 10,
+              },
+            },
+            yAxis: {
+              type: 'category',
+              inverse: true,
+              data: (hm.rows || []).map((r) => wrapLabel(r, 22)),
+              axisLine: { show: false },
+              axisTick: { show: false },
+              axisLabel: {
+                color: THEME.textPrimary || '#0F172A',
+                fontSize: 11.5,
+                fontWeight: 600,
+                lineHeight: 15,
+                margin: 12,
+              },
+            },
+            series: [{
+              type: 'heatmap',
+              data: heatData,
+              itemStyle: {
+                borderColor: THEME.cardBg || '#FFFFFF',
+                borderWidth: 4,
+                borderRadius: 7,
+              },
+              label: {
+                show: true,
+                fontSize: 11.5,
+                fontWeight: 700,
+                fontFamily: FONT_FAMILY,
+                formatter: (p) => (p.data && p.data.cellLabel ? p.data.cellLabel : ''),
+              },
+            }],
+          };
+        }
+
+        // 2G. LOLLIPOP (Horizontal Diverging / Variance Lollipop Chart)
+        if (type === 'lollipop') {
+          const lp = cfg.lollipop || { goodDir: 'up', baseline: 0, items: [] };
+          const items = lp.items || [];
+          const baseline = Number(lp.baseline || 0);
+          const goodDir = lp.goodDir === 'down' ? 'down' : 'up';
+          const lpUnit = unit || '%';
+          const vals = items.map((it) => Number(it.value || 0));
+          const maxVal = Math.max(baseline, ...vals);
+          const minVal = Math.min(baseline, ...vals);
+          const span = Math.max(10, maxVal - minVal);
+          const xMax = maxVal > baseline ? niceCeilVal(maxVal + span * 0.28) : baseline;
+          const xMin = minVal < baseline ? -niceCeilVal(Math.abs(minVal) + span * 0.28) : baseline;
+
+          const resolveColor = (it) => {
+            if (it.color) return it.color;
+            const diff = it.value - baseline;
+            if (Math.abs(diff) < 0.001) return '#64748B';
+            const isGood = goodDir === 'down' ? diff < 0 : diff > 0;
+            return isGood ? '#10B981' : '#EF4444';
+          };
+
+          const stemData = items.map((it) => ({
+            value: it.value,
+            itemStyle: { color: resolveColor(it), borderRadius: 2 },
+          }));
+
+          const headData = items.map((it) => {
+            const col = resolveColor(it);
+            const isRight = it.value >= baseline;
+            return {
+              value: it.value,
+              itemStyle: { color: col, borderColor: THEME.cardBg || '#FFFFFF', borderWidth: 2 },
+              label: {
+                show: true,
+                position: isRight ? 'right' : 'left',
+                distance: 10,
+                color: col,
+                fontSize: 12,
+                fontWeight: 700,
+                fontFamily: FONT_FAMILY,
+                formatter: () => fmtCompact(it.value, lpUnit, { exact, withSign: baseline === 0 }),
+              },
+            };
+          });
+
+          return {
+            animation: false,
+            textStyle: baseTextStyle,
+            legend: {
+              top: 4,
+              left: 12,
+              itemWidth: 11,
+              itemHeight: 11,
+              itemGap: 18,
+              textStyle: { fontSize: 12, fontWeight: 600, color: THEME.textTertiary || '#64748B' },
+              data: [
+                { name: goodDir === 'down' ? 'Tiết kiệm / Giảm' : 'Tích cực / Vượt mục tiêu', icon: 'circle', itemStyle: { color: '#10B981' } },
+                { name: goodDir === 'down' ? 'Vượt dự toán / Tăng' : 'Cảnh báo / Dưới mục tiêu', icon: 'circle', itemStyle: { color: '#EF4444' } },
+              ],
+            },
+            grid: { left: 16, right: 32, top: 44, bottom: 16, containLabel: true },
+            xAxis: {
+              type: 'value',
+              min: xMin,
+              max: xMax,
+              splitLine: { lineStyle: { color: THEME.gridLine || '#E2E8F0', type: 'dashed' } },
+              axisLabel: {
+                color: THEME.textTertiary || '#64748B',
+                fontSize: 11,
+                formatter: (v) => fmtCompact(v, lpUnit, { exact, withSign: baseline === 0 && v !== 0 }),
+              },
+            },
+            yAxis: {
+              type: 'category',
+              inverse: true,
+              data: items.map((it) => wrapLabel(it.label, 28)),
+              axisLine: { show: false },
+              axisTick: { show: false },
+              axisLabel: {
+                color: THEME.textPrimary || '#0F172A',
+                fontSize: 12,
+                fontWeight: 600,
+                lineHeight: 16,
+              },
+            },
+            series: [
+              { name: goodDir === 'down' ? 'Tiết kiệm / Giảm' : 'Tích cực / Vượt mục tiêu', type: 'scatter', data: [], itemStyle: { color: '#10B981' } },
+              { name: goodDir === 'down' ? 'Vượt dự toán / Tăng' : 'Cảnh báo / Dưới mục tiêu', type: 'scatter', data: [], itemStyle: { color: '#EF4444' } },
+              {
+                type: 'bar',
+                barWidth: 4,
+                z: 2,
+                silent: true,
+                data: stemData,
+                markLine: {
+                  silent: true,
+                  symbol: ['none', 'none'],
+                  lineStyle: { color: THEME.zeroLine || '#64748B', width: 1.5, type: 'solid' },
+                  label: { show: false },
+                  data: [{ xAxis: baseline }],
+                },
+              },
+              {
+                type: 'scatter',
+                symbolSize: 15,
+                z: 5,
+                data: headData,
+              },
+            ],
+          };
+        }
+
+        // 2H. AGING_MATRIX (Proportional Bubble Matrix for Overdue AR / AP)
+        if (type === 'aging_matrix') {
+          const am = cfg.agingMatrix || { rows: [], columns: [], cells: [], maxAmount: 0 };
+          const maxAmt = Math.max(1, Number(am.maxAmount || 0));
+          const colColors = ['#2563EB', '#D97706', '#DC2626', '#7C3AED'];
+          const colFills = ['rgba(37, 99, 235, 0.22)', 'rgba(217, 119, 6, 0.22)', 'rgba(220, 38, 38, 0.22)', 'rgba(124, 58, 237, 0.22)'];
+          const amUnit = unit || 'VNĐ';
+
+          return {
+            animation: false,
+            textStyle: baseTextStyle,
+            grid: {
+              left: 16,
+              right: 20,
+              top: 48,
+              bottom: 14,
+              containLabel: true,
+            },
+            xAxis: {
+              type: 'category',
+              position: 'top',
+              data: am.columns || [],
+              axisLine: { show: false },
+              axisTick: { show: false },
+              splitLine: { show: true, lineStyle: { color: THEME.gridLine || '#E2E8F0' } },
+              splitArea: { show: true, areaStyle: { color: [THEME.isDark ? 'rgba(255,255,255,0.015)' : '#FAFBFD', 'transparent'] } },
+              axisLabel: {
+                color: THEME.textPrimary || '#0F172A',
+                fontSize: 12.5,
+                fontWeight: 700,
+                margin: 12,
+              },
+            },
+            yAxis: {
+              type: 'category',
+              inverse: true,
+              data: (am.rows || []).map((r) => wrapLabel(r, 22)),
+              axisLine: { show: false },
+              axisTick: { show: false },
+              splitLine: { show: true, lineStyle: { color: THEME.gridLine || '#E2E8F0' } },
+              axisLabel: {
+                color: THEME.textPrimary || '#0F172A',
+                fontSize: 12.5,
+                fontWeight: 700,
+                lineHeight: 16,
+              },
+            },
+            series: [{
+              type: 'custom',
+              silent: true,
+              renderItem: function (params, api) {
+                const cell = am.cells[params.dataIndex];
+                if (!cell) return null;
+                const colIdx = cell[0];
+                const rowIdx = cell[1];
+                const amt = Number(cell[2] || 0);
+                const cnt = cell[3];
+                const center = api.coord([colIdx, rowIdx]);
+                const stroke = colColors[colIdx % colColors.length];
+                const fill = colFills[colIdx % colFills.length];
+
+                if (amt <= 0) {
+                  return {
+                    type: 'text',
+                    style: {
+                      text: '0 đ',
+                      x: center[0],
+                      y: center[1],
+                      textAlign: 'center',
+                      textVerticalAlign: 'middle',
+                      fill: THEME.textMuted || '#94A3B8',
+                      font: '600 12px ' + FONT_FAMILY,
+                    },
+                  };
+                }
+
+                const ratio = Math.sqrt(amt / maxAmt);
+                const radius = Math.round(11 + ratio * 15);
+                const circleY = center[1] - 11;
+                const valLabel = fmtCompact(amt, amUnit, { exact });
+                const countSuffix = (cnt !== null && cnt !== undefined && cnt > 0) ? (' (' + cnt + ')') : '';
+
+                return {
+                  type: 'group',
+                  children: [
+                    {
+                      type: 'circle',
+                      shape: { cx: center[0], cy: circleY, r: radius },
+                      style: { fill, stroke, lineWidth: 2.4 },
+                    },
+                    {
+                      type: 'circle',
+                      shape: { cx: center[0], cy: circleY, r: Math.max(4, Math.round(radius * 0.36)) },
+                      style: { fill: stroke },
+                    },
+                    {
+                      type: 'text',
+                      style: {
+                        text: valLabel + countSuffix,
+                        x: center[0],
+                        y: circleY + radius + 14,
+                        textAlign: 'center',
+                        textVerticalAlign: 'middle',
+                        fill: THEME.textPrimary || '#0F172A',
+                        font: '700 11.5px ' + FONT_FAMILY,
+                      },
+                    },
+                  ],
+                };
+              },
+              data: (am.cells || []).map((c) => [c[0], c[1], c[2]]),
+            }],
+          };
+        }
+
         // 3. PIE / DONUT (legacy compatibility, polished styling)
         if (type === 'pie' || type === 'donut') {
           const firstSeries = seriesList[0] || { name: 'Tỷ trọng', data: [] };
@@ -2757,15 +4146,110 @@ export function buildDashboardHtml(spec) {
         };
       }
 
+      function buildGaugeTrendSparkOption(cfg) {
+        const gt = cfg.gaugeTrend || {};
+        const tLabels = gt.trendLabels || [];
+        const tVals = gt.trendValues || [];
+        const threshold = Number(gt.threshold ?? 1.0);
+        const unit = gt.unit || 'x';
+        const rawMax = Math.max(threshold * 1.25, ...tVals, 0.5);
+        const rawMin = Math.min(0, ...tVals);
+        const niceMax = unit === '%'
+          ? Math.max(100, Math.ceil((rawMax * 1.15) / 10) * 10)
+          : Math.max(1.5, Math.ceil((rawMax * 1.2) * 2) / 2);
+
+        return {
+          animation: false,
+          textStyle: { fontFamily: FONT_FAMILY, color: THEME.textSecondary || '#334155' },
+          grid: { left: 12, right: 20, top: 28, bottom: 16, containLabel: true },
+          xAxis: {
+            type: 'category',
+            data: tLabels,
+            axisLine: { lineStyle: { color: THEME.zeroLine || '#94A3B8' } },
+            axisTick: { show: false },
+            axisLabel: { color: THEME.textSecondary || '#334155', fontSize: 11, fontWeight: 600, interval: 0, margin: 8 },
+          },
+          yAxis: {
+            type: 'value',
+            min: rawMin,
+            max: niceMax,
+            splitLine: { lineStyle: { color: THEME.gridLine || '#E2E8F0', type: 'dashed' } },
+            axisLabel: {
+              color: THEME.textTertiary || '#64748B',
+              fontSize: 11,
+              formatter: (v) => fmtCompact(v, unit),
+            },
+          },
+          series: [{
+            name: gt.name || 'Xu hướng',
+            type: 'line',
+            smooth: 0.25,
+            symbol: 'circle',
+            symbolSize: 8,
+            itemStyle: { color: '#1D4ED8', borderColor: THEME.cardBg || '#FFFFFF', borderWidth: 2 },
+            lineStyle: { width: 2.8, color: '#1D4ED8' },
+            areaStyle: {
+              color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+                { offset: 0, color: 'rgba(29, 78, 216, 0.20)' },
+                { offset: 1, color: 'rgba(29, 78, 216, 0.02)' },
+              ]),
+            },
+            label: {
+              show: true,
+              position: 'top',
+              distance: 6,
+              fontSize: 11,
+              fontWeight: 700,
+              color: THEME.textPrimary || '#0F172A',
+              formatter: (p) => fmtCompact(p.value, unit),
+            },
+            labelLayout: { hideOverlap: true },
+            markLine: {
+              silent: true,
+              symbol: ['none', 'none'],
+              lineStyle: { color: '#DC2626', width: 1.8, type: 'dashed' },
+              label: {
+                show: true,
+                position: 'insideEndTop',
+                formatter: gt.thresholdLabel || ('Ngưỡng ' + fmtCompact(threshold, unit)),
+                color: '#DC2626',
+                backgroundColor: THEME.negativeBg || '#FEF2F2',
+                borderColor: THEME.negativeBorder || '#FECACA',
+                borderWidth: 1,
+                borderRadius: 4,
+                padding: [2, 6],
+                fontSize: 10.5,
+                fontWeight: 700,
+                fontFamily: FONT_FAMILY,
+              },
+              data: [{ yAxis: threshold }],
+            },
+            data: tVals,
+          }],
+        };
+      }
+
       charts.forEach((cfg) => {
         if (cfg.type === 'bullet' || cfg.type === 'progress_bar') return;
         const el = document.getElementById('chart-' + cfg.idx);
-        if (!el || typeof window.echarts === 'undefined') return;
-        const instance = window.echarts.init(el, null, {
-          renderer: 'canvas',
-          devicePixelRatio: 2,
-        });
-        instance.setOption(buildOption(cfg));
+        if (el && typeof window.echarts !== 'undefined') {
+          const instance = window.echarts.init(el, null, {
+            renderer: 'canvas',
+            devicePixelRatio: 2,
+          });
+          instance.setOption(buildOption(cfg));
+        }
+
+        if (cfg.type === 'gauge_trend') {
+          const trendEl = document.getElementById('chart-' + cfg.idx + '-trend');
+          if (trendEl && typeof window.echarts !== 'undefined') {
+            const trendInstance = window.echarts.init(trendEl, null, {
+              renderer: 'canvas',
+              devicePixelRatio: 2,
+            });
+            trendInstance.setOption(buildGaugeTrendSparkOption(cfg));
+          }
+        }
       });
     };
   </script>

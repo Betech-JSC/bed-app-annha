@@ -19,6 +19,7 @@ class ZaloBiReportDispatcher
         'duan',
         'kpi',
         'chiphi',
+        'vanhanh',
     ];
 
     private const ALIASES = [
@@ -38,6 +39,14 @@ class ZaloBiReportDispatcher
         'cp' => 'chiphi',
         'chi_phi' => 'chiphi',
         'cost' => 'chiphi',
+        'vh' => 'vanhanh',
+        'van_hanh' => 'vanhanh',
+        'chiphi_vanhanh' => 'vanhanh',
+        'chi_phi_van_hanh' => 'vanhanh',
+        'cpvh' => 'vanhanh',
+        'opex' => 'vanhanh',
+        'congty' => 'vanhanh',
+        'chi_phi_cong_ty' => 'vanhanh',
     ];
 
     public function __construct(
@@ -152,6 +161,28 @@ class ZaloBiReportDispatcher
             throw new \InvalidArgumentException("Loại báo cáo không hợp lệ: {$reportType}");
         }
 
+        // Strict CRM 1:1 RBAC gate (single-project `taichinh`/`duan` validate on resolved project inside report builder).
+        $hasTargetProject = trim((string) ($params['project_code'] ?? $params['project_id'] ?? '')) !== '';
+        $deferToProjectGate = $hasTargetProject && in_array($normalized, ['taichinh', 'duan'], true);
+
+        if (! $deferToProjectGate && $normalized !== 'kpi' && ! BiFormattingHelper::canAccessBiReport($user, $normalized)) {
+            return [
+                '_error' => 'Tài khoản CRM của bạn chưa có quyền xem báo cáo này.',
+            ];
+        }
+
+        if (
+            $normalized === 'kpi'
+            && ! BiFormattingHelper::isAdminBypass($user)
+            && ! BiFormattingHelper::can($user, \App\Constants\Permissions::KPI_VIEW)
+            && method_exists($user, 'isCustomer')
+            && $user->isCustomer()
+        ) {
+            return [
+                '_error' => 'Tài khoản CRM của bạn chưa có quyền xem báo cáo KPI.',
+            ];
+        }
+
         return match ($normalized) {
             'taichinh' => $this->companyFinanceReport->build($user, $params),
             'dongtien' => $this->cashflowDebtReport->buildCashflow($user, $params),
@@ -159,6 +190,7 @@ class ZaloBiReportDispatcher
             'duan' => $this->projectBudgetEvmReport->build($user, $params),
             'kpi' => $this->kpiCostReport->buildKpi($user, $params),
             'chiphi' => $this->kpiCostReport->buildCost($user, $params),
+            'vanhanh' => $this->kpiCostReport->buildOperatingCost($user, $params),
         };
     }
 
@@ -257,6 +289,7 @@ class ZaloBiReportDispatcher
         return implode("\n", [
             '📊 Danh sách lệnh Báo cáo Power BI (/bc):',
             '• /bc taichinh [YYYY-MM | quy | nam] — Doanh thu, Chi phí, Lợi nhuận',
+            '• /bc vanhanh [YYYY-MM | quy | nam] — Chi phí vận hành công ty (OPEX, CAPEX, văn phòng)',
             '• /bc congno — Công nợ Phải thu KH & Phải trả Thầu phụ/NCC',
             '• /bc dongtien [thang | YYYY-MM] — Thu/Chi, Tồn quỹ & Xu hướng 6 tháng',
             '• /bc duan [mã_dự_án] — Tổng quan dự án hoặc Dự toán/EVM chi tiết',

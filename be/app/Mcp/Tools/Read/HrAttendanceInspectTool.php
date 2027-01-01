@@ -14,6 +14,7 @@ use App\Models\Attendance;
 use App\Models\Project;
 use App\Models\ShiftAssignment;
 use App\Services\AuthorizationService;
+use App\Services\ZaloBot\Reports\BiFormattingHelper;
 use Illuminate\JsonSchema\JsonSchemaTypeFactory;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
@@ -87,6 +88,30 @@ class HrAttendanceInspectTool extends Tool
         $workflowStatus = $request->get('workflow_status');
         $includeShifts = (bool) $request->get('include_shifts', true);
 
+        $hasGlobalHr = BiFormattingHelper::isAdminBypass($ctx->user)
+            || $authz->can($ctx->user, Permissions::HR_EMPLOYEE_VIEW, null);
+
+        $scopedProjectIds = null;
+        if (! $project instanceof Project && ! $hasGlobalHr) {
+            $uid = $ctx->user->id;
+            $assignedIds = Project::query()
+                ->where(function ($q) use ($uid): void {
+                    $q->where('customer_id', $uid)
+                        ->orWhere('project_manager_id', $uid)
+                        ->orWhere('supervisor_id', $uid)
+                        ->orWhereHas('personnel', fn ($pq) => $pq->where('user_id', $uid));
+                })
+                ->pluck('id')
+                ->map(static fn ($id): int => (int) $id)
+                ->all();
+
+            $scopedProjectIds = BiFormattingHelper::filterProjectIdsByPermissions(
+                $ctx->user,
+                $assignedIds,
+                [Permissions::ATTENDANCE_VIEW, Permissions::HR_EMPLOYEE_VIEW]
+            );
+        }
+
         $query = Attendance::query()
             ->with(['user', 'project:id,name,code', 'approver'])
             ->orderByDesc('work_date')
@@ -94,6 +119,15 @@ class HrAttendanceInspectTool extends Tool
 
         if ($project instanceof Project) {
             $query->where('project_id', $project->id);
+        } elseif ($scopedProjectIds !== null) {
+            if ($scopedProjectIds !== []) {
+                $query->where(function ($q) use ($scopedProjectIds, $ctx): void {
+                    $q->whereIn('project_id', $scopedProjectIds)
+                        ->orWhere('user_id', $ctx->user->id);
+                });
+            } else {
+                $query->where('user_id', $ctx->user->id);
+            }
         }
 
         if ($userId !== null && $userId > 0) {
@@ -161,6 +195,15 @@ class HrAttendanceInspectTool extends Tool
 
             if ($project instanceof Project) {
                 $shiftQuery->where('project_id', $project->id);
+            } elseif ($scopedProjectIds !== null) {
+                if ($scopedProjectIds !== []) {
+                    $shiftQuery->where(function ($q) use ($scopedProjectIds, $ctx): void {
+                        $q->whereIn('project_id', $scopedProjectIds)
+                            ->orWhere('user_id', $ctx->user->id);
+                    });
+                } else {
+                    $shiftQuery->where('user_id', $ctx->user->id);
+                }
             }
 
             if ($userId !== null && $userId > 0) {

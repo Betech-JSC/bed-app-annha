@@ -67,13 +67,24 @@ class ActivityLogQueryTool extends Tool
             }
         }
 
-        $canView = $authz->can($ctx->user, Permissions::SETTINGS_VIEW, $project)
-            || $authz->can($ctx->user, Permissions::REPORT_VIEW, $project)
-            || $authz->can($ctx->user, Permissions::LOG_VIEW, $project)
-            || ($project instanceof Project && $authz->can($ctx->user, Permissions::PROJECT_VIEW, $project));
+        // CRM 1:1 parity: global activity log strictly requires SETTINGS_MANAGE or SETTINGS_VIEW.
+        if ($project instanceof Project) {
+            $canView = $authz->can($ctx->user, Permissions::SETTINGS_MANAGE, $project)
+                || $authz->can($ctx->user, Permissions::SETTINGS_VIEW, $project)
+                || $authz->can($ctx->user, Permissions::REPORT_VIEW, $project)
+                || $authz->can($ctx->user, Permissions::LOG_VIEW, $project)
+                || $authz->can($ctx->user, Permissions::PROJECT_VIEW, $project);
+        } else {
+            $canView = $authz->can($ctx->user, Permissions::SETTINGS_MANAGE)
+                || $authz->can($ctx->user, Permissions::SETTINGS_VIEW);
+        }
 
         if (! $canView) {
-            return Response::error("Người dùng không có quyền xem nhật ký hoạt động ('settings.view', 'report.view' hoặc 'log.view').");
+            $msg = $project instanceof Project
+                ? "Người dùng không có quyền xem nhật ký hoạt động của dự án #{$project->id}."
+                : "Người dùng không có quyền xem nhật ký hệ thống toàn cục ('settings.manage' hoặc 'settings.view').";
+
+            return Response::error($msg);
         }
 
         $page = max(1, (int) $request->get('page', 1));

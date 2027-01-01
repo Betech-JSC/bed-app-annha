@@ -11,6 +11,7 @@ use App\Models\Cost;
 use App\Models\Project;
 use App\Models\Shareholder;
 use App\Models\User;
+use App\Services\CashflowAnalyticsService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -21,95 +22,160 @@ use Inertia\Inertia;
 class CrmOperationsController extends Controller
 {
     use CrmAuthorization;
+
+    protected CashflowAnalyticsService $cashflowService;
+
+    public function __construct(CashflowAnalyticsService $cashflowService)
+    {
+        $this->cashflowService = $cashflowService;
+    }
+
     // ================================================================
-    // DASHBOARD — Tổng hợp dòng tiền
+    // DASHBOARD — Tổng hợp dòng tiền (đồng bộ CashflowAnalyticsService — chỉ approved)
     // ================================================================
-    public function index()
+    public function index(Request $request)
     {
         $user = Auth::guard('admin')->user();
         $this->crmRequire($user, Permissions::OPERATIONS_DASHBOARD_VIEW);
-        // Nguồn vốn
-        $totalCapital = Shareholder::active()->sum('contributed_amount');
+
+        $range = (string) $request->get('range', 'all');
+        $includePayroll = $request->boolean('include_payroll', false);
+
+        return Inertia::render('Crm/Operations/Index', $this->buildOperationsPayload($range, $includePayroll, true));
+    }
+
+    /**
+     * Lightweight JSON endpoint for 30s auto-polling & range/toggle updates on /operations.
+     */
+    public function realtimeData(Request $request)
+    {
+        $user = Auth::guard('admin')->user();
+        $this->crmRequire($user, Permissions::OPERATIONS_DASHBOARD_VIEW);
+
+        $range = (string) $request->get('range', 'all');
+        $includePayroll = $request->boolean('include_payroll', false);
+
+        $payload = $this->buildOperationsPayload($range, $includePayroll, false);
+        $payload['updated_at'] = now()->toIso8601String();
+
+        return response()->json($payload);
+    }
+
+    private function buildOperationsPayload(string $range = 'all', bool $includePayroll = false, bool $includeStaticLists = true): array
+    {
+        $summary = $this->cashflowService->getFinancialSummary(null);
+
+        // Nguồn vốn (chỉ hiển thị KPI nguồn vốn, KHÔNG cộng vào dòng tiền thu KH)
+        $totalCapital = (float) (Shareholder::active()->sum('contributed_amount') ?: 0);
         $shareholderCount = Shareholder::active()->count();
 
         // Doanh thu dự án
-        $totalContractValue = Contract::sum('contract_value');
-        $completedProjectsValue = Contract::whereHas('project', fn($q) => $q->where('status', 'completed'))
-            ->sum('contract_value');
+        $totalContractValue = (float) (Contract::whereNotIn('status', ['rejected', 'cancelled'])->sum('contract_value') ?: 0);
+        $completedProjectsValue = (float) (Contract::whereNotIn('status', ['rejected', 'cancelled'])
+            ->whereHas('project', fn ($q) => $q->where('status', 'completed'))
+            ->sum('contract_value') ?: 0);
 
-        // Chi phí dự án
-        $totalProjectCosts = Cost::whereNotNull('project_id')->where('status', '!=', 'rejected')->sum('amount');
-
-        // Chi phí vận hành
-        $totalOperatingCosts = Cost::whereNull('project_id')->where('status', '!=', 'rejected')->sum('amount');
-        $costsByCategory = Cost::whereNull('project_id')
-            ->where('status', '!=', 'rejected')
-            ->selectRaw("COALESCE(expense_category, 'uncategorized') as cat, SUM(amount) as total")
-            ->groupBy('cat')
-            ->pluck('total', 'cat')
-            ->toArray();
+        // Chi phí phân tách chuẩn (CHỈ status = 'approved')
+        $totalProjectCosts = (float) $summary['projectCosts'];
+        $totalOperatingCosts = (float) $summary['operatingCosts'];
+        $totalPayrollCosts = (float) $summary['payrollCosts'];
+        $totalAssetPurchaseCosts = (float) $summary['assetPurchaseCosts'];
+        $warehouseInventoryCosts = (float) $summary['warehouseInventoryCosts'];
+        $costsByCategory = $this->cashflowService->getOperatingCostsByCategory();
+        $operatingCategoryMeta = $this->cashflowService->getOperatingCategoryMeta();
 
         // Tài sản
-        $totalAssetValue = Equipment::active()->sum('current_value');
+        $totalAssetValue = (float) (Equipment::active()->sum('current_value') ?: 0);
         $assetCount = Equipment::active()->count();
-        $totalDepreciation = Equipment::sum('accumulated_depreciation');
+        $totalDepreciation = (float) (Equipment::sum('accumulated_depreciation') ?: 0);
 
-        // Monthly trend (6 months)
+        // Monthly trend (6 months — chỉ approved, tách lương khỏi vận hành)
         $monthlyTrend = [];
         $now = Carbon::now();
         for ($i = 5; $i >= 0; $i--) {
             $month = $now->copy()->subMonths($i);
-            $start = $month->copy()->startOfMonth();
-            $end   = $month->copy()->endOfMonth();
+            $start = $month->copy()->startOfMonth()->toDateString();
+            $end   = $month->copy()->endOfMonth()->toDateString();
 
             $monthlyTrend[] = [
                 'month' => $month->format('m/Y'),
                 'label' => 'T' . $month->format('m'),
-                'project_costs' => Cost::whereNotNull('project_id')
-                    ->where('status', '!=', 'rejected')
+                'project_costs' => (float) (Cost::whereNotNull('project_id')
+                    ->where('status', 'approved')
                     ->whereBetween('cost_date', [$start, $end])
-                    ->sum('amount') ?: 0,
-                'operating_costs' => Cost::whereNull('project_id')
-                    ->where('status', '!=', 'rejected')
+                    ->sum('amount') ?: 0),
+                'operating_costs' => (float) (Cost::whereNull('project_id')
+                    ->where('status', 'approved')
+                    ->whereNull('payroll_id')
+                    ->whereNull('equipment_purchase_id')
+                    ->whereNull('equipment_id')
+                    ->where(fn ($q) => $q->whereNull('expense_category')->orWhereNotIn('expense_category', ['payroll', 'capex']))
                     ->whereBetween('cost_date', [$start, $end])
-                    ->sum('amount') ?: 0,
+                    ->sum('amount') ?: 0),
+                'payroll_costs' => (float) (Cost::whereNull('project_id')
+                    ->where('status', 'approved')
+                    ->where(fn ($q) => $q->whereNotNull('payroll_id')->orWhere('expense_category', 'payroll'))
+                    ->whereBetween('cost_date', [$start, $end])
+                    ->sum('amount') ?: 0),
             ];
         }
 
-        // Shareholders
-        $shareholders = Shareholder::active()
-            ->orderByDesc('contributed_amount')
-            ->get();
+        // Biểu đồ 3 (Ảnh 5) & Biểu đồ 4 (Ảnh 6)
+        $operatingCostMonthly = $this->cashflowService->getMonthlyOperatingCostsChart($includePayroll, 12);
+        $dailyNetCashflow = $this->cashflowService->getDailyNetCashflowChart($range);
 
-        // Tài sản summary
-        $assetsByCategory = Equipment::active()
-            ->selectRaw('category, COUNT(*) as cnt, SUM(current_value) as total_value')
-            ->groupBy('category')
-            ->get();
-
-        $assetsByStatus = Equipment::selectRaw('status, COUNT(*) as cnt')
-            ->groupBy('status')
-            ->pluck('cnt', 'status')
-            ->toArray();
-
-        return Inertia::render('Crm/Operations/Index', [
+        $data = [
             'stats' => [
-                'totalCapital'          => $totalCapital,
-                'shareholderCount'      => $shareholderCount,
-                'totalContractValue'    => $totalContractValue,
-                'completedProjectsValue' => $completedProjectsValue,
-                'totalProjectCosts'     => $totalProjectCosts,
-                'totalOperatingCosts'   => $totalOperatingCosts,
-                'totalAssetValue'       => $totalAssetValue,
-                'assetCount'            => $assetCount,
-                'totalDepreciation'     => $totalDepreciation,
-                'costsByCategory'       => $costsByCategory,
+                'totalCapital'            => $totalCapital,
+                'shareholderCount'        => $shareholderCount,
+                'totalContractValue'      => $totalContractValue,
+                'validContractTotal'      => (float) $summary['validContractTotal'],
+                'completedProjectsValue'  => $completedProjectsValue,
+                'paidPayments'            => (float) $summary['paidPayments'],
+                'totalReceivables'        => (float) $summary['totalReceivables'],
+                'totalPayables'           => (float) $summary['totalPayables'],
+                'expectedProfit'          => (float) $summary['expectedProfit'],
+                'expectedProfitMargin'    => (float) $summary['expectedProfitMargin'],
+                'totalProjectCosts'       => $totalProjectCosts,
+                'totalOperatingCosts'     => $totalOperatingCosts,
+                'payrollCosts'            => $totalPayrollCosts,
+                'assetPurchaseCosts'      => $totalAssetPurchaseCosts,
+                'warehouseInventoryCosts' => $warehouseInventoryCosts,
+                'companyNetCashFlow'      => (float) $summary['companyNetCashFlow'],
+                'totalAssetValue'         => $totalAssetValue,
+                'assetCount'              => $assetCount,
+                'totalDepreciation'       => $totalDepreciation,
+                'costsByCategory'         => $costsByCategory,
             ],
-            'monthlyTrend'     => $monthlyTrend,
-            'shareholders'     => $shareholders,
-            'assetsByCategory' => $assetsByCategory,
-            'assetsByStatus'   => $assetsByStatus,
-        ]);
+            'monthlyTrend'          => $monthlyTrend,
+            'operatingCostMonthly'  => $operatingCostMonthly,
+            'dailyNetCashflow'      => $dailyNetCashflow,
+            'operatingCategoryMeta' => $operatingCategoryMeta,
+            'filters' => [
+                'range' => in_array($range, ['1m', '3m', 'all'], true) ? $range : 'all',
+                'include_payroll' => $includePayroll,
+            ],
+        ];
+
+        if ($includeStaticLists) {
+            // Shareholders
+            $data['shareholders'] = Shareholder::active()
+                ->orderByDesc('contributed_amount')
+                ->get();
+
+            // Tài sản summary
+            $data['assetsByCategory'] = Equipment::active()
+                ->selectRaw('category, COUNT(*) as cnt, SUM(current_value) as total_value')
+                ->groupBy('category')
+                ->get();
+
+            $data['assetsByStatus'] = Equipment::selectRaw('status, COUNT(*) as cnt')
+                ->groupBy('status')
+                ->pluck('cnt', 'status')
+                ->toArray();
+        }
+
+        return $data;
     }
 
     // ================================================================

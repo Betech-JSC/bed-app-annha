@@ -201,6 +201,11 @@ class ZaloIntentRouterService
         'so quy',
         'co dong',
         'chi phi cong ty',
+        'chi phi van hanh',
+        'chi phi van phong',
+        'van hanh',
+        'opex',
+        'capex',
         'so chi phi',
         'chi phi phat sinh',
         'hoa don',
@@ -451,9 +456,10 @@ class ZaloIntentRouterService
             allowedTools: self::REPORT_ANALYTICS_TOOLS,
             skillTags: ['report', 'analytics', 'finance', 'chart'],
             extraSystemHint: 'CHẾ ĐỘ BÁO CÁO POWER BI & PHÂN TÍCH ĐIỀU HÀNH (Executive BI + CFO Commentary — BẮT BUỘC): '
-                .'(1) BẮT BUỘC gọi công cụ `zalo_render_bi_dashboard` (ưu tiên chế độ preset `report_type` = taichinh|congno|dongtien|duan|kpi|chiphi khi khớp nhóm báo cáo để lấy số liệu DB trực tiếp chính xác 100%; dùng `custom_spec` với `waterfall` cho cầu lợi nhuận dự án/P&L, `bullet` cho KPI/dự toán, `donut_kpi` cho cơ cấu chi phí, `combo` cho xu hướng, `horizontal_bar` cho xếp hạng Top, kèm `kpis`, `callout`, `table` cho yêu cầu tùy chỉnh). '
-                .'(2) Sau khi tạo ảnh Power BI (chú thích ảnh chỉ 1 dòng ngắn gọn), BẮT BUỘC viết tin nhắn PHÂN TÍCH & NHẬN XÉT NGHIỆP VỤ điều hành bên dưới (văn bản thuần, KHÔNG dùng bảng Markdown, <= 1.200 ký tự) gồm 4 phần súc tích: 📌 Điểm nhấn chính, 📊 Phân tích trọng tâm (2–3 ý chính), ⚠️ Cảnh báo rủi ro, 🎯 Đề xuất hành động. '
-                .'(3) TUYỆT ĐỐI KHÔNG lặp lại nguyên văn dòng tiêu đề/chú thích ảnh làm toàn bộ tin nhắn văn bản.',
+                .'(1) BẮT BUỘC gọi công cụ `zalo_render_bi_dashboard` (ưu tiên chế độ preset `report_type` = taichinh|congno|dongtien|duan|kpi|chiphi|vanhanh khi khớp nhóm báo cáo để lấy số liệu DB trực tiếp chính xác 100%; dùng `custom_spec` với `waterfall` cho cầu lợi nhuận dự án/P&L, `bullet` cho KPI/dự toán, `donut_kpi` cho cơ cấu chi phí, `combo` cho xu hướng, `horizontal_bar` cho xếp hạng Top, kèm `kpis`, `callout`, `table` cho yêu cầu tùy chỉnh). '
+                .'(2) QUY TẮC BẮT BUỘC PHÂN BIỆT CHI PHÍ VẬN HÀNH VS CHI PHÍ DỰ ÁN: khi người dùng hỏi "chi phí vận hành" / "báo cáo chi phí vận hành" / "chi phí công ty" / "OPEX" / "CAPEX" / "chi phí văn phòng" → BẮT BUỘC gọi `zalo_render_bi_dashboard(report_type="vanhanh")` hoặc `finance_ledger_inspect(section="company_costs")` (chỉ lấy `project_id IS NULL`), TUYỆT ĐỐI CẤM gọi sang chi phí dự án (`section="costs"` hoặc `chiphi` với `scope="project"`). '
+                .'(3) Sau khi tạo ảnh Power BI (chú thích ảnh chỉ 1 dòng ngắn gọn), BẮT BUỘC viết tin nhắn PHÂN TÍCH & NHẬN XÉT NGHIỆP VỤ điều hành bên dưới (văn bản thuần, KHÔNG dùng bảng Markdown, <= 1.200 ký tự) gồm 4 phần súc tích: 📌 Điểm nhấn chính, 📊 Phân tích trọng tâm (2–3 ý chính), ⚠️ Cảnh báo rủi ro, 🎯 Đề xuất hành động. '
+                .'(4) TUYỆT ĐỐI KHÔNG lặp lại nguyên văn dòng tiêu đề/chú thích ảnh làm toàn bộ tin nhắn văn bản.',
         );
     }
 

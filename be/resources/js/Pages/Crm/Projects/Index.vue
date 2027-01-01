@@ -19,12 +19,20 @@
   </div>
 
   <!-- Charts (Hidden for Client) -->
-  <ProjectOverviewCharts
-    v-if="!isClient"
-    :charts="stats.charts"
-    @filter-status="toggleStatusFilter"
-    @open-project="goToDetail"
-  />
+  <div v-if="!isClient" class="space-y-6 mb-6">
+    <ProjectCashflowDualChart
+      :data="projectCashflowDual || {}"
+      title="Dòng tiền dự án theo tháng (Toàn công ty)"
+    />
+    <ProjectOverviewComparisonChart
+      :data="perProjectOverview || {}"
+    />
+    <ProjectOverviewCharts
+      :charts="stats.charts"
+      @filter-status="toggleStatusFilter"
+      @open-project="goToDetail"
+    />
+  </div>
 
   <!-- Filters + Table -->
   <div v-if="!singleProject" class="crm-content-card">
@@ -358,6 +366,8 @@ import CrmLayout from '@/Layouts/CrmLayout.vue'
 import PageHeader from '@/Components/Crm/PageHeader.vue'
 import StatCard from '@/Components/Crm/StatCard.vue'
 import ProjectOverviewCharts from './ProjectOverviewCharts.vue'
+import ProjectCashflowDualChart from '@/Components/Crm/Charts/ProjectCashflowDualChart.vue'
+import ProjectOverviewComparisonChart from '@/Components/Crm/Charts/ProjectOverviewComparisonChart.vue'
 import {
   PlusOutlined, EyeOutlined, EditOutlined, DeleteOutlined,
   ProjectOutlined, CalendarOutlined, UserOutlined, WalletOutlined,
@@ -374,6 +384,14 @@ const props = defineProps({
   filters: Object,
   users: Array,
   customers: Array,
+  projectCashflowDual: {
+    type: Object,
+    default: () => ({}),
+  },
+  perProjectOverview: {
+    type: Object,
+    default: () => ({}),
+  },
 })
 
 const page = usePage()

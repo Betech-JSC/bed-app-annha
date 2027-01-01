@@ -57,11 +57,15 @@
           <a-select-option value="approved">Đã thanh toán</a-select-option>
           <a-select-option value="rejected">Từ chối</a-select-option>
         </a-select>
-        <a-select v-model:value="localFilters.expense_category" style="width: 170px;" size="large" @change="applyFilters" placeholder="Phân loại" allow-clear>
-          <a-select-option value="">Tất cả loại</a-select-option>
-          <a-select-option value="capex">CAPEX</a-select-option>
-          <a-select-option value="opex">OPEX</a-select-option>
-          <a-select-option value="payroll">Lương</a-select-option>
+        <a-select v-model:value="localFilters.expense_category" style="width: 220px;" size="large" @change="applyFilters" placeholder="Nhóm chi phí" allow-clear>
+          <a-select-option value="">Tất cả nhóm chi phí</a-select-option>
+          <a-select-option v-for="cat in allOperatingCategories" :key="cat.key" :value="cat.key">
+            <span class="inline-flex items-center gap-2">
+              <span class="w-2.5 h-2.5 rounded-full inline-block flex-shrink-0" :style="{ backgroundColor: cat.color }"></span>
+              <span>{{ cat.label }}</span>
+              <span v-if="!cat.active" class="text-[11px] text-gray-400">(Ngừng dùng)</span>
+            </span>
+          </a-select-option>
         </a-select>
         <a-date-picker v-model:value="filterStartDate" placeholder="Từ ngày" size="large" format="DD/MM/YYYY" @change="applyFilters" />
         <a-date-picker v-model:value="filterEndDate" placeholder="Đến ngày" size="large" format="DD/MM/YYYY" @change="applyFilters" />
@@ -87,16 +91,19 @@
           </div>
         </template>
         <template v-if="column.dataIndex === 'expense_category'">
-          <span v-if="record.expense_category === 'capex'" class="crm-tag crm-tag--completed">CAPEX</span>
-          <span v-else-if="record.expense_category === 'opex'" class="crm-tag crm-tag--pending">OPEX</span>
-          <span v-else-if="record.expense_category === 'payroll'" class="crm-tag crm-tag--active">Lương</span>
-          <span v-else class="text-gray-400 text-xs">—</span>
-        </template>
-        <template v-if="column.dataIndex === 'cost_group'">
-          <span v-if="record.cost_group" class="font-medium text-gray-700 text-xs bg-gray-50 border border-gray-100 rounded-lg px-2 py-0.5">
-            {{ record.cost_group.name }}
+          <span
+            v-if="record.expense_category"
+            class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border"
+            :style="{
+              backgroundColor: `${getCategoryColor(record.expense_category)}18`,
+              color: getCategoryColor(record.expense_category),
+              borderColor: `${getCategoryColor(record.expense_category)}40`,
+            }"
+          >
+            <span class="w-1.5 h-1.5 rounded-full flex-shrink-0" :style="{ backgroundColor: getCategoryColor(record.expense_category) }"></span>
+            {{ getCategoryLabel(record.expense_category) }}
           </span>
-          <span v-else class="text-gray-300 italic text-xs">—</span>
+          <span v-else class="text-gray-400 text-xs">—</span>
         </template>
         <template v-if="column.dataIndex === 'amount'">
           <span class="font-bold text-sm" style="color: var(--crm-primary);">{{ fmtCurrency(record.amount) }}</span>
@@ -228,11 +235,20 @@
             <div class="text-sm font-medium">{{ selectedCost.creator?.name || '—' }}</div>
           </div>
           <div class="p-3 border border-gray-100 rounded-xl">
-            <div class="text-xs text-gray-400 mb-1">Phân loại</div>
+            <div class="text-xs text-gray-400 mb-1">Nhóm chi phí</div>
             <div class="text-sm font-medium">
-              <span v-if="selectedCost.expense_category === 'capex'">CAPEX — Tài sản</span>
-              <span v-else-if="selectedCost.expense_category === 'opex'">OPEX — Vận hành</span>
-              <span v-else-if="selectedCost.expense_category === 'payroll'">Lương, thưởng</span>
+              <span
+                v-if="selectedCost.expense_category"
+                class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border"
+                :style="{
+                  backgroundColor: `${getCategoryColor(selectedCost.expense_category)}18`,
+                  color: getCategoryColor(selectedCost.expense_category),
+                  borderColor: `${getCategoryColor(selectedCost.expense_category)}40`,
+                }"
+              >
+                <span class="w-1.5 h-1.5 rounded-full flex-shrink-0" :style="{ backgroundColor: getCategoryColor(selectedCost.expense_category) }"></span>
+                {{ getCategoryLabel(selectedCost.expense_category) }}
+              </span>
               <span v-else>Khác</span>
             </div>
           </div>
@@ -436,24 +452,18 @@
           <a-date-picker v-model:value="formDate" style="width: 100%;" size="large" format="DD/MM/YYYY" />
         </div>
       </div>
-      <div class="grid grid-cols-2 gap-4">
-        <div>
-          <label class="block text-sm font-medium text-gray-700 mb-1">Nhóm chi phí</label>
-          <a-select v-model:value="form.cost_group_id" style="width: 100%;" size="large" placeholder="Chọn nhóm..." show-search option-filter-prop="label" allow-clear @change="handleCostGroupChange">
-            <a-select-option v-for="g in costGroups" :key="g.id" :value="g.id" :label="g.name">
-              {{ g.name }} <span v-if="g.expense_category" class="text-gray-400 text-xs font-normal">({{ g.expense_category.toUpperCase() }})</span>
-            </a-select-option>
-          </a-select>
-        </div>
-        <div>
-          <label class="block text-sm font-medium text-gray-700 mb-1">Phân loại phí <span class="text-red-500">*</span></label>
-          <a-select v-model:value="form.expense_category" style="width: 100%;" size="large" placeholder="Phân loại" allow-clear>
-            <a-select-option value="capex">CAPEX — Mua sắm tài sản</a-select-option>
-            <a-select-option value="opex">OPEX — Vận hành (điện, nước, mặt bằng)</a-select-option>
-            <a-select-option value="payroll">Lương, thưởng, bảo hiểm</a-select-option>
-          </a-select>
-          <div v-if="form.errors?.expense_category" class="text-red-500 text-xs mt-1">{{ form.errors.expense_category }}</div>
-        </div>
+      <div>
+        <label class="block text-sm font-medium text-gray-700 mb-1">Nhóm chi phí <span class="text-red-500">*</span></label>
+        <a-select v-model:value="form.expense_category" style="width: 100%;" size="large" placeholder="Chọn nhóm chi phí vận hành..." allow-clear>
+          <a-select-option v-for="cat in modalCategoryOptions" :key="cat.key" :value="cat.key">
+            <span class="inline-flex items-center gap-2">
+              <span class="w-2.5 h-2.5 rounded-full inline-block flex-shrink-0" :style="{ backgroundColor: cat.color }"></span>
+              <span>{{ cat.label }}</span>
+              <span v-if="!cat.active" class="text-xs text-gray-400">(Đã tạm ngưng)</span>
+            </span>
+          </a-select-option>
+        </a-select>
+        <div v-if="form.errors?.expense_category" class="text-red-500 text-xs mt-1">{{ form.errors.expense_category }}</div>
       </div>
 
       <div class="grid grid-cols-2 gap-4">
@@ -713,9 +723,46 @@ const props = defineProps({
   stats: Object,
   charts: Object,
   costGroups: Array,
+  operatingCostCategories: {
+    type: Object,
+    default: () => ({ active: [], all: [], labelMap: {}, colorMap: {} }),
+  },
   suppliers: Array,
   filters: Object,
 })
+
+const activeOperatingCategories = computed(() =>
+  (props.operatingCostCategories?.active || []).filter(c => c.key !== 'payroll')
+)
+
+const allOperatingCategories = computed(() =>
+  (props.operatingCostCategories?.all || []).filter(c => c.key !== 'payroll')
+)
+
+const modalCategoryOptions = computed(() => {
+  const list = [...activeOperatingCategories.value]
+  const currentKey = form.expense_category
+  if (currentKey && currentKey !== 'payroll' && !list.some(c => c.key === currentKey)) {
+    const existing = allOperatingCategories.value.find(c => c.key === currentKey)
+    list.push(existing || {
+      key: currentKey,
+      label: getCategoryLabel(currentKey),
+      color: getCategoryColor(currentKey),
+      active: false,
+    })
+  }
+  return list
+})
+
+const getCategoryLabel = (key) => {
+  if (!key) return '—'
+  return props.operatingCostCategories?.labelMap?.[key] || key.toUpperCase()
+}
+
+const getCategoryColor = (key) => {
+  if (!key) return '#6B7280'
+  return props.operatingCostCategories?.colorMap?.[key] || '#6B7280'
+}
 
 const user = computed(() => usePage().props.auth.user)
 const can = (permission) => user.value?.super_admin || (user.value?.permissions || []).includes(permission)
@@ -821,13 +868,12 @@ const statusChartData = computed(() => ({
 // TABLE
 // ============================================================
 const columns = [
-  { title: 'Tên chi phí', dataIndex: 'name', key: 'name', width: 260 },
-  { title: 'Nhóm chi phí', dataIndex: 'cost_group', key: 'cost_group', width: 160 },
-  { title: 'Phân loại', dataIndex: 'expense_category', key: 'expense_category', width: 140 },
-  { title: 'Số tiền', dataIndex: 'amount', key: 'amount', width: 140, align: 'right' },
+  { title: 'Tên chi phí', dataIndex: 'name', key: 'name', width: 280 },
+  { title: 'Nhóm chi phí', dataIndex: 'expense_category', key: 'expense_category', width: 210 },
+  { title: 'Số tiền', dataIndex: 'amount', key: 'amount', width: 150, align: 'right' },
   { title: 'Ngày', dataIndex: 'cost_date', key: 'cost_date', width: 110 },
-  { title: 'Trạng thái', dataIndex: 'status', key: 'status', width: 120 },
-  { title: 'Người tạo', dataIndex: 'creator', key: 'creator', width: 130 },
+  { title: 'Trạng thái', dataIndex: 'status', key: 'status', width: 130 },
+  { title: 'Người tạo', dataIndex: 'creator', key: 'creator', width: 140 },
   { title: '', dataIndex: 'actions', key: 'actions', width: 200, fixed: 'right' },
 ]
 
@@ -981,7 +1027,6 @@ const rejectCost = (id) => {
 const form = useForm({
   name: '',
   amount: 0,
-  cost_group_id: null,
   expense_category: null,
   cost_date: '',
   description: '',
@@ -989,14 +1034,6 @@ const form = useForm({
   unit: '',
   attachment_ids: [],
 })
-
-const handleCostGroupChange = (val) => {
-  if (!val) return
-  const group = props.costGroups.find(g => g.id === val)
-  if (group && group.expense_category) {
-    form.expense_category = group.expense_category
-  }
-}
 
 const fileList = ref([])
 
@@ -1021,8 +1058,7 @@ const showCreateModal = () => {
   // Explicitly clear everything to prevent state retention
   form.name = ''
   form.amount = 0
-  form.cost_group_id = null
-  form.expense_category = null
+  form.expense_category = activeOperatingCategories.value[0]?.key || null
   form.cost_date = ''
   form.description = ''
   form.quantity = null
@@ -1039,7 +1075,6 @@ const showEditModal = (record) => {
   editingCost.value = record
   form.name = record.name
   form.amount = parseFloat(record.amount)
-  form.cost_group_id = record.cost_group_id
   form.expense_category = record.expense_category
   form.description = record.description || ''
   form.quantity = record.quantity ? parseFloat(record.quantity) : null
@@ -1114,7 +1149,7 @@ const saveForm = () => {
     return
   }
   if (!form.expense_category) {
-    message.error('Vui lòng chọn phân loại phí')
+    message.error('Vui lòng chọn nhóm chi phí')
     return
   }
 
@@ -1130,7 +1165,6 @@ const saveForm = () => {
   const payload = {
     name: form.name,
     amount: form.amount || 0,
-    cost_group_id: form.cost_group_id || null,
     expense_category: form.expense_category,
     cost_date: form.cost_date,
     description: form.description || '',

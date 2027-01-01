@@ -8,17 +8,55 @@ use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\Rule;
 
 use App\Constants\Permissions;
 use App\Services\AuthorizationService;
+use App\Services\OperatingCostCategoryService;
 
 class CompanyCostController extends Controller
 {
     protected $authService;
+    protected OperatingCostCategoryService $operatingCostCategoryService;
 
-    public function __construct(\App\Services\AuthorizationService $authService)
-    {
+    public function __construct(
+        \App\Services\AuthorizationService $authService,
+        OperatingCostCategoryService $operatingCostCategoryService
+    ) {
         $this->authService = $authService;
+        $this->operatingCostCategoryService = $operatingCostCategoryService;
+    }
+
+    /**
+     * Base query cho chi phí công ty (loại bỏ toàn bộ phiếu Lương đã tách sang Nhân sự).
+     */
+    private function operatingCompanyCostsQuery()
+    {
+        return Cost::operatingCompanyCosts();
+    }
+
+    /**
+     * Danh sách danh mục loại chi phí vận hành công ty (từ Settings).
+     */
+    public function categories(Request $request)
+    {
+        $user = Auth::user();
+        if (!$this->authService->can($user, Permissions::COMPANY_COST_VIEW)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Bạn không có quyền xem danh mục chi phí công ty.',
+            ], 403);
+        }
+
+        return response()->json([
+            'success' => true,
+            'data' => [
+                'active' => $this->operatingCostCategoryService->active(),
+                'all' => $this->operatingCostCategoryService->all(),
+                'label_map' => $this->operatingCostCategoryService->labelMap(),
+                'color_map' => $this->operatingCostCategoryService->colorMap(),
+            ],
+        ]);
     }
     /**
      * Display a listing of company costs.
@@ -33,7 +71,7 @@ class CompanyCostController extends Controller
             ], 403);
         }
 
-        $query = Cost::companyCosts()
+        $query = $this->operatingCompanyCostsQuery()
             ->with(['creator', 'managementApprover', 'accountantApprover', 'costGroup', 'attachments', 'supplier', 'inputInvoice'])
             ->orderBy('cost_date', 'desc');
 
@@ -88,14 +126,13 @@ class CompanyCostController extends Controller
         $validator = Validator::make($request->all(), [
             'name' => 'required|string|max:255',
             'amount' => 'required|numeric|min:0',
-            'expense_category' => 'required|in:capex,opex,payroll',
+            'expense_category' => ['required', 'string', Rule::in($this->operatingCostCategoryService->activeKeys())],
             'cost_date' => 'required|date',
             'description' => 'nullable|string',
             'quantity' => 'nullable|numeric|min:0',
             'unit' => 'nullable|string|max:50',
             'supplier_id' => 'nullable|exists:suppliers,id',
             'input_invoice_id' => 'nullable|exists:input_invoices,id',
-            'cost_group_id' => 'nullable|exists:cost_groups,id',
             'attachment_ids' => 'nullable|array',
             'attachment_ids.*' => 'exists:attachments,id',
         ]);
@@ -113,7 +150,7 @@ class CompanyCostController extends Controller
             'name' => $request->name,
             'amount' => $request->amount,
             'expense_category' => $request->expense_category,
-            'cost_group_id' => $request->cost_group_id,
+            'cost_group_id' => null,
             'cost_date' => $request->cost_date,
             'description' => $request->description,
             'quantity' => $request->quantity,
@@ -158,7 +195,7 @@ class CompanyCostController extends Controller
             ], 403);
         }
 
-        $cost = Cost::companyCosts()
+        $cost = $this->operatingCompanyCostsQuery()
             ->with(['creator', 'managementApprover', 'accountantApprover', 'costGroup', 'attachments', 'supplier', 'inputInvoice'])
             ->findOrFail($id);
 
@@ -181,7 +218,7 @@ class CompanyCostController extends Controller
             ], 403);
         }
 
-        $cost = Cost::companyCosts()->findOrFail($id);
+        $cost = $this->operatingCompanyCostsQuery()->findOrFail($id);
 
         // Only allow editing if status is draft or rejected
         if (!in_array($cost->status, ['draft', 'rejected'])) {
@@ -191,17 +228,25 @@ class CompanyCostController extends Controller
             ], 403);
         }
 
+        $allowedCategoryKeys = $this->operatingCostCategoryService->activeKeys();
+        if (
+            $cost->expense_category
+            && $cost->expense_category !== 'payroll'
+            && !in_array($cost->expense_category, $allowedCategoryKeys, true)
+        ) {
+            $allowedCategoryKeys[] = $cost->expense_category;
+        }
+
         $validator = Validator::make($request->all(), [
             'name' => 'sometimes|required|string|max:255',
             'amount' => 'sometimes|required|numeric|min:0',
-            'expense_category' => 'sometimes|required|in:capex,opex,payroll',
+            'expense_category' => ['sometimes', 'required', 'string', Rule::in($allowedCategoryKeys)],
             'cost_date' => 'sometimes|required|date',
             'description' => 'nullable|string',
             'quantity' => 'nullable|numeric|min:0',
             'unit' => 'nullable|string|max:50',
             'supplier_id' => 'nullable|exists:suppliers,id',
             'input_invoice_id' => 'nullable|exists:input_invoices,id',
-            'cost_group_id' => 'nullable|exists:cost_groups,id',
             'attachment_ids' => 'nullable|array',
             'attachment_ids.*' => 'exists:attachments,id',
         ]);
@@ -214,18 +259,20 @@ class CompanyCostController extends Controller
             ], 422);
         }
 
-        $cost->update($request->only([
+        $updateData = $request->only([
             'name',
             'amount',
             'expense_category',
-            'cost_group_id',
             'cost_date',
             'description',
             'quantity',
             'unit',
             'supplier_id',
             'input_invoice_id',
-        ]));
+        ]);
+        $updateData['cost_group_id'] = null;
+
+        $cost->update($updateData);
 
         // Update attachments if provided
         if ($request->has('attachment_ids')) {
@@ -271,7 +318,7 @@ class CompanyCostController extends Controller
             ], 403);
         }
 
-        $cost = Cost::companyCosts()->findOrFail($id);
+        $cost = $this->operatingCompanyCostsQuery()->findOrFail($id);
 
         // Only allow deleting if status is draft, rejected, or approved
         if (!in_array($cost->status, ['draft', 'rejected', 'approved'])) {
@@ -302,7 +349,7 @@ class CompanyCostController extends Controller
             ], 403);
         }
 
-        $cost = Cost::companyCosts()->findOrFail($id);
+        $cost = $this->operatingCompanyCostsQuery()->findOrFail($id);
 
         if (!$cost->submitForManagementApproval()) {
             return response()->json([
@@ -323,7 +370,7 @@ class CompanyCostController extends Controller
      */
     public function approveByManagement($id)
     {
-        $cost = Cost::companyCosts()->findOrFail($id);
+        $cost = $this->operatingCompanyCostsQuery()->findOrFail($id);
         $user = Auth::user();
 
         // RBAC check: only users with company_cost.approve.management can approve
@@ -353,7 +400,7 @@ class CompanyCostController extends Controller
      */
     public function approveByAccountant(Request $request, $id)
     {
-        $cost = Cost::companyCosts()->findOrFail($id);
+        $cost = $this->operatingCompanyCostsQuery()->findOrFail($id);
         $user = Auth::user();
 
         // RBAC check: only users with company_cost.approve.accountant can approve
@@ -419,7 +466,7 @@ class CompanyCostController extends Controller
             ], 422);
         }
 
-        $cost = Cost::companyCosts()->findOrFail($id);
+        $cost = $this->operatingCompanyCostsQuery()->findOrFail($id);
         $user = Auth::user();
 
         if ($cost->status === 'pending_management_approval') {
@@ -462,7 +509,7 @@ class CompanyCostController extends Controller
      */
     public function summary(Request $request)
     {
-        $query = Cost::companyCosts();
+        $query = $this->operatingCompanyCostsQuery();
 
         // Filter by date range if provided
         if ($request->has('start_date')) {
@@ -487,6 +534,8 @@ class CompanyCostController extends Controller
                 ->map(function ($item) {
                     return [
                         'expense_category' => $item->expense_category,
+                        'label' => $this->operatingCostCategoryService->labelFor($item->expense_category),
+                        'color' => $this->operatingCostCategoryService->colorFor($item->expense_category),
                         'total' => $item->total,
                     ];
                 }),

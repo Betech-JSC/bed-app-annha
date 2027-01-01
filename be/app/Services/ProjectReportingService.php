@@ -64,9 +64,12 @@ class ProjectReportingService
                 + (float) \App\Models\AdditionalCost::whereIn('status', ['approved', 'confirmed', 'customer_paid'])
                     ->whereIn('project_id', $projectIds)
                     ->sum('amount'),
-            'total_revenue_collected' => (float) ProjectPayment::where('status', 'paid')
+            'total_revenue_collected' => (float) (ProjectPayment::whereIn('status', ['paid', 'confirmed'])
                 ->whereIn('project_id', $projectIds)
-                ->sum('amount'),
+                ->sum(DB::raw('COALESCE(NULLIF(actual_amount, 0), amount)')) ?: 0)
+                + (float) (\App\Models\AdditionalCost::where('status', 'confirmed')
+                    ->whereIn('project_id', $projectIds)
+                    ->sum(DB::raw('COALESCE(NULLIF(actual_amount, 0), amount)')) ?: 0),
             'total_costs' => (float) Cost::where('status', 'approved')
                 ->whereIn('project_id', $projectIds)
                 ->sum('amount'),
@@ -92,15 +95,17 @@ class ProjectReportingService
             ->groupBy('project_id')->selectRaw('project_id, SUM(contract_value) as total')->pluck('total', 'project_id');
         $additional = \App\Models\AdditionalCost::whereIn('status', ['approved', 'confirmed', 'customer_paid'])->whereIn('project_id', $ids)
             ->groupBy('project_id')->selectRaw('project_id, SUM(amount) as total')->pluck('total', 'project_id');
-        $paid = ProjectPayment::where('status', 'paid')->whereIn('project_id', $ids)
-            ->groupBy('project_id')->selectRaw('project_id, SUM(amount) as total')->pluck('total', 'project_id');
+        $paid = ProjectPayment::whereIn('status', ['paid', 'confirmed'])->whereIn('project_id', $ids)
+            ->groupBy('project_id')->selectRaw('project_id, SUM(COALESCE(NULLIF(actual_amount, 0), amount)) as total')->pluck('total', 'project_id');
+        $paidAdditional = \App\Models\AdditionalCost::where('status', 'confirmed')->whereIn('project_id', $ids)
+            ->groupBy('project_id')->selectRaw('project_id, SUM(COALESCE(NULLIF(actual_amount, 0), amount)) as total')->pluck('total', 'project_id');
         $progress = \App\Models\ProjectProgress::whereIn('project_id', $ids)->pluck('overall_percentage', 'project_id');
 
         $label = fn($p) => $p->name ?: $p->code;
         $byValue = $projects->map(fn($p) => [
             'id' => $p->id, 'label' => $label($p),
             'quote' => (float) ($contracts[$p->id] ?? 0) + (float) ($additional[$p->id] ?? 0),
-            'paid' => (float) ($paid[$p->id] ?? 0),
+            'paid' => (float) ($paid[$p->id] ?? 0) + (float) ($paidAdditional[$p->id] ?? 0),
         ])->filter(fn($r) => $r['quote'] > 0 || $r['paid'] > 0)->sortByDesc('quote')->take(8)->values();
         $byProgress = $projects->where('status', 'in_progress')->map(fn($p) => [
             'id' => $p->id, 'label' => $label($p), 'percent' => round((float) ($progress[$p->id] ?? 0), 1),
@@ -246,7 +251,7 @@ class ProjectReportingService
     {
         // 1. Subcontractor Debts
         $subcontractorDebts = $project->subcontractors->map(function ($sub) {
-            $totalPaid = $sub->payments()->where('status', 'paid')->sum('amount');
+            $totalPaid = $sub->payments()->whereIn('status', ['paid', 'accountant_confirmed'])->sum('amount');
             return [
                 'subcontractor' => [
                     'id' => $sub->id,
@@ -405,10 +410,14 @@ class ProjectReportingService
             $monthStart = $current->copy()->startOfMonth();
             $monthEnd = $current->copy()->endOfMonth();
 
-            $monthRevenue = ProjectPayment::where('project_id', $project->id)
+            $monthRevenue = (float) (ProjectPayment::where('project_id', $project->id)
                 ->whereBetween('paid_date', [$monthStart, $monthEnd])
-                ->where('status', 'paid')
-                ->sum('amount');
+                ->whereIn('status', ['paid', 'confirmed'])
+                ->sum(DB::raw('COALESCE(NULLIF(actual_amount, 0), amount)')) ?: 0)
+                + (float) (\App\Models\AdditionalCost::where('project_id', $project->id)
+                    ->whereBetween('paid_date', [$monthStart, $monthEnd])
+                    ->where('status', 'confirmed')
+                    ->sum(DB::raw('COALESCE(NULLIF(actual_amount, 0), amount)')) ?: 0);
 
             $monthExpenses = Cost::where('project_id', $project->id)
                 ->where('status', 'approved')
@@ -496,7 +505,7 @@ class ProjectReportingService
 
         $weatherStats = $logs->groupBy('weather')
             ->map(fn($group, $weather) => [
-                'weather' => $weather ?? 'Không xác định',
+                'weather' => $weather !== '' ? $weather : 'Không xác định',
                 'count' => $group->count(),
                 'avg_progress' => round($group->avg('completion_percentage') ?? 0, 2),
             ])
@@ -520,49 +529,59 @@ class ProjectReportingService
     {
         $now = Carbon::now();
         $startOfMonth = $now->copy()->startOfMonth();
+        $numericProjectId = ($projectId && $projectId !== 'all') ? (int) $projectId : null;
+
+        /** @var CashflowAnalyticsService $cashflow */
+        $cashflow = app(CashflowAnalyticsService::class);
+        $summary = $cashflow->getFinancialSummary($numericProjectId);
 
         // 1. Core Summary Stats
         $projectQuery = Project::query();
-        $contractQuery = \App\Models\Contract::query();
-        $costQuery = Cost::query();
+        $contractQuery = \App\Models\Contract::whereNotIn('status', ['rejected', 'cancelled']);
+        $projectCostQuery = Cost::query();
+        $allScopeCostQuery = Cost::query();
 
-        if ($projectId && $projectId !== 'all') {
-            $projectQuery->where('id', $projectId);
-            $contractQuery->where('project_id', $projectId);
-            $costQuery->where('project_id', $projectId);
+        if ($numericProjectId !== null) {
+            $projectQuery->where('id', $numericProjectId);
+            $contractQuery->where('project_id', $numericProjectId);
+            $projectCostQuery->where('project_id', $numericProjectId);
+            $allScopeCostQuery->where('project_id', $numericProjectId);
         } else {
             $contractQuery->whereHas('project', function ($q) {
                 $q->where('status', '!=', 'cancelled');
             });
-            $costQuery->whereHas('project', function ($q) {
+            $projectCostQuery->whereHas('project', function ($q) {
                 $q->where('status', '!=', 'cancelled');
             });
+            // Không dùng whereHas('project') ở tầng toàn công ty để giữ cả chi phí công ty (project_id IS NULL)
+            $allScopeCostQuery->where(function ($q) {
+                $q->whereNull('project_id')
+                    ->orWhereHas('project', fn ($pq) => $pq->where('status', '!=', 'cancelled'));
+            });
         }
-
 
         $totalProjects = (clone $projectQuery)->count();
         $activeProjects = (clone $projectQuery)->where('status', 'in_progress')->count();
         $completedProjects = (clone $projectQuery)->where('status', 'completed')->count();
         $planningProjects = (clone $projectQuery)->where('status', 'planning')->count();
-        
-        if ($projectId && $projectId !== 'all') {
-            $totalEmployees = \App\Models\ProjectPersonnel::where('project_id', $projectId)->count();
+
+        if ($numericProjectId !== null) {
+            $totalEmployees = \App\Models\ProjectPersonnel::where('project_id', $numericProjectId)->count();
         } else {
             $totalEmployees = \App\Models\User::count();
         }
 
         // Revenue (Hợp đồng gốc + Phát sinh hợp đồng đã duyệt)
         $additionalQuery = \App\Models\AdditionalCost::whereIn('status', ['approved', 'confirmed', 'customer_paid']);
-        if ($projectId && $projectId !== 'all') {
-            $additionalQuery->where('project_id', $projectId);
+        if ($numericProjectId !== null) {
+            $additionalQuery->where('project_id', $numericProjectId);
         } else {
-            $additionalQuery->whereHas('project', fn($q) => $q->where('status', '!=', 'cancelled'));
+            $additionalQuery->whereHas('project', fn ($q) => $q->where('status', '!=', 'cancelled'));
         }
-        $totalRevenue = ((clone $contractQuery)->sum('contract_value') ?: 0)
-            + ((clone $additionalQuery)->sum('amount') ?: 0);
+        $totalRevenue = $summary['validContractTotal'];
 
         $monthRevenueQuery = (clone $contractQuery);
-        if ($projectId && $projectId !== 'all') {
+        if ($numericProjectId !== null) {
             $monthRevenueQuery->where('created_at', '>=', $startOfMonth);
         } else {
             $monthRevenueQuery->whereHas('project', function ($q) use ($startOfMonth) {
@@ -572,11 +591,16 @@ class ProjectReportingService
         $monthAdditional = (clone $additionalQuery)->where('created_at', '>=', $startOfMonth)->sum('amount') ?: 0;
         $monthRevenue = ($monthRevenueQuery->sum('contract_value') ?: 0) + $monthAdditional;
 
-        // Costs
-        $totalCosts = (clone $costQuery)->where('status', 'approved')->sum('amount') ?: 0;
-        $monthCosts = (clone $costQuery)->where('status', 'approved')
-            ->where('created_at', '>=', $startOfMonth)
-            ->sum('amount') ?: 0;
+        // Costs (project-level totalCosts for project P&L + company-wide breakdown)
+        $totalCosts = $summary['projectCosts'];
+        $monthCosts = (float) ((clone $projectCostQuery)->where('status', 'approved')
+            ->where(function ($q) use ($startOfMonth) {
+                $q->where('cost_date', '>=', $startOfMonth->toDateString())
+                    ->orWhere(function ($sq) use ($startOfMonth) {
+                        $sq->whereNull('cost_date')->where('created_at', '>=', $startOfMonth);
+                    });
+            })
+            ->sum('amount') ?: 0);
 
         $profit = $totalRevenue - $totalCosts;
         $profitMargin = $totalRevenue > 0 ? round(($profit / $totalRevenue) * 100, 1) : 0;
@@ -594,7 +618,7 @@ class ProjectReportingService
             $monthEnd = $month->copy()->endOfMonth();
 
             $revQuery = (clone $contractQuery);
-            if ($projectId && $projectId !== 'all') {
+            if ($numericProjectId !== null) {
                 $revQuery->whereBetween('created_at', [$monthStart, $monthEnd]);
             } else {
                 $revQuery->whereHas('project', function ($q) use ($monthStart, $monthEnd) {
@@ -604,27 +628,27 @@ class ProjectReportingService
             $rev = ($revQuery->sum('contract_value') ?: 0)
                 + ((clone $additionalQuery)->whereBetween('created_at', [$monthStart, $monthEnd])->sum('amount') ?: 0);
 
-            $cost = (clone $costQuery)->where('status', 'approved')
-                ->whereBetween('created_at', [$monthStart, $monthEnd])
+            $cost = (clone $allScopeCostQuery)->where('status', 'approved')
+                ->whereBetween('cost_date', [$monthStart->toDateString(), $monthEnd->toDateString()])
                 ->sum('amount') ?: 0;
 
-            $revenueByMonth[] = $rev;
-            $costByMonth[] = $cost;
-            $profitByMonth[] = $rev - $cost;
+            $revenueByMonth[] = (float) $rev;
+            $costByMonth[] = (float) $cost;
+            $profitByMonth[] = (float) ($rev - $cost);
         }
 
         // 3. Distributions
         $statusQuery = (clone $projectQuery)->selectRaw('status, COUNT(*) as count')->groupBy('status');
         $projectStatuses = $statusQuery->pluck('count', 'status')->toArray();
         $statusLabels = ['planning' => 'Lập kế hoạch', 'in_progress' => 'Đang thi công', 'completed' => 'Hoàn thành', 'suspended' => 'Tạm dừng', 'cancelled' => 'Hủy bỏ'];
-        
+
         $projectStatusChart = ['labels' => [], 'data' => []];
         foreach ($projectStatuses as $status => $count) {
             $projectStatusChart['labels'][] = $statusLabels[$status] ?? $status;
             $projectStatusChart['data'][] = $count;
         }
 
-        $costByGroupRawQuery = (clone $costQuery)->select('cost_group_id', DB::raw('SUM(amount) as total'))
+        $costByGroupRawQuery = (clone $allScopeCostQuery)->select('cost_group_id', DB::raw('SUM(amount) as total'))
             ->where('status', 'approved')
             ->whereNotNull('cost_group_id')
             ->groupBy('cost_group_id')
@@ -634,24 +658,24 @@ class ProjectReportingService
         $costByGroupRaw = $costByGroupRawQuery->get();
 
         $costGroupChart = [
-            'labels' => $costByGroupRaw->pluck('costGroup.name')->filter()->toArray(),
-            'data' => $costByGroupRaw->pluck('total')->toArray(),
+            'labels' => $costByGroupRaw->pluck('costGroup.name')->filter()->values()->toArray(),
+            'data' => $costByGroupRaw->pluck('total')->map(fn ($v) => (float) $v)->values()->toArray(),
         ];
 
         // 4. Budget Utilization
         $budgetUtilQuery = (clone $projectQuery)->whereHas('contract');
-        if (!$projectId || $projectId === 'all') {
+        if ($numericProjectId === null) {
             $budgetUtilQuery->where('status', '!=', 'cancelled');
         }
 
         $budgetUtilQuery->with('contract:id,project_id,contract_value')
-            ->withSum(['costs' => fn($q) => $q->where('status', 'approved')], 'amount')
+            ->withSum(['costs' => fn ($q) => $q->where('status', 'approved')], 'amount')
             ->limit(6);
-        $budgetUtilization = $budgetUtilQuery->get()->filter(fn($p) => $p->contract && $p->contract->contract_value > 0)
-            ->map(fn($p) => [
+        $budgetUtilization = $budgetUtilQuery->get()->filter(fn ($p) => $p->contract && $p->contract->contract_value > 0)
+            ->map(fn ($p) => [
                 'name' => mb_strlen($p->name) > 18 ? mb_substr($p->name, 0, 18) . '...' : $p->name,
-                'spent' => $p->costs_sum_amount ?? 0,
-                'budget' => $p->contract->contract_value,
+                'spent' => (float) ($p->costs_sum_amount ?? 0),
+                'budget' => (float) $p->contract->contract_value,
                 'pct' => round(($p->costs_sum_amount ?? 0) / $p->contract->contract_value * 100, 1),
             ]);
 
@@ -662,12 +686,19 @@ class ProjectReportingService
                 'completedProjects' => $completedProjects,
                 'planningProjects' => $planningProjects,
                 'totalEmployees' => $totalEmployees,
-                'totalRevenue' => $totalRevenue,
-                'monthRevenue' => $monthRevenue,
-                'totalCosts' => $totalCosts,
-                'monthCosts' => $monthCosts,
-                'profit' => $profit,
+                'totalRevenue' => (float) $totalRevenue,
+                'monthRevenue' => (float) $monthRevenue,
+                'totalCosts' => (float) $totalCosts,
+                'monthCosts' => (float) $monthCosts,
+                'profit' => (float) $profit,
                 'profitMargin' => $profitMargin,
+                'operatingCosts' => $summary['operatingCosts'],
+                'payrollCosts' => $summary['payrollCosts'],
+                'assetPurchaseCosts' => $summary['assetPurchaseCosts'],
+                'warehouseInventoryCosts' => $summary['warehouseInventoryCosts'],
+                'warehouseBillsApproved' => $summary['warehouseBillsApproved'],
+                'totalCompanyActualOutflow' => $summary['totalCompanyActualOutflow'],
+                'companyNetCashFlow' => $summary['companyNetCashFlow'],
             ],
             'charts' => [
                 'revenueChart' => [

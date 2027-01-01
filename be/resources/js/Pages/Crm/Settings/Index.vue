@@ -20,7 +20,7 @@
             { key: 'branding', label: 'Thương hiệu', icon: PictureOutlined },
             { key: 'smtp', label: 'Email (SMTP)', icon: MailOutlined },
             { key: 'firebase', label: 'Firebase', icon: CloudUploadOutlined },
-            { key: 'ai', label: 'AI Settings', icon: RobotOutlined },
+            { key: 'operating_costs', label: 'Loại chi phí vận hành', icon: TagsOutlined },
             { key: 'admins', label: 'Quản trị viên', icon: SafetyCertificateOutlined },
             { key: 'roles', label: 'Vai trò', icon: SafetyOutlined },
             { key: 'config', label: 'Vận hành', icon: SettingOutlined },
@@ -326,55 +326,148 @@
         </div>
       </div>
 
-      <!-- Section 5: AI Configuration -->
-      <div v-if="activeTab === 'ai'">
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
-          <div class="lg:col-span-2">
-            <div class="glass-card p-8">
-              <h3 class="text-lg font-bold text-gray-800 mb-6 flex items-center gap-2">
-                <RobotOutlined class="text-crm-primary" /> Cấu hình Trí tuệ nhân tạo (AI)
+      <!-- Section 5: Operating Cost Categories (Loại chi phí vận hành) -->
+      <div v-if="activeTab === 'operating_costs'">
+        <div class="glass-card p-8">
+          <div class="flex flex-wrap items-start justify-between gap-4 mb-6">
+            <div>
+              <h3 class="text-lg font-bold text-gray-800 mb-1 flex items-center gap-2">
+                <TagsOutlined class="text-crm-primary" /> Danh mục Loại chi phí vận hành
               </h3>
-
-              <a-form layout="vertical">
-                <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
-                  <div class="p-6 rounded-2xl bg-blue-50/50 border border-blue-100">
-                    <h4 class="font-bold text-blue-800 mb-4 flex items-center gap-2">
-                      <img src="https://www.gstatic.com/lamda/images/favicon_v2_71f2802fa2d2a412c.png" class="w-4 h-4" /> Google Gemini
-                    </h4>
-                    <a-form-item label="Gemini API Key">
-                      <a-input-password v-model:value="aiForm.api_key" placeholder="AIzaSy...." />
-                    </a-form-item>
-                  </div>
-
-                  <div class="p-6 rounded-2xl bg-emerald-50/50 border border-emerald-100">
-                    <h4 class="font-bold text-emerald-800 mb-4 flex items-center gap-2">
-                      <img src="https://openai.com/favicon.ico" class="w-4 h-4" /> OpenAI
-                    </h4>
-                    <a-form-item label="OpenAI API Key">
-                      <a-input-password v-model:value="aiForm.openai_api_key" placeholder="sk-proj-...." />
-                    </a-form-item>
-                  </div>
-                </div>
-
-                <a-form-item label="Lựa chọn Model AI Mặc định">
-                  <a-select v-model:value="aiForm.model" size="large" :options="aiModelOptions" />
-                  <div class="text-xs text-gray-400 mt-2">
-                    <InfoCircleOutlined /> Hệ thống sẽ tự động sử dụng API Key tương ứng với Model bạn chọn.
-                  </div>
-                </a-form-item>
-
-                <div class="flex gap-3 mt-8">
-                  <a-button type="primary" size="large" class="premium-button flex-1" :loading="aiSaving" @click="saveAiConfig">
-                    <template #icon><SaveOutlined /></template>
-                    Lưu toàn bộ cấu hình AI
-                  </a-button>
-                  <a-button size="large" class="premium-button" :loading="aiTesting" @click="testAiChat">
-                    <template #icon><ThunderboltOutlined /></template>
-                    Test kết nối (với Model đã chọn)
-                  </a-button>
-                </div>
-              </a-form>
+              <p class="text-sm text-gray-500 m-0">
+                Quản lý các nhóm chi phí vận hành công ty hiển thị trong form Chi phí công ty, biểu đồ dòng tiền và Bot Zalo.
+                Các loại đã phát sinh chứng từ sẽ được bảo vệ (không thể xóa cứng, chỉ có thể tắt kích hoạt).
+              </p>
             </div>
+            <a-button type="dashed" size="large" class="premium-button" @click="addOperatingCategory">
+              <template #icon><PlusOutlined /></template>
+              Thêm loại chi phí
+            </a-button>
+          </div>
+
+          <div class="space-y-3">
+            <div
+              v-for="(cat, index) in operatingCategoriesForm"
+              :key="cat._uid"
+              class="p-4 rounded-2xl border transition-all"
+              :class="cat.active ? 'bg-white border-gray-200 shadow-sm' : 'bg-gray-50/80 border-gray-100 opacity-75'"
+            >
+              <div class="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
+                <!-- Sort Order Controls -->
+                <div class="lg:col-span-1 flex items-center gap-1">
+                  <span class="w-6 text-center text-xs font-bold text-gray-400">#{{ index + 1 }}</span>
+                  <div class="flex flex-col">
+                    <a-button type="text" size="small" :disabled="index === 0" @click="moveOperatingCategory(index, -1)" class="h-5 w-5 p-0 flex items-center justify-center">
+                      <ArrowUpOutlined style="font-size: 10px;" />
+                    </a-button>
+                    <a-button type="text" size="small" :disabled="index === operatingCategoriesForm.length - 1" @click="moveOperatingCategory(index, 1)" class="h-5 w-5 p-0 flex items-center justify-center">
+                      <ArrowDownOutlined style="font-size: 10px;" />
+                    </a-button>
+                  </div>
+                </div>
+
+                <!-- Color Picker -->
+                <div class="lg:col-span-2 flex items-center gap-2">
+                  <input
+                    v-model="cat.color"
+                    type="color"
+                    class="w-10 h-10 rounded-xl border border-gray-200 cursor-pointer p-1 bg-white"
+                    title="Chọn màu biểu đồ"
+                  />
+                  <div class="min-w-0">
+                    <div class="text-xs font-mono font-semibold text-gray-700 uppercase">{{ cat.color }}</div>
+                    <div class="flex items-center gap-1 mt-1">
+                      <button
+                        v-for="preset in categoryColorPresets"
+                        :key="preset"
+                        type="button"
+                        class="w-3.5 h-3.5 rounded-full border border-white shadow-sm cursor-pointer transition-transform hover:scale-110"
+                        :style="{ backgroundColor: preset }"
+                        @click="cat.color = preset"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Label -->
+                <div class="lg:col-span-4">
+                  <label class="block text-[11px] font-semibold text-gray-400 uppercase mb-1">Tên hiển thị <span class="text-red-500">*</span></label>
+                  <a-input
+                    v-model:value="cat.label"
+                    size="large"
+                    placeholder="VD: Thuê văn phòng, Marketing..."
+                    @input="handleCategoryLabelInput(cat)"
+                  />
+                </div>
+
+                <!-- Key -->
+                <div class="lg:col-span-2">
+                  <label class="block text-[11px] font-semibold text-gray-400 uppercase mb-1">Mã định danh</label>
+                  <a-input
+                    v-model:value="cat.key"
+                    size="large"
+                    placeholder="vd: van_phong"
+                    :disabled="!cat._isNew"
+                    @input="cat._keyEdited = true"
+                  />
+                </div>
+
+                <!-- Active Switch + Usage Info -->
+                <div class="lg:col-span-2 flex flex-col items-start lg:items-center gap-1">
+                  <a-switch v-model:checked="cat.active" checked-children="Bật" un-checked-children="Tắt" />
+                  <span
+                    class="text-[11px] font-medium px-2 py-0.5 rounded-full"
+                    :class="cat.is_used ? 'bg-amber-50 text-amber-700' : 'bg-gray-100 text-gray-500'"
+                  >
+                    {{ cat.is_used ? `Đã dùng (${cat.used_count} chứng từ)` : 'Chưa phát sinh' }}
+                  </span>
+                </div>
+
+                <!-- Delete Action -->
+                <div class="lg:col-span-1 flex justify-end">
+                  <a-tooltip
+                    v-if="cat.is_used"
+                    title="Loại chi phí này đã phát sinh chứng từ nên không thể xóa cứng. Vui lòng tắt kích hoạt để ngừng sử dụng."
+                  >
+                    <span>
+                      <a-button danger type="text" shape="circle" disabled>
+                        <template #icon><DeleteOutlined /></template>
+                      </a-button>
+                    </span>
+                  </a-tooltip>
+                  <a-popconfirm
+                    v-else
+                    title="Xóa loại chi phí này khỏi danh sách?"
+                    ok-text="Xóa"
+                    cancel-text="Hủy"
+                    @confirm="removeOperatingCategory(index)"
+                  >
+                    <a-button danger type="text" shape="circle" title="Xóa loại chi phí">
+                      <template #icon><DeleteOutlined /></template>
+                    </a-button>
+                  </a-popconfirm>
+                </div>
+              </div>
+            </div>
+
+            <a-empty v-if="!operatingCategoriesForm.length" description="Chưa có loại chi phí vận hành nào" class="py-8" />
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-4 mt-8 pt-6 border-t border-gray-100">
+            <div class="text-xs text-gray-400 flex items-center gap-1.5">
+              <InfoCircleOutlined />
+              Lương công ty đã được tách sang mục Nhân sự & Tổ chức, không cấu hình tại đây.
+            </div>
+            <a-button
+              type="primary"
+              size="large"
+              class="premium-button shadow-blue"
+              :loading="operatingCategoriesSaving"
+              @click="saveOperatingCategories"
+            >
+              <template #icon><SaveOutlined /></template>
+              Lưu danh mục loại chi phí
+            </a-button>
           </div>
         </div>
       </div>
@@ -468,7 +561,7 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { Head, router } from '@inertiajs/vue3'
 import CrmLayout from '@/Layouts/CrmLayout.vue'
 import PageHeader from '@/Components/Crm/PageHeader.vue'
@@ -489,11 +582,11 @@ import {
   SendOutlined,
   SaveOutlined,
   MobileOutlined,
-  NotificationOutlined,
-  RobotOutlined,
-  LinkOutlined,
-  ThunderboltOutlined,
   InfoCircleOutlined,
+  TagsOutlined,
+  DeleteOutlined,
+  ArrowUpOutlined,
+  ArrowDownOutlined,
 } from '@ant-design/icons-vue'
 
 defineOptions({ layout: CrmLayout })
@@ -505,12 +598,16 @@ const props = defineProps({
   stats: Object,
   branding: Object,
   smtp: Object,
-  aiConfig: Object,
+  operatingCostCategories: {
+    type: Array,
+    default: () => [],
+  },
 })
 
 const appUrl = typeof window !== 'undefined' ? window.location.origin : ''
 
-const activeTab = ref(new URLSearchParams(window.location.search).get('tab') || 'system')
+const initialTabParam = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('tab') : null
+const activeTab = ref(initialTabParam && initialTabParam !== 'ai' ? initialTabParam : 'system')
 
 const handleTabChange = (key) => {
   activeTab.value = key
@@ -689,58 +786,129 @@ const firebaseForm = ref({
   sender_id: ''
 })
 
-// ========== AI Config ==========
-const aiForm = ref({
-  api_key: props.aiConfig?.api_key || '',
-  openai_api_key: props.aiConfig?.openai_api_key || '',
-  model: props.aiConfig?.model || 'gemini-2.0-flash',
-})
-const aiSaving = ref(false)
-const aiTesting = ref(false)
+// ========== Operating Cost Categories ==========
+const categoryColorPresets = ['#F97316', '#10B981', '#8B5CF6', '#EC4899', '#06B6D4', '#EAB308']
+let categoryUidSeq = 1
 
-const aiModelOptions = [
-  { label: 'OpenAI (Thế hệ mới)', options: [
-    { value: 'gpt-4o', label: 'GPT-4o (Đỉnh nhất, đa nhiệm)' },
-    { value: 'gpt-4o-mini', label: 'GPT-4o-mini (Nhanh & Rẻ)' },
-    { value: 'o1', label: 'OpenAI o1 (Suy luận chuyên sâu)' },
-    { value: 'o1-mini', label: 'OpenAI o1-mini' },
-  ]},
-  { label: 'Google Gemini', options: [
-    { value: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Thế hệ mới nhất)' },
-    { value: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash (Khuyên dùng)' },
-    { value: 'gemini-1.5-pro', label: 'Gemini 1.5 Pro' },
-  ]}
-]
+const mapOperatingCategories = (items) =>
+  (items || []).map((item, idx) => ({
+    _uid: categoryUidSeq++,
+    _isNew: false,
+    _keyEdited: true,
+    key: item.key || '',
+    label: item.label || '',
+    color: item.color || categoryColorPresets[idx % categoryColorPresets.length],
+    active: item.active !== false,
+    sort_order: item.sort_order ?? idx + 1,
+    used_count: item.used_count ?? 0,
+    is_used: Boolean(item.is_used),
+  }))
 
-const saveAiConfig = () => {
-  aiSaving.value = true
-  router.put('/settings/ai-config', aiForm.value, {
-    onSuccess: () => {
-      message.success('Đã lưu cấu hình AI!')
-      aiSaving.value = false
-    },
-    onError: (errors) => {
-      message.error('Lỗi lưu cấu hình: ' + Object.values(errors).flat().join(', '))
-      aiSaving.value = false
-    },
+const operatingCategoriesForm = ref(mapOperatingCategories(props.operatingCostCategories))
+const operatingCategoriesSaving = ref(false)
+
+watch(
+  () => props.operatingCostCategories,
+  (next) => {
+    operatingCategoriesForm.value = mapOperatingCategories(next)
+  },
+  { deep: true }
+)
+
+const slugifyCategoryKey = (text) => {
+  return (text || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '')
+}
+
+const handleCategoryLabelInput = (cat) => {
+  if (cat._isNew && !cat._keyEdited) {
+    cat.key = slugifyCategoryKey(cat.label)
+  }
+}
+
+const addOperatingCategory = () => {
+  const nextIndex = operatingCategoriesForm.value.length
+  operatingCategoriesForm.value.push({
+    _uid: categoryUidSeq++,
+    _isNew: true,
+    _keyEdited: false,
+    key: '',
+    label: '',
+    color: categoryColorPresets[nextIndex % categoryColorPresets.length],
+    active: true,
+    sort_order: nextIndex + 1,
+    used_count: 0,
+    is_used: false,
   })
 }
 
-const testAiChat = () => {
-  aiTesting.value = true
-  router.post('/settings/ai-config/test', {}, {
+const moveOperatingCategory = (index, delta) => {
+  const target = index + delta
+  if (target < 0 || target >= operatingCategoriesForm.value.length) return
+  const list = [...operatingCategoriesForm.value]
+  const [moved] = list.splice(index, 1)
+  list.splice(target, 0, moved)
+  operatingCategoriesForm.value = list
+}
+
+const removeOperatingCategory = (index) => {
+  const item = operatingCategoriesForm.value[index]
+  if (item?.is_used) {
+    message.warning('Loại chi phí này đã phát sinh chứng từ nên không thể xóa cứng.')
+    return
+  }
+  operatingCategoriesForm.value.splice(index, 1)
+}
+
+const saveOperatingCategories = () => {
+  if (!operatingCategoriesForm.value.length) {
+    message.warning('Cần có ít nhất 1 loại chi phí vận hành.')
+    return
+  }
+
+  for (const item of operatingCategoriesForm.value) {
+    if (!item.label || !item.label.trim()) {
+      message.warning('Vui lòng nhập đầy đủ tên hiển thị cho tất cả loại chi phí.')
+      return
+    }
+  }
+
+  const payload = operatingCategoriesForm.value.map((item, idx) => ({
+    key: (item.key || slugifyCategoryKey(item.label)).trim(),
+    label: item.label.trim(),
+    color: item.color || '#3B82F6',
+    active: Boolean(item.active),
+    sort_order: idx + 1,
+  }))
+
+  operatingCategoriesSaving.value = true
+  router.put('/settings/operating-cost-categories', { categories: payload }, {
+    preserveScroll: true,
     onSuccess: () => {
-      aiTesting.value = false
+      message.success('Đã lưu danh mục loại chi phí vận hành!')
+      operatingCategoriesSaving.value = false
     },
-    onError: () => {
-      message.error('Không thể kết nối tới AI. Kiểm tra lại API Key.')
-      aiTesting.value = false
+    onError: (errors) => {
+      const firstError = Object.values(errors || {}).flat()[0]
+      message.error(firstError || 'Không thể lưu danh mục loại chi phí vận hành.')
+      operatingCategoriesSaving.value = false
     },
   })
 }
 
 // ========== General Settings ==========
-const smtpKeys = ['smtp_host', 'smtp_port', 'smtp_username', 'smtp_password', 'smtp_encryption', 'smtp_from_address', 'smtp_from_name', 'app_logo', 'app_name', 'app_tagline', 'gemini_api_key', 'gemini_model']
+const smtpKeys = [
+  'smtp_host', 'smtp_port', 'smtp_username', 'smtp_password', 'smtp_encryption',
+  'smtp_from_address', 'smtp_from_name', 'app_logo', 'app_name', 'app_tagline',
+  'gemini_api_key', 'openai_api_key', 'gemini_model', 'operating_cost_categories',
+]
 const generalSettings = computed(() => (props.settings || []).filter(s => !smtpKeys.includes(s.key)))
 
 const saveSetting = (s) => {

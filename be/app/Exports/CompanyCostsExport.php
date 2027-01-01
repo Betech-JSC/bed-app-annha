@@ -2,6 +2,7 @@
 
 namespace App\Exports;
 
+use App\Services\OperatingCostCategoryService;
 use Maatwebsite\Excel\Concerns\FromArray;
 use Maatwebsite\Excel\Concerns\WithTitle;
 use Maatwebsite\Excel\Concerns\ShouldAutoSize;
@@ -29,12 +30,13 @@ class CompanyCostsExport implements FromArray, WithTitle, ShouldAutoSize, WithSt
             ['Ngày xuất báo cáo: ' . now()->format('d/m/Y H:i')],
             [''],
             [
-                'STT', 'Tên khoản chi', 'Phân loại', 'Nhóm chi phí',
+                'STT', 'Tên khoản chi', 'Nhóm chi phí',
                 'Đối tác / Nhà cung cấp', 'Số tiền (VNĐ)', 'Ngày chi',
                 'Người tạo', 'BĐH duyệt', 'Kế toán duyệt', 'Trạng thái', 'Ghi chú'
             ]
         ];
 
+        $categoryService = app(OperatingCostCategoryService::class);
         $stt = 1;
         $totalAmount = 0;
 
@@ -42,12 +44,9 @@ class CompanyCostsExport implements FromArray, WithTitle, ShouldAutoSize, WithSt
             $amount = (float) ($c->amount ?? 0);
             $totalAmount += $amount;
 
-            $catLabel = match ($c->expense_category) {
-                'capex'   => 'CAPEX',
-                'opex'    => 'OPEX',
-                'payroll' => 'Lương',
-                default   => $c->expense_category ? strtoupper($c->expense_category) : '—'
-            };
+            $catLabel = $c->expense_category
+                ? $categoryService->labelFor($c->expense_category)
+                : '—';
 
             $statusLabel = match ($c->status) {
                 'draft'                        => 'Nháp',
@@ -65,7 +64,6 @@ class CompanyCostsExport implements FromArray, WithTitle, ShouldAutoSize, WithSt
                 $stt++,
                 $c->name ?? '—',
                 $catLabel,
-                $c->costGroup?->name ?? '—',
                 $c->supplier?->name ?? '—',
                 $amount,
                 $c->cost_date ? \Carbon\Carbon::parse($c->cost_date)->format('d/m/Y') : '—',
@@ -78,26 +76,26 @@ class CompanyCostsExport implements FromArray, WithTitle, ShouldAutoSize, WithSt
         }
 
         $rows[] = [''];
-        $rows[] = ['', '', '', '', 'TỔNG CỘNG:', $totalAmount];
+        $rows[] = ['', '', '', 'TỔNG CỘNG:', $totalAmount];
         return $rows;
     }
 
     public function styles(Worksheet $sheet)
     {
-        $sheet->mergeCells('A1:L1');
-        $sheet->mergeCells('A2:L2');
+        $sheet->mergeCells('A1:K1');
+        $sheet->mergeCells('A2:K2');
 
         $sheet->getStyle('A1')->getFont()->setBold(true)->setSize(15)->getColor()->setRGB('1B4F72');
         $sheet->getStyle('A2')->getFont()->setItalic(true)->setSize(10)->getColor()->setRGB('555555');
 
-        // Bật tính năng AutoFilter của Excel cho dòng tiêu đề từ cột A đến L
-        $sheet->setAutoFilter('A4:L4');
+        // Bật tính năng AutoFilter của Excel cho dòng tiêu đề từ cột A đến K
+        $sheet->setAutoFilter('A4:K4');
 
         $highestRow = $sheet->getHighestRow();
-        // Định dạng số có dấu phân cách hàng nghìn cho cột F (Số tiền) và căn phải
-        $sheet->getStyle('F5:F' . $highestRow)->getNumberFormat()->setFormatCode('#,##0');
-        $sheet->getStyle('F5:F' . $highestRow)->getAlignment()->setHorizontal(\PhpOffice\PhpSpreadsheet\Style\Alignment::HORIZONTAL_RIGHT);
-        $sheet->getStyle('E' . $highestRow . ':F' . $highestRow)->getFont()->setBold(true);
+        // Định dạng số có dấu phân cách hàng nghìn cho cột E (Số tiền) và căn phải
+        $sheet->getStyle('E5:E' . $highestRow)->getNumberFormat()->setFormatCode('#,##0');
+        $sheet->getStyle('E5:E' . $highestRow)->getAlignment()->setHorizontal(\PhpOffice\PhpSpreadsheet\Style\Alignment::HORIZONTAL_RIGHT);
+        $sheet->getStyle('D' . $highestRow . ':E' . $highestRow)->getFont()->setBold(true);
 
         return [
             4 => [

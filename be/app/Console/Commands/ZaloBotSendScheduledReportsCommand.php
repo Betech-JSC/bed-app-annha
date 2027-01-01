@@ -196,17 +196,26 @@ class ZaloBotSendScheduledReportsCommand extends Command
                 $attachments = is_array($result['attachments'] ?? null) ? $result['attachments'] : [];
                 $attachmentsEnabled = (bool) config('zalo_bot.bi_enabled', true)
                     || (bool) config('zalo_bot.charts_enabled', false);
+                $sentPhotos = 0;
                 if ($attachmentsEnabled && $attachments !== []) {
-                    $this->sendChartAttachments($zalo, (string) $report->zalo_chat_id, $attachments, $report->id, $traceId);
+                    $sentPhotos = $this->sendChartAttachments($zalo, (string) $report->zalo_chat_id, $attachments, $report->id, $traceId);
                 }
 
-                $header = "📅 [{$report->name} — {$nowTz->format('d/m/Y H:i')}]\n\n";
-                $sendRes = $zalo->sendMessage((string) $report->zalo_chat_id, $header.$replyText);
+                if ($sentPhotos > 0) {
+                    $replyText = $this->deduplicateCaptionFromReply($replyText, $attachments);
+                }
 
-                if (! ($sendRes['ok'] ?? false)) {
-                    $desc = (string) ($sendRes['description'] ?? 'Zalo sendMessage returned ok=false');
+                if ($replyText !== '') {
+                    $header = "📅 [{$report->name} — {$nowTz->format('d/m/Y H:i')}]\n\n";
+                    $sendRes = $zalo->sendMessage((string) $report->zalo_chat_id, $header.$replyText);
 
-                    throw new \RuntimeException('Gửi tin nhắn Zalo thất bại: '.$desc);
+                    if (! ($sendRes['ok'] ?? false)) {
+                        $desc = (string) ($sendRes['description'] ?? 'Zalo sendMessage returned ok=false');
+
+                        throw new \RuntimeException('Gửi tin nhắn Zalo thất bại: '.$desc);
+                    }
+                } elseif ($sentPhotos === 0) {
+                    throw new \RuntimeException('Agent trả về nội dung báo cáo trống và không có ảnh biểu đồ hợp lệ.');
                 }
 
                 $report->update([
@@ -272,9 +281,9 @@ class ZaloBotSendScheduledReportsCommand extends Command
         $customPrompt = trim((string) ($report->custom_prompt ?? ''));
 
         return match ($type) {
-            ZaloScheduledReport::REPORT_TYPE_DAILY_BRIEFING => "Hãy tổng hợp Báo cáo điều hành buổi sáng ngày {$dateLabel} dựa trên dữ liệu ERP thật trong phạm vi quyền của tôi: (1) Tổng quan các dự án đang hoạt động & tiến độ nổi bật, (2) Tình hình doanh thu/chi phí/dòng tiền chính, (3) Các đầu việc hoặc phê duyệt cần xử lý ưu tiên hôm nay. Trình bày ngắn gọn, rõ số liệu, dưới 1.600 ký tự.",
+            ZaloScheduledReport::REPORT_TYPE_DAILY_BRIEFING => "Hãy tổng hợp Báo cáo điều hành buổi sáng ngày {$dateLabel} dựa trên dữ liệu ERP thật trong phạm vi quyền của tôi (ưu tiên xuất biểu đồ BI nếu phù hợp): (1) Tổng quan các dự án đang hoạt động & tiến độ nổi bật, (2) Tình hình doanh thu/chi phí/dòng tiền chính, (3) Các đầu việc hoặc phê duyệt cần xử lý ưu tiên hôm nay. Phần nhận xét bên dưới phải ngắn gọn (< 1.400 ký tự), phân tích trọng tâm và TUYỆT ĐỐI KHÔNG lặp lại tiêu đề/chú thích ảnh hay các thẻ KPI đã có trên biểu đồ.",
             ZaloScheduledReport::REPORT_TYPE_APPROVAL_DIGEST => "Hãy tổng hợp Danh sách hồ sơ đang chờ phê duyệt tính đến ngày {$dateLabel} từ dữ liệu ERP thật trong phạm vi quyền của tôi (chi phí, thanh toán, đề xuất/yêu cầu chờ duyệt), nêu rõ số lượng, mã hồ sơ, giá trị tiền và người đề xuất nổi bật. Trình bày ngắn gọn, dễ đọc trên Zalo.",
-            ZaloScheduledReport::REPORT_TYPE_BUDGET_ALERT => "Hãy kiểm tra và cảnh báo Ngân sách & Dòng tiền ngày {$dateLabel} dựa trên dữ liệu ERP thật trong phạm vi quyền của tôi: liệt kê các dự án có dấu hiệu vượt ngân sách, tỷ lệ chi cao bất thường hoặc công nợ cần lưu ý, kèm số liệu cụ thể và khuyến nghị ngắn gọn.",
+            ZaloScheduledReport::REPORT_TYPE_BUDGET_ALERT => "Hãy kiểm tra và cảnh báo Ngân sách & Dòng tiền ngày {$dateLabel} dựa trên dữ liệu ERP thật trong phạm vi quyền của tôi (ưu tiên xuất biểu đồ BI nếu phù hợp): liệt kê các dự án có dấu hiệu vượt ngân sách, tỷ lệ chi cao bất thường hoặc công nợ cần lưu ý, kèm khuyến nghị ngắn gọn. TUYỆT ĐỐI KHÔNG lặp lại nguyên văn tiêu đề/chú thích ảnh hay các thẻ KPI đã hiển thị trên biểu đồ.",
             ZaloScheduledReport::REPORT_TYPE_CUSTOM_PROMPT => $customPrompt,
             default => $customPrompt,
         };
@@ -289,8 +298,9 @@ class ZaloBotSendScheduledReportsCommand extends Command
         array $attachments,
         int $reportId,
         string $traceId
-    ): void {
+    ): int {
         $uploadMode = strtolower(trim((string) config('zalo_bot.photo_upload_mode', 'url')));
+        $sentCount = 0;
 
         foreach ($attachments as $attachment) {
             if (! is_array($attachment) || ($attachment['type'] ?? null) !== 'photo') {
@@ -311,7 +321,9 @@ class ZaloBotSendScheduledReportsCommand extends Command
 
             try {
                 $photoRes = $zalo->sendPhoto($chatId, $photoSource, $caption, $uploadMode);
-                if (! ($photoRes['ok'] ?? false)) {
+                if ($photoRes['ok'] ?? false) {
+                    $sentCount++;
+                } else {
                     Log::warning('ZaloBotSendScheduledReportsCommand: sendPhoto returned error', [
                         'trace_id' => $traceId,
                         'report_id' => $reportId,
@@ -330,5 +342,75 @@ class ZaloBotSendScheduledReportsCommand extends Command
                 ]);
             }
         }
+
+        return $sentCount;
+    }
+
+    /**
+     * Deduplicate redundant chart captions from the follow-up text message.
+     *
+     * @param  array<int, array<string, mixed>>  $attachments
+     */
+    public function deduplicateCaptionFromReply(string $replyText, array $attachments): string
+    {
+        $trimmed = trim($replyText);
+        if ($trimmed === '') {
+            return '';
+        }
+
+        $normalizedCaptions = [];
+        $fallbackCommentary = '';
+
+        foreach ($attachments as $attachment) {
+            if (! is_array($attachment)) {
+                continue;
+            }
+
+            $caption = $this->normalizeComparableText((string) ($attachment['caption'] ?? ''));
+            if ($caption !== '') {
+                $normalizedCaptions[] = $caption;
+            }
+
+            if ($fallbackCommentary === '' && is_string($attachment['commentary'] ?? null)) {
+                $candidate = trim($attachment['commentary']);
+                if ($candidate !== '') {
+                    $fallbackCommentary = $candidate;
+                }
+            }
+        }
+
+        if ($normalizedCaptions === []) {
+            return $trimmed;
+        }
+
+        $normalizedReply = $this->normalizeComparableText($trimmed);
+        if (in_array($normalizedReply, $normalizedCaptions, true)) {
+            return $fallbackCommentary;
+        }
+
+        // Strip a leading line that merely echoes an attachment caption verbatim
+        $lines = preg_split('/\R/u', $trimmed) ?: [];
+        while ($lines !== []) {
+            $firstNorm = $this->normalizeComparableText((string) $lines[0]);
+            if ($firstNorm === '' || in_array($firstNorm, $normalizedCaptions, true)) {
+                array_shift($lines);
+                continue;
+            }
+            break;
+        }
+
+        $cleaned = trim(implode("\n", $lines));
+
+        return $cleaned !== '' ? $cleaned : $fallbackCommentary;
+    }
+
+    private function normalizeComparableText(string $text): string
+    {
+        $clean = mb_strtolower(trim($text), 'UTF-8');
+        $clean = (string) preg_replace('/^[📊📈📉📋📌•\-*\s]+/u', '', $clean);
+        $clean = (string) preg_replace('/[\x{2013}\x{2014}]/u', '-', $clean);
+        $clean = (string) preg_replace('/\s+/u', ' ', $clean);
+
+        return trim($clean, " \t\n\r\0\x0B.:;");
     }
 }

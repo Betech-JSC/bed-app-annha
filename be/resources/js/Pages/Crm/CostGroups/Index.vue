@@ -37,6 +37,29 @@
     </button>
   </div>
 
+  <!-- Info Banner for Company Operating Cost Categories -->
+  <a-alert
+    v-if="currentType === 'company'"
+    type="info"
+    show-icon
+    class="mb-6 rounded-xl"
+    message="Danh mục loại chi phí vận hành công ty được quản lý động tại Cấu hình chung"
+  >
+    <template #description>
+      <span class="text-sm">
+        Để thêm, sửa, đổi màu hoặc ẩn/hiện các loại chi phí vận hành dùng chung cho phiếu chi công ty và biểu đồ dòng tiền, vui lòng cấu hình tại
+        <a
+          href="/settings?tab=operating_costs"
+          class="font-semibold text-blue-600 hover:underline"
+          @click.prevent="router.visit('/settings?tab=operating_costs')"
+        >
+          Cấu hình chung → Loại chi phí vận hành
+        </a>.
+        Bảng dưới đây vẫn giữ nguyên dữ liệu lịch sử để tra cứu.
+      </span>
+    </template>
+  </a-alert>
+
   <!-- Stats -->
   <div class="crm-stats-grid">
     <StatCard label="Nhóm chi phí dự án" :value="stats.total_project" icon="BuildOutlined" variant="primary" />

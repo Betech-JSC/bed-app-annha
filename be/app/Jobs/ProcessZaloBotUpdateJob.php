@@ -11,6 +11,7 @@ use App\Models\ZaloMessage;
 use App\Models\ZaloPendingAction;
 use App\Models\ZaloScheduledReport;
 use App\Services\ZaloBot\ClaudeZaloAgentService;
+use App\Services\ZaloBot\Reports\BiFormattingHelper;
 use App\Services\ZaloBot\Reports\ZaloBiReportDispatcher;
 use App\Services\ZaloBot\ZaloBotApiService;
 use App\Services\ZaloBot\ZaloConversationSummaryService;
@@ -525,7 +526,7 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
         $text = trim((string) ($result['text'] ?? ''));
         if ($text === '') {
             $text = $type === 'help'
-                ? 'Cú pháp: /bc [taichinh | congno | dongtien | duan | kpi | chiphi]'
+                ? 'Cú pháp: /bc [taichinh | vanhanh | congno | dongtien | duan | kpi | chiphi]'
                 : '⚠️ Không thể xử lý lệnh báo cáo Power BI. Gõ /bc help để xem hướng dẫn.';
         }
 
@@ -623,7 +624,7 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
                 ."- Chat riêng: nhắn câu hỏi trực tiếp.\n"
                 ."- Trong nhóm: tag {$botMention} hoặc bắt đầu bằng /crm <câu hỏi>.\n\n"
                 ."Các lệnh hỗ trợ:\n"
-                ."- /bc [taichinh | congno | dongtien | duan | kpi | chiphi] : Xuất nhanh Power BI Dashboard (/bc help để xem chi tiết)\n"
+                ."- /bc [taichinh | vanhanh | congno | dongtien | duan | kpi | chiphi] : Xuất nhanh Power BI Dashboard (/bc help để xem chi tiết)\n"
                 ."- /link <SĐT | Email | MÃ> : Liên kết tài khoản Zalo với CRM trong 1 bước\n"
                 ."- /model [auto | haiku | sonnet | opus | <số>] : Chọn model AI xử lý\n"
                 ."- /pref [show | set <unit|style|scope|chart|project> <giá_trị> | note <nội_dung> | delnote <1..5> | reset] : Tùy chọn cá nhân\n"
@@ -1563,6 +1564,7 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
 
         $targetUser->loadMissing('roles');
         $roleLabel = $this->resolveMemberRoleLabel($targetUser);
+        $crmScopeSummary = BiFormattingHelper::formatCrmPermissionSummary($targetUser);
         $identifierHint = is_string($targetUser->phone) && trim($targetUser->phone) !== ''
             ? trim($targetUser->phone)
             : (string) $targetUser->email;
@@ -1655,7 +1657,8 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
 
             $zalo->sendMessage(
                 $chatId,
-                "✅ Đã mở lại quyền sử dụng Bot cho {$targetUser->name} ({$roleLabel})!"
+                "✅ Đã mở lại quyền sử dụng Bot cho {$targetUser->name} ({$roleLabel})!\n"
+                ."🔐 Phạm vi tra cứu CRM: {$crmScopeSummary}"
             );
 
             return;
@@ -1695,6 +1698,7 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
             $zalo->sendMessage(
                 $chatId,
                 "✅ {$targetUser->name} ({$roleLabel}) đã đang hoạt động (Zalo: {$holderDisplay}).\n"
+                ."🔐 Phạm vi tra cứu CRM: {$crmScopeSummary}\n"
                 ."Đã mở sẵn quyền thêm/liên kết mới trong {$ttlHours} giờ nếu nhân viên muốn gắn thêm Zalo khác (hoặc dùng /member unlink {$identifierHint} để gỡ Zalo cũ)."
                 .$extraGuestHint
             );
@@ -1715,6 +1719,7 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
         $zalo->sendMessage(
             $chatId,
             "✅ Đã duyệt trước cho {$targetUser->name} ({$roleLabel} - {$identifierHint}), hiệu lực {$ttlHours} giờ.\n"
+            ."🔐 Phạm vi tra cứu CRM: {$crmScopeSummary}\n"
             ."👉 Nhân viên chỉ cần nhắn số {$identifierHint} vào Bot là kích hoạt dùng ngay lập tức, anh không cần duyệt lại."
         );
     }
@@ -2470,7 +2475,9 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
             'has_pending_question' => $pendingQuestion !== '',
         ]);
 
-        $adminReply = "✅ Đã kích hoạt Zalo \"{$guestLabel}\" -> ERP {$targetUser->name} ({$roleLabel})!"
+        $crmScopeSummary = BiFormattingHelper::formatCrmPermissionSummary($targetUser);
+        $adminReply = "✅ Đã kích hoạt Zalo \"{$guestLabel}\" -> ERP {$targetUser->name} ({$roleLabel})!\n"
+            ."🔐 Phạm vi tra cứu CRM: {$crmScopeSummary}"
             .($pendingQuestion !== '' ? "\n🔄 Đang tự động trả lời câu hỏi vừa rồi cho nhân viên..." : '');
         $zalo->sendMessage($chatId, $adminReply);
 
@@ -2709,14 +2716,17 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
             'target_user_id' => $targetUser->id,
         ]);
 
+        $crmScopeSummary = BiFormattingHelper::formatCrmPermissionSummary($targetUser);
         $adminReply = $verb === 'THAY'
             ? "✅ Đã duyệt & thay thế liên kết (mã {$confirmCode}):\n"
                 ."• Zalo mới: {$requesterLabel}\n"
                 ."• ERP: {$targetUser->name} ({$roleLabel})\n"
+                ."• Phạm vi tra cứu CRM: {$crmScopeSummary}\n"
                 .'• Liên kết Zalo cũ đã được gỡ bỏ.'
             : "✅ Đã duyệt liên kết (mã {$confirmCode}):\n"
                 ."• Zalo: {$requesterLabel}\n"
-                ."• ERP: {$targetUser->name} ({$roleLabel})";
+                ."• ERP: {$targetUser->name} ({$roleLabel})\n"
+                ."• Phạm vi tra cứu CRM: {$crmScopeSummary}";
 
         $zalo->sendMessage($chatId, $adminReply);
 
@@ -3628,12 +3638,13 @@ class ProcessZaloBotUpdateJob implements ShouldQueue
                     ? ' | SĐT: '.trim($target->phone)
                     : '';
                 $roleLabel = $target instanceof User ? $this->resolveMemberRoleLabel($target) : '-';
+                $crmScope = $target instanceof User ? BiFormattingHelper::formatCrmPermissionSummary($target) : '-';
                 $status = $row->is_active ? '🟢 Hoạt động' : '🔴 Đã khóa';
                 $zaloDisplayName = is_string($row->zalo_display_name) ? trim($row->zalo_display_name) : '';
                 $zaloInfo = $zaloDisplayName !== ''
                     ? "Zalo: {$zaloDisplayName} ({$row->zalo_user_id})"
                     : "Zalo ID: {$row->zalo_user_id}";
-                $entry = ($idx + 1).". {$name} ({$email}{$phone}) | Role: {$roleLabel} | {$status} | {$zaloInfo}";
+                $entry = ($idx + 1).". {$name} ({$email}{$phone}) | Role: {$roleLabel} | Quyền CRM: {$crmScope} | {$status} | {$zaloInfo}";
 
                 if (mb_strlen(implode("\n", $lines)."\n".$entry, 'UTF-8') > 1750) {
                     $remaining = $links->count() - $idx;

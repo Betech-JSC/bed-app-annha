@@ -13,6 +13,7 @@ use App\Mcp\Support\McpRedactor;
 use App\Models\Kpi;
 use App\Models\Project;
 use App\Services\AuthorizationService;
+use App\Services\ZaloBot\Reports\BiFormattingHelper;
 use Illuminate\JsonSchema\JsonSchemaTypeFactory;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
@@ -76,6 +77,35 @@ class HrKpiInspectTool extends Tool
         $status = $request->get('status');
         $search = $request->get('search');
 
+        $hasGlobalHr = BiFormattingHelper::isAdminBypass($ctx->user)
+            || $authz->can($ctx->user, Permissions::HR_EMPLOYEE_VIEW, null);
+        $hasKpiView = $authz->can($ctx->user, Permissions::KPI_VIEW, $project);
+
+        $scopedProjectIds = null;
+        if (! $project instanceof Project && ! $hasGlobalHr) {
+            if ($hasKpiView) {
+                $uid = $ctx->user->id;
+                $assignedIds = Project::query()
+                    ->where(function ($q) use ($uid): void {
+                        $q->where('customer_id', $uid)
+                            ->orWhere('project_manager_id', $uid)
+                            ->orWhere('supervisor_id', $uid)
+                            ->orWhereHas('personnel', fn ($pq) => $pq->where('user_id', $uid));
+                    })
+                    ->pluck('id')
+                    ->map(static fn ($id): int => (int) $id)
+                    ->all();
+
+                $scopedProjectIds = BiFormattingHelper::filterProjectIdsByPermissions(
+                    $ctx->user,
+                    $assignedIds,
+                    [Permissions::KPI_VIEW, Permissions::HR_EMPLOYEE_VIEW]
+                );
+            } else {
+                $scopedProjectIds = [];
+            }
+        }
+
         /** @phpstan-ignore-next-line Kpi relation methods lack BelongsTo return typehints */
         $query = Kpi::query()
             ->with(['user', 'creator', 'project:id,name,code', 'parent:id,title'])
@@ -83,6 +113,15 @@ class HrKpiInspectTool extends Tool
 
         if ($project instanceof Project) {
             $query->where('project_id', $project->id);
+        } elseif ($scopedProjectIds !== null) {
+            if ($scopedProjectIds !== []) {
+                $query->where(function ($q) use ($scopedProjectIds, $ctx): void {
+                    $q->whereIn('project_id', $scopedProjectIds)
+                        ->orWhere('user_id', $ctx->user->id);
+                });
+            } else {
+                $query->where('user_id', $ctx->user->id);
+            }
         }
 
         if ($userId !== null && $userId > 0) {

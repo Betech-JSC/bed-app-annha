@@ -15,8 +15,10 @@ use App\Mcp\Support\McpFieldWhitelist;
 use App\Models\Cost;
 use App\Models\Project;
 use App\Services\FinancialService;
+use App\Services\OperatingCostCategoryService;
 use Illuminate\JsonSchema\JsonSchemaTypeFactory;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
@@ -62,6 +64,12 @@ class CostDraftUpsertTool extends Tool
      */
     public function schema($schema): array
     {
+        $categoryService = app(OperatingCostCategoryService::class);
+        $activeKeys = $categoryService->activeKeys();
+        $categoryDescription = collect($categoryService->active())
+            ->map(static fn (array $item): string => "{$item['key']} ({$item['label']})")
+            ->implode(', ');
+
         return [
             'cost_id' => $schema->integer()->description('ID phiếu chi cần cập nhật (bỏ trống để tạo mới ở trạng thái draft).')->min(1),
             'project_id' => $schema->integer()->description('ID dự án (bỏ trống hoặc null để tạo/cập nhật chi phí công ty).')->min(1),
@@ -71,7 +79,7 @@ class CostDraftUpsertTool extends Tool
             'description' => $schema->string()->description('Mô tả chi tiết khoản chi.'),
             'cost_group_id' => $schema->integer()->description('ID nhóm chi phí (cost_groups.id).')->min(1),
             'category' => $schema->string()->description('Phân loại chi phí (tự động nhận diện nếu bỏ trống).'),
-            'expense_category' => $schema->string()->enum(['capex', 'opex'])->description('Phân loại kế toán: capex hoặc opex.'),
+            'expense_category' => $schema->string()->enum($activeKeys)->description('Nhóm chi phí vận hành: ' . $categoryDescription . '.'),
             'budget_item_id' => $schema->integer()->description('ID hạng mục ngân sách liên kết (budget_items.id).')->min(1),
             'supplier_id' => $schema->integer()->description('ID nhà cung cấp (suppliers.id).')->min(1),
             'subcontractor_id' => $schema->integer()->description('ID nhà thầu phụ (subcontractors.id).')->min(1),
@@ -98,6 +106,8 @@ class CostDraftUpsertTool extends Tool
             return Response::error($e->getMessage());
         }
 
+        $activeExpenseCategories = app(OperatingCostCategoryService::class)->activeKeys();
+
         $rules = [
             'cost_id' => ['nullable', 'integer', 'min:1'],
             'project_id' => ['nullable', 'integer', 'min:1'],
@@ -107,7 +117,7 @@ class CostDraftUpsertTool extends Tool
             'description' => ['nullable', 'string', 'max:2000'],
             'cost_group_id' => ['nullable', 'integer', 'min:1', 'exists:cost_groups,id'],
             'category' => ['nullable', 'string', 'max:100'],
-            'expense_category' => ['nullable', 'string', 'in:capex,opex'],
+            'expense_category' => ['nullable', 'string', Rule::in($activeExpenseCategories)],
             'budget_item_id' => ['nullable', 'integer', 'min:1', 'exists:budget_items,id'],
             'supplier_id' => ['nullable', 'integer', 'min:1', 'exists:suppliers,id'],
             'subcontractor_id' => ['nullable', 'integer', 'min:1', 'exists:subcontractors,id'],

@@ -23,16 +23,21 @@ use Inertia\Inertia;
 use App\Models\Supplier;
 use App\Models\GlobalEquipment;
 use App\Models\ConstructionLog;
+use App\Services\CashflowAnalyticsService;
+use App\Services\ProjectReportingService;
 
 class CrmDashboardController extends Controller
 {
 
-    protected $reportingService;
+    protected ProjectReportingService $reportingService;
+    protected CashflowAnalyticsService $cashflowService;
 
     public function __construct(
-        \App\Services\ProjectReportingService $reportingService
+        ProjectReportingService $reportingService,
+        CashflowAnalyticsService $cashflowService
     ) {
         $this->reportingService = $reportingService;
+        $this->cashflowService = $cashflowService;
     }
 
     public function index(Request $request)
@@ -42,16 +47,52 @@ class CrmDashboardController extends Controller
             return redirect('/projects');
         }
 
+        $payload = $this->buildDashboardPayload($request, true);
+
+        return Inertia::render('Crm/Dashboard/Index', $payload);
+    }
+
+    /**
+     * Lightweight JSON endpoint for 30s auto-polling on /dashboard (and single-project Finance tab).
+     */
+    public function realtimeData(Request $request)
+    {
+        $user = Auth::guard('admin')->user();
+        $projectId = $request->get('project_id', 'all');
+        $isSingleProject = $projectId && $projectId !== 'all';
+
+        $allowed = $user->hasPermission(Permissions::DASHBOARD_VIEW)
+            || ($isSingleProject && (
+                $user->hasPermission(Permissions::FINANCE_VIEW)
+                || $user->hasPermission(Permissions::COST_VIEW)
+                || $user->hasPermission(Permissions::REVENUE_VIEW)
+                || $user->hasPermission(Permissions::PROJECT_VIEW)
+            ));
+
+        if (!$allowed) {
+            return response()->json(['message' => 'Bạn không có quyền xem dữ liệu này.'], 403);
+        }
+
+        $payload = $this->buildDashboardPayload($request, false);
+        $payload['updated_at'] = now()->toIso8601String();
+
+        return response()->json($payload);
+    }
+
+    private function buildDashboardPayload(Request $request, bool $includeStaticLists = true): array
+    {
         // ── Period Filter ──────────────────────────────────────
         $period = $request->get('period', 'month'); // month, quarter, year, custom
         $compare = $request->boolean('compare', false);
         $projectId = $request->get('project_id', 'all');
+        $numericProjectId = ($projectId && $projectId !== 'all') ? (int) $projectId : null;
 
         $now = Carbon::now();
         [$periodStart, $periodEnd, $prevStart, $prevEnd] = $this->resolvePeriodRange($period, $now, $request);
 
-        // ── Get centralized metrics from service ──────────────
+        // ── Get centralized metrics from services ──────────────
         $metrics = $this->reportingService->getDashboardMetrics($projectId);
+        $summary = $this->cashflowService->getFinancialSummary($numericProjectId);
 
         // ── Period-filtered stats ─────────────────────────────
         $periodStats = $this->getPeriodStats($periodStart, $periodEnd, $projectId);
@@ -59,75 +100,41 @@ class CrmDashboardController extends Controller
 
         // ── Additional data points for CEO dashboard ──────────
         $pendingCostsQuery = Cost::whereIn('status', ['pending_management_approval', 'pending_accountant_approval']);
-        if ($projectId && $projectId !== 'all') {
-            $pendingCostsQuery->where('project_id', $projectId);
+        if ($numericProjectId !== null) {
+            $pendingCostsQuery->where('project_id', $numericProjectId);
         }
         $pendingCosts = (clone $pendingCostsQuery)->count();
         $pendingCostsAmount = (clone $pendingCostsQuery)->sum('amount');
 
         $equipmentQuery = Equipment::query();
-        if ($projectId && $projectId !== 'all') {
-            $equipmentQuery->where('project_id', $projectId);
+        if ($numericProjectId !== null) {
+            $equipmentQuery->where('project_id', $numericProjectId);
         }
         $totalEquipment = $equipmentQuery->count();
         $activeEquipment = (clone $equipmentQuery)->where('status', 'active')->count();
 
-        $paidPaymentsQuery = ProjectPayment::whereIn('status', ['paid', 'confirmed']);
-        if ($projectId && $projectId !== 'all') {
-            $paidPaymentsQuery->where('project_id', $projectId);
-        } else {
-            $paidPaymentsQuery->whereHas('project', function ($q) {
-                $q->where('status', '!=', 'cancelled');
-            });
-        }
-        $paidPayments = (float) ($paidPaymentsQuery->sum(DB::raw('COALESCE(actual_amount, amount)')) ?: 0);
-
-        // Actual Cash Out (Thực chi) & Dòng tiền ròng tích lũy
-        $totalApprovedCosts = (float) ($metrics['stats']['totalCosts'] ?? 0);
-        $netCashFlow = (float) ($paidPayments - $totalApprovedCosts);
+        $paidPayments = (float) $summary['paidPayments'];
+        $totalApprovedCosts = (float) $summary['projectCosts'];
+        $netCashFlow = (float) $summary['netCashFlow'];
         $liquidityRatio = $totalApprovedCosts > 0 ? (float) ($paidPayments / $totalApprovedCosts) : 0;
 
-        // Nợ phải thu (Khách) = Hợp đồng hợp lệ (loại trừ từ chối/đã hủy) + Phát sinh đã duyệt - Đã thực thu
-        $validContractsQuery = Contract::whereNotIn('status', ['rejected', 'cancelled']);
-        $validAdditionalQuery = \App\Models\AdditionalCost::whereIn('status', ['approved', 'confirmed', 'customer_paid']);
-        if ($projectId && $projectId !== 'all') {
-            $validContractsQuery->where('project_id', $projectId);
-            $validAdditionalQuery->where('project_id', $projectId);
-        } else {
-            $validContractsQuery->whereHas('project', fn($q) => $q->where('status', '!=', 'cancelled'));
-            $validAdditionalQuery->whereHas('project', fn($q) => $q->where('status', '!=', 'cancelled'));
-        }
-        $validContractTotal = (float) ($validContractsQuery->sum('contract_value') ?: 0)
-            + (float) ($validAdditionalQuery->sum('amount') ?: 0);
-        $totalReceivables = max(0.0, $validContractTotal - $paidPayments);
+        $totalReceivables = (float) $summary['totalReceivables'];
+        $totalSupplierDebt = (float) $summary['totalSupplierDebt'];
+        $totalPayables = (float) $summary['totalPayables'];
+        $expectedProfit = (float) $summary['expectedProfit'];
+        $expectedProfitMargin = (float) $summary['expectedProfitMargin'];
 
         // Tồn quỹ tiền mặt thực tế từ sổ quỹ (Phiếu thu hoàn tất - Phiếu chi hoàn tất)
         $pettyCashQuery = \App\Models\PettyCashTransaction::where('status', 'completed');
-        if ($projectId && $projectId !== 'all') {
-            $pettyCashQuery->where('project_id', $projectId);
+        if ($numericProjectId !== null) {
+            $pettyCashQuery->where('project_id', $numericProjectId);
         }
         $cashBalance = (float) ((clone $pettyCashQuery)->where('type', 'inflow')->sum('amount') ?: 0)
             - (float) ((clone $pettyCashQuery)->where('type', 'outflow')->sum('amount') ?: 0);
 
-        // Nợ phải trả (NPP + Thầu phụ): chỉ tính các phiếu đã up lên nhưng Kế toán chưa xác nhận TT
-        $supplierDebtData = $this->getSupplierPayablesSummary($projectId);
-        $subDebtData = $this->getSubcontractorDebtSummary($projectId);
-        $totalSupplierDebt = (float) $supplierDebtData['total'];
-        $totalPayables = (float) $subDebtData['total'] + $totalSupplierDebt;
-
-        // Lợi nhuận dự kiến = (Tổng thực thu + Nợ phải thu khách) - Tổng thực chi - Nợ phải trả (NPP + Thầu phụ)
-        $expectedRevenueBase = (float) ($paidPayments + $totalReceivables);
-        $expectedProfit = round($expectedRevenueBase - $totalApprovedCosts - $totalPayables, 2);
-        if ($expectedProfit == 0.0) {
-            $expectedProfit = 0.0;
-        }
-        $expectedProfitMargin = $expectedRevenueBase > 0
-            ? round(($expectedProfit / $expectedRevenueBase) * 100, 1)
-            : 0.0;
-
-        // Gộp danh sách công nợ đối tác (NPP + Thầu phụ) từ các phiếu chờ Kế toán TT
-        $partnerDebts = collect($supplierDebtData['details'])
-            ->concat($subDebtData['details'])
+        // Gộp danh sách công nợ đối tác (NPP + Thầu phụ)
+        $partnerDebts = collect($summary['supplierPayablesDetails'])
+            ->concat($summary['subcontractorPayablesDetails'])
             ->sortByDesc('debt')
             ->take(8)
             ->values()
@@ -142,12 +149,12 @@ class CrmDashboardController extends Controller
             ->orderByDesc('amount')
             ->take(5)
             ->get()
-            ->map(fn($c) => [
+            ->map(fn ($c) => [
                 'id' => $c->id,
                 'name' => $c->name,
                 'amount' => $c->amount,
                 'status' => $c->status,
-                'project' => $c->project?->name ?? '—',
+                'project' => $c->project?->name ?? 'Chi phí công ty',
                 'project_id' => $c->project_id,
                 'creator' => $c->creator?->name ?? '—',
                 'group' => $c->costGroup?->name ?? '—',
@@ -157,46 +164,33 @@ class CrmDashboardController extends Controller
         // Monthly revenue vs cost comparison (stacked bar)
         $monthlyComparison = $this->getMonthlyRevenueVsCost(6, $projectId);
 
-        // Recent Projects
-        $recentProjectsQuery = Project::with(['projectManager:id,name', 'contract:id,project_id,contract_value']);
-        if ($projectId && $projectId !== 'all') {
-            $recentProjectsQuery->where('id', $projectId);
-        }
-        $recentProjects = $recentProjectsQuery->latest()
-            ->take(6)
-            ->get()
-            ->map(fn($p) => [
-                'id' => $p->id,
-                'name' => $p->name,
-                'code' => $p->code,
-                'status' => $p->status,
-                'manager' => $p->projectManager->name ?? '—',
-                'contract_value' => $p->contract->contract_value ?? 0,
-                'start_date' => $p->start_date?->format('d/m/Y'),
-                'end_date' => $p->end_date?->format('d/m/Y'),
-            ]);
-
-        // Project Dropdown List
-        $projectsList = Project::orderBy('name')->get(['id', 'name', 'code']);
-
-        // Recent Activities
-        $recentActivities = $this->getRecentActivities($projectId);
-
         // Actual Cash Flow Trend for 12 months
         $revenueChart = $this->getActualCashFlowTrend(12, $projectId);
 
         $periodCostGroups = $this->getCostGroupByPeriod($periodStart, $periodEnd, $projectId);
 
-        // RENDER
-        return Inertia::render('Crm/Dashboard/Index', [
+        // Biểu đồ 1 (Ảnh 2) & Biểu đồ 2 (Ảnh 3) từ CashflowAnalyticsService
+        $projectCashflowDual = $this->cashflowService->getProjectCashflowDualChart($numericProjectId, 12);
+        $perProjectOverview = $numericProjectId === null
+            ? $this->cashflowService->getPerProjectOverviewChart(15)
+            : ['projects' => [], 'totals' => ['collected' => 0.0, 'paid' => 0.0, 'payable' => 0.0, 'subcontractor_payable' => 0.0, 'supplier_payable' => 0.0]];
+
+        $data = [
             'stats' => array_merge($metrics['stats'], [
                 'unreadNotifications' => class_exists(Notification::class) ? Notification::where('status', 'unread')->count() : 0,
                 'pendingCosts' => $pendingCosts,
                 'pendingCostsAmount' => (float) $pendingCostsAmount,
                 'totalEquipment' => $totalEquipment,
                 'activeEquipment' => $activeEquipment,
-                'paidPayments' => (float) $paidPayments,
+                'paidPayments' => $paidPayments,
                 'netCashFlow' => $netCashFlow,
+                'companyNetCashFlow' => (float) $summary['companyNetCashFlow'],
+                'totalCompanyActualOutflow' => (float) $summary['totalCompanyActualOutflow'],
+                'operatingCosts' => (float) $summary['operatingCosts'],
+                'payrollCosts' => (float) $summary['payrollCosts'],
+                'assetPurchaseCosts' => (float) $summary['assetPurchaseCosts'],
+                'warehouseInventoryCosts' => (float) $summary['warehouseInventoryCosts'],
+                'warehouseBillsApproved' => (float) $summary['warehouseBillsApproved'],
                 'liquidityRatio' => $liquidityRatio,
                 'totalSupplierDebt' => $totalSupplierDebt,
                 'totalReceivables' => $totalReceivables,
@@ -212,16 +206,15 @@ class CrmDashboardController extends Controller
                 'topProjectsCost' => $this->getTopProjectsByCost($projectId),
                 'monthlyComparison' => $monthlyComparison,
                 'periodCostGroups' => $periodCostGroups,
+                'projectCashflowDual' => $projectCashflowDual,
+                'perProjectOverview' => $perProjectOverview,
             ]),
             'periodStats' => $periodStats,
             'prevPeriodStats' => $prevStats,
             'projectProgress' => $projectProgress,
             'pendingCostsList' => $pendingCostsList,
-            'subcontractorDebt' => $subDebtData['details'],
+            'subcontractorDebt' => $summary['subcontractorPayablesDetails'],
             'partnerDebts' => $partnerDebts,
-            'recentProjects' => $recentProjects,
-            'projectsList' => $projectsList,
-            'recentActivities' => $recentActivities,
             'filters' => [
                 'period' => $period,
                 'from' => $periodStart->format('Y-m-d'),
@@ -231,7 +224,36 @@ class CrmDashboardController extends Controller
                 'periodLabel' => $this->getPeriodLabel($period, $periodStart, $periodEnd),
                 'prevLabel' => $compare ? $this->getPeriodLabel($period, $prevStart, $prevEnd) : null,
             ],
-        ]);
+        ];
+
+        if ($includeStaticLists) {
+            // Recent Projects
+            $recentProjectsQuery = Project::with(['projectManager:id,name', 'contract:id,project_id,contract_value']);
+            if ($numericProjectId !== null) {
+                $recentProjectsQuery->where('id', $numericProjectId);
+            }
+            $data['recentProjects'] = $recentProjectsQuery->latest()
+                ->take(6)
+                ->get()
+                ->map(fn ($p) => [
+                    'id' => $p->id,
+                    'name' => $p->name,
+                    'code' => $p->code,
+                    'status' => $p->status,
+                    'manager' => $p->projectManager->name ?? '—',
+                    'contract_value' => $p->contract->contract_value ?? 0,
+                    'start_date' => $p->start_date?->format('d/m/Y'),
+                    'end_date' => $p->end_date?->format('d/m/Y'),
+                ]);
+
+            // Project Dropdown List
+            $data['projectsList'] = Project::orderBy('name')->get(['id', 'name', 'code']);
+
+            // Recent Activities
+            $data['recentActivities'] = $this->getRecentActivities($projectId);
+        }
+
+        return $data;
     }
 
     private function getCostGroupByPeriod(Carbon $start, Carbon $end, $projectId = null): array
@@ -247,14 +269,15 @@ class CrmDashboardController extends Controller
         if ($projectId && $projectId !== 'all') {
             $query->where('project_id', $projectId);
         } else {
-            $query->whereHas('project', fn($q) => $q->where('status', '!=', 'cancelled'));
+            // Không bỏ sót chi phí công ty (project_id IS NULL) khi xem toàn công ty
+            $query->where(fn ($q) => $q->whereNull('project_id')->orWhereHas('project', fn ($pq) => $pq->where('status', '!=', 'cancelled')));
         }
 
         $raw = $query->get();
 
         return [
             'labels' => $raw->pluck('costGroup.name')->filter()->values()->toArray(),
-            'data' => $raw->pluck('total')->map(fn($v) => (float) $v)->values()->toArray(),
+            'data' => $raw->pluck('total')->map(fn ($v) => (float) $v)->values()->toArray(),
         ];
     }
 
@@ -310,37 +333,41 @@ class CrmDashboardController extends Controller
 
     private function getPeriodStats(Carbon $start, Carbon $end, $projectId = null): array
     {
-        $contractQuery = Contract::query();
+        $contractQuery = Contract::whereNotIn('status', ['rejected', 'cancelled']);
         $costQuery = Cost::where('status', 'approved')
-            ->whereBetween('cost_date', [$start, $end]);
+            ->whereBetween('cost_date', [$start->toDateString(), $end->toDateString()]);
         $paymentQuery = ProjectPayment::whereIn('status', ['paid', 'confirmed'])
-            ->whereBetween('paid_date', [$start, $end]);
+            ->whereBetween('paid_date', [$start->toDateString(), $end->toDateString()]);
+        $confirmedAdditionalQuery = \App\Models\AdditionalCost::where('status', 'confirmed')
+            ->whereBetween('paid_date', [$start->toDateString(), $end->toDateString()]);
         $projectQuery = Project::whereBetween('created_at', [$start, $end]);
 
         if ($projectId && $projectId !== 'all') {
             $contractQuery->where('project_id', $projectId);
             $costQuery->where('project_id', $projectId);
             $paymentQuery->where('project_id', $projectId);
+            $confirmedAdditionalQuery->where('project_id', $projectId);
             $projectQuery->where('id', $projectId);
         } else {
-            $contractQuery->whereHas('project', fn($q) => $q->where('status', '!=', 'cancelled'));
-            $costQuery->whereHas('project', fn($q) => $q->where('status', '!=', 'cancelled'));
-            $paymentQuery->whereHas('project', fn($q) => $q->where('status', '!=', 'cancelled'));
+            $contractQuery->whereHas('project', fn ($q) => $q->where('status', '!=', 'cancelled'));
+            $costQuery->where(fn ($q) => $q->whereNull('project_id')->orWhereHas('project', fn ($pq) => $pq->where('status', '!=', 'cancelled')));
+            $paymentQuery->whereHas('project', fn ($q) => $q->where('status', '!=', 'cancelled'));
+            $confirmedAdditionalQuery->whereHas('project', fn ($q) => $q->where('status', '!=', 'cancelled'));
         }
-
 
         $additionalQuery = \App\Models\AdditionalCost::whereIn('status', ['approved', 'confirmed', 'customer_paid']);
         if ($projectId && $projectId !== 'all') {
             $additionalQuery->where('project_id', $projectId);
         } else {
-            $additionalQuery->whereHas('project', fn($q) => $q->where('status', '!=', 'cancelled'));
+            $additionalQuery->whereHas('project', fn ($q) => $q->where('status', '!=', 'cancelled'));
         }
 
         $revenue = ($contractQuery->sum('contract_value') ?: 0) + ($additionalQuery->sum('amount') ?: 0);
-        $costs = $costQuery->sum('amount') ?: 0;
-        $paidPayments = $paymentQuery->sum('amount') ?: 0;
+        $costs = (float) ($costQuery->sum('amount') ?: 0);
+        $paidPayments = (float) ($paymentQuery->sum(DB::raw('COALESCE(NULLIF(actual_amount, 0), amount)')) ?: 0)
+            + (float) ($confirmedAdditionalQuery->sum(DB::raw('COALESCE(NULLIF(actual_amount, 0), amount)')) ?: 0);
         $newProjects = $projectQuery->count();
-        
+
         $completedQuery = Project::where('status', 'completed')
             ->whereBetween('updated_at', [$start, $end]);
         if ($projectId && $projectId !== 'all') {
@@ -350,10 +377,10 @@ class CrmDashboardController extends Controller
 
         return [
             'revenue' => (float) $revenue,
-            'costs' => (float) $costs,
+            'costs' => $costs,
             'profit' => (float) ($revenue - $costs),
             'profitMargin' => $revenue > 0 ? round(($revenue - $costs) / $revenue * 100, 1) : 0,
-            'paidPayments' => (float) $paidPayments,
+            'paidPayments' => $paidPayments,
             'netCashFlow' => (float) ($paidPayments - $costs),
             'newProjects' => $newProjects,
             'completedProjects' => $completedProjects,

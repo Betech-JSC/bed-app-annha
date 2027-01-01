@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace App\Services\ZaloBot\Reports;
 
 use App\Constants\Permissions;
+use App\Models\Kpi;
 use App\Models\Project;
 use App\Models\User;
+use App\Services\AuthorizationService;
+use App\Services\OperatingCostCategoryService;
 use Carbon\Carbon;
 
 /**
@@ -279,29 +282,162 @@ final class BiFormattingHelper
     }
 
     /**
-     * Check whether the user has global company-wide finance visibility.
+     * Check whether the user has global admin bypass matching AuthorizationService::can().
      */
-    public static function hasGlobalFinanceAccess(User $user): bool
+    public static function isAdminBypass(User $user): bool
     {
-        if (method_exists($user, 'isSuperAdmin') && $user->isSuperAdmin()) {
-            return true;
-        }
-
         if ((bool) ($user->owner ?? false)) {
             return true;
         }
 
+        if (method_exists($user, 'isSuperAdmin') && $user->isSuperAdmin()) {
+            return true;
+        }
+
         if (method_exists($user, 'hasPermission')) {
-            return $user->hasPermission(Permissions::DASHBOARD_VIEW)
-                || $user->hasPermission(Permissions::COMPANY_COST_VIEW)
-                || $user->hasPermission(Permissions::PROJECT_MANAGE);
+            return $user->hasPermission(Permissions::PROJECT_MANAGE)
+                || $user->hasPermission(Permissions::SETTINGS_MANAGE);
         }
 
         return false;
     }
 
     /**
-     * Resolve project IDs visible to the user (respecting BED CRM RBAC).
+     * Delegate permission check to CRM AuthorizationService (1:1 parity).
+     */
+    public static function can(User $user, string $permission, Project|int|null $project = null): bool
+    {
+        /** @var AuthorizationService $authz */
+        $authz = app(AuthorizationService::class);
+
+        return $authz->can($user, $permission, $project);
+    }
+
+    /**
+     * Check whether the user holds at least one of the given permissions (global or project-scoped).
+     *
+     * @param  array<int, string>  $permissions
+     */
+    public static function canAny(User $user, array $permissions, Project|int|null $project = null): bool
+    {
+        if ($permissions === []) {
+            return false;
+        }
+
+        /** @var AuthorizationService $authz */
+        $authz = app(AuthorizationService::class);
+
+        foreach ($permissions as $permission) {
+            if ($authz->can($user, $permission, $project)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Check whether the user holds at least one permission globally OR on any visible project.
+     *
+     * @param  array<int, string>  $permissions
+     * @param  array<int, int>|null  $visibleProjectIds
+     */
+    public static function canAnyOnAnyVisibleProject(User $user, array $permissions, ?array $visibleProjectIds = null): bool
+    {
+        if (self::canAny($user, $permissions, null)) {
+            return true;
+        }
+
+        $projectIds = $visibleProjectIds ?? self::getVisibleProjectIds($user, false);
+        if ($projectIds === []) {
+            return false;
+        }
+
+        /** @var AuthorizationService $authz */
+        $authz = app(AuthorizationService::class);
+
+        foreach ($projectIds as $pid) {
+            foreach ($permissions as $permission) {
+                if ($authz->can($user, $permission, $pid)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Filter project IDs to those where the user holds at least one of the given permissions.
+     *
+     * @param  array<int, int>  $projectIds
+     * @param  array<int, string>  $permissions
+     * @return array<int, int>
+     */
+    public static function filterProjectIdsByPermissions(User $user, array $projectIds, array $permissions): array
+    {
+        if ($projectIds === [] || $permissions === []) {
+            return [];
+        }
+
+        if (self::isAdminBypass($user)) {
+            return array_values(array_map('intval', $projectIds));
+        }
+
+        /** @var AuthorizationService $authz */
+        $authz = app(AuthorizationService::class);
+        $allowed = [];
+
+        foreach ($projectIds as $pid) {
+            $intPid = (int) $pid;
+            foreach ($permissions as $permission) {
+                if ($authz->can($user, $permission, $intPid)) {
+                    $allowed[] = $intPid;
+                    break;
+                }
+            }
+        }
+
+        return $allowed;
+    }
+
+    /**
+     * Check whether the user has global company-wide finance visibility (strict CRM parity; never DASHBOARD_VIEW).
+     */
+    public static function hasGlobalFinanceAccess(User $user): bool
+    {
+        if (self::isAdminBypass($user)) {
+            return true;
+        }
+
+        if (method_exists($user, 'hasPermission')) {
+            return $user->hasPermission(Permissions::COMPANY_FINANCIAL_VIEW)
+                || $user->hasPermission(Permissions::FINANCE_VIEW)
+                || $user->hasPermission(Permissions::COMPANY_COST_VIEW);
+        }
+
+        return false;
+    }
+
+    /**
+     * Check whether the user can view company-level operating / overhead costs (`project_id IS NULL`).
+     */
+    public static function hasCompanyCostAccess(User $user): bool
+    {
+        if (self::isAdminBypass($user)) {
+            return true;
+        }
+
+        if (method_exists($user, 'hasPermission')) {
+            return $user->hasPermission(Permissions::COMPANY_COST_VIEW)
+                || $user->hasPermission(Permissions::COMPANY_FINANCIAL_VIEW);
+        }
+
+        return false;
+    }
+
+    /**
+     * Resolve project IDs visible to the user (respecting BED CRM RBAC; never unlocked by DASHBOARD_VIEW).
      *
      * @return array<int, int>
      */
@@ -313,15 +449,9 @@ final class BiFormattingHelper
             $query->where('status', '!=', 'cancelled');
         }
 
-        $isGlobalAdmin = (method_exists($user, 'isSuperAdmin') && $user->isSuperAdmin())
-            || (bool) ($user->owner ?? false);
-
-        $canViewAll = $isGlobalAdmin || (
-            method_exists($user, 'hasPermission') && (
-                $user->hasPermission(Permissions::PROJECT_MANAGE)
-                || $user->hasPermission(Permissions::PROJECT_VIEW)
-                || $user->hasPermission(Permissions::DASHBOARD_VIEW)
-            )
+        $canViewAll = self::isAdminBypass($user) || (
+            method_exists($user, 'hasPermission')
+            && $user->hasPermission(Permissions::PROJECT_VIEW)
         );
 
         if (! $canViewAll) {
@@ -336,6 +466,205 @@ final class BiFormattingHelper
         }
 
         return $query->pluck('id')->map(static fn ($id) => (int) $id)->all();
+    }
+
+    /**
+     * Strict 1:1 CRM permission matrix for Zalo Power BI presets.
+     */
+    public static function canAccessBiReport(User $user, string $reportType, Project|int|null $project = null): bool
+    {
+        $normalized = mb_strtolower(trim($reportType));
+
+        if (self::isAdminBypass($user)) {
+            return in_array($normalized, ZaloBiReportDispatcher::SUPPORTED_TYPES, true);
+        }
+
+        return match ($normalized) {
+            'vanhanh' => self::canAny($user, [
+                Permissions::COMPANY_COST_VIEW,
+                Permissions::COMPANY_FINANCIAL_VIEW,
+                Permissions::OPERATIONS_DASHBOARD_VIEW,
+            ]),
+            'taichinh' => $project !== null
+                ? self::canAny($user, [
+                    Permissions::FINANCE_VIEW,
+                    Permissions::COST_VIEW,
+                    Permissions::REVENUE_VIEW,
+                ], $project)
+                : self::canAny($user, [
+                    Permissions::FINANCE_VIEW,
+                    Permissions::COMPANY_FINANCIAL_VIEW,
+                    Permissions::REVENUE_VIEW,
+                    Permissions::REPORT_FINANCIAL,
+                ]),
+            'chiphi' => self::hasCompanyCostAccess($user)
+                || self::canAnyOnAnyVisibleProject($user, [
+                    Permissions::COST_VIEW,
+                    Permissions::FINANCE_VIEW,
+                ]),
+            'dongtien' => self::canAny($user, [
+                Permissions::OPERATIONS_DASHBOARD_VIEW,
+                Permissions::FINANCE_VIEW,
+                Permissions::COMPANY_FINANCIAL_VIEW,
+            ]),
+            'congno' => self::canAnyOnAnyVisibleProject($user, [
+                Permissions::FINANCE_VIEW,
+                Permissions::PAYMENT_VIEW,
+                Permissions::SUBCONTRACTOR_PAYMENT_VIEW,
+                Permissions::SUPPLIER_VIEW,
+                Permissions::SUPPLIER_CONTRACT_VIEW,
+            ]),
+            'duan' => $project !== null
+                ? self::can($user, Permissions::PROJECT_VIEW, $project)
+                : self::canAnyOnAnyVisibleProject($user, [Permissions::PROJECT_VIEW]),
+            'kpi' => self::can($user, Permissions::KPI_VIEW)
+                || (
+                    (! method_exists($user, 'isCustomer') || ! $user->isCustomer())
+                    && $user->getKey() !== null
+                    && Kpi::query()->where('user_id', $user->id)->exists()
+                ),
+            default => false,
+        };
+    }
+
+    /**
+     * Return list of BI preset types allowed for the given user.
+     *
+     * @return array<int, string>
+     */
+    public static function allowedBiReportTypes(User $user): array
+    {
+        $allowed = [];
+        foreach (ZaloBiReportDispatcher::SUPPORTED_TYPES as $type) {
+            if (self::canAccessBiReport($user, $type)) {
+                $allowed[] = $type;
+            }
+        }
+
+        return $allowed;
+    }
+
+    /**
+     * Resolve dynamic operating cost category metadata (label & color) from OperatingCostCategoryService
+     * with safe defaults when service or key is absent.
+     *
+     * @return array{key: string, label: string, color: string}
+     */
+    public static function resolveOperatingCostCategoryMeta(?string $key): array
+    {
+        $normalizedKey = ($key !== null && trim($key) !== '') ? trim($key) : 'uncategorized';
+
+        $fallbackLabels = [
+            'opex' => 'Vận hành (OPEX)',
+            'capex' => 'Mua tài sản / Thiết bị (CAPEX)',
+            'payroll' => 'Lương (lịch sử)',
+            'uncategorized' => 'Chưa phân loại',
+        ];
+        $fallbackColors = [
+            'opex' => '#2563EB',
+            'capex' => '#F59E0B',
+            'payroll' => '#8B5CF6',
+            'uncategorized' => '#64748B',
+        ];
+
+        if (class_exists(OperatingCostCategoryService::class)) {
+            try {
+                /** @var OperatingCostCategoryService $service */
+                $service = app(OperatingCostCategoryService::class);
+                $label = (string) $service->labelFor($normalizedKey === 'uncategorized' ? null : $normalizedKey);
+                $color = (string) $service->colorFor($normalizedKey === 'uncategorized' ? null : $normalizedKey);
+
+                return [
+                    'key' => $normalizedKey,
+                    'label' => trim($label) !== '' ? trim($label) : ($fallbackLabels[$normalizedKey] ?? ucfirst($normalizedKey)),
+                    'color' => trim($color) !== '' ? trim($color) : ($fallbackColors[$normalizedKey] ?? '#0EA5E9'),
+                ];
+            } catch (\Throwable) {
+                // Fall back to static defaults below
+            }
+        }
+
+        return [
+            'key' => $normalizedKey,
+            'label' => $fallbackLabels[$normalizedKey] ?? ucfirst($normalizedKey),
+            'color' => $fallbackColors[$normalizedKey] ?? '#0EA5E9',
+        ];
+    }
+
+    /**
+     * Summarize the user's effective CRM read/query permission groups (reflecting live CRM role & direct permissions).
+     *
+     * @return array<int, string>
+     */
+    public static function summarizeCrmPermissionGroups(User $user): array
+    {
+        if (self::isAdminBypass($user)) {
+            return ['Toàn quyền CRM (Admin/Owner)'];
+        }
+
+        $groups = [];
+        $matrix = [
+            'Dự án' => [Permissions::PROJECT_VIEW],
+            'Tài chính DA' => [Permissions::FINANCE_VIEW, Permissions::REVENUE_VIEW, Permissions::REPORT_FINANCIAL],
+            'Chi phí DA' => [Permissions::COST_VIEW],
+            'CP vận hành CT' => [Permissions::COMPANY_COST_VIEW, Permissions::COMPANY_FINANCIAL_VIEW],
+            'Vận hành/Quỹ' => [Permissions::OPERATIONS_DASHBOARD_VIEW],
+            'Cổ đông' => [Permissions::SHAREHOLDER_VIEW],
+            'Thu KH' => [Permissions::PAYMENT_VIEW],
+            'Ngân sách/EVM' => [Permissions::BUDGET_VIEW, Permissions::EVM_VIEW],
+            'Thầu phụ' => [Permissions::SUBCONTRACTOR_VIEW, Permissions::SUBCONTRACTOR_PAYMENT_VIEW],
+            'NCC/Vật tư' => [Permissions::SUPPLIER_VIEW, Permissions::SUPPLIER_CONTRACT_VIEW, Permissions::MATERIAL_VIEW],
+            'Thiết bị/Tài sản' => [Permissions::EQUIPMENT_VIEW, Permissions::COMPANY_ASSET_VIEW],
+            'Nhân sự' => [Permissions::HR_EMPLOYEE_VIEW, Permissions::ATTENDANCE_VIEW],
+            'Bảng lương' => [Permissions::HR_SALARY_VIEW],
+            'KPI' => [Permissions::KPI_VIEW],
+            'Nhật ký HT' => [Permissions::SETTINGS_VIEW],
+            'Phê duyệt' => [
+                Permissions::COST_APPROVE_MANAGEMENT,
+                Permissions::COST_APPROVE_ACCOUNTANT,
+                Permissions::COMPANY_COST_APPROVE_MANAGEMENT,
+                Permissions::COMPANY_COST_APPROVE_ACCOUNTANT,
+                Permissions::MATERIAL_APPROVE_MANAGEMENT,
+                Permissions::MATERIAL_APPROVE_ACCOUNTANT,
+                Permissions::SUBCONTRACTOR_PAYMENT_APPROVE,
+                Permissions::ADDITIONAL_COST_APPROVE,
+                Permissions::PAYMENT_CONFIRM,
+                Permissions::BUDGET_APPROVE,
+                Permissions::ACCEPTANCE_APPROVE_LEVEL_1,
+                Permissions::ACCEPTANCE_APPROVE_LEVEL_2,
+                Permissions::ACCEPTANCE_APPROVE_LEVEL_3,
+                Permissions::CHANGE_REQUEST_APPROVE,
+            ],
+        ];
+
+        $visibleProjectIds = null;
+        foreach ($matrix as $label => $perms) {
+            if (self::canAny($user, $perms, null)) {
+                $groups[] = $label;
+                continue;
+            }
+
+            if (in_array($label, ['Dự án', 'Tài chính DA', 'Chi phí DA', 'Thu KH', 'Ngân sách/EVM', 'Thầu phụ', 'NCC/Vật tư', 'Thiết bị/Tài sản', 'Phê duyệt'], true)) {
+                $visibleProjectIds ??= self::getVisibleProjectIds($user, false);
+                if ($visibleProjectIds !== [] && self::canAnyOnAnyVisibleProject($user, $perms, $visibleProjectIds)) {
+                    $groups[] = "{$label} (theo DA)";
+                }
+            }
+        }
+
+        if ($groups === []) {
+            return ['Chưa được cấp quyền tra cứu phân hệ CRM'];
+        }
+
+        return $groups;
+    }
+
+    /**
+     * Format concise one-line CRM permission summary string for prompts and admin commands.
+     */
+    public static function formatCrmPermissionSummary(User $user): string
+    {
+        return implode(', ', self::summarizeCrmPermissionGroups($user));
     }
 
     /**

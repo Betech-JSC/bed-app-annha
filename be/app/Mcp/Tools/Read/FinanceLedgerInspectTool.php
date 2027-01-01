@@ -19,6 +19,8 @@ use App\Models\ProjectBudget;
 use App\Models\ProjectPayment;
 use App\Models\User;
 use App\Services\AuthorizationService;
+use App\Services\OperatingCostCategoryService;
+use App\Services\ZaloBot\Reports\BiFormattingHelper;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\JsonSchema\JsonSchemaTypeFactory;
@@ -43,7 +45,7 @@ class FinanceLedgerInspectTool extends Tool
 
     protected string $title = 'Tra cứu chi tiết sổ cái tài chính (Read-Only)';
 
-    protected string $description = 'Tra cứu chi tiết từng dòng dữ liệu tài chính theo phân hệ (costs, company_costs, payments, additional_costs, budgets, invoices) có lọc dự án, nhóm chi phí, trạng thái, khoảng ngày, từ khóa và phân trang theo RBAC.';
+    protected string $description = 'Tra cứu chi tiết từng dòng dữ liệu tài chính theo phân hệ: costs (chi phí dự án, project_id IS NOT NULL), company_costs (chi phí vận hành / chi phí công ty: OPEX, CAPEX, văn phòng, project_id IS NULL), payments (đợt thanh toán khách hàng), additional_costs (chi phí phát sinh hợp đồng), budgets (ngân sách), invoices (hóa đơn). Có lọc dự án, nhóm chi phí, loại chi phí vận hành (expense_category), trạng thái, khoảng ngày, từ khóa và phân trang theo RBAC.';
 
     /**
      * @param  JsonSchemaTypeFactory  $schema
@@ -54,9 +56,11 @@ class FinanceLedgerInspectTool extends Tool
         return [
             'section' => $schema->string()
                 ->enum(self::SECTIONS)
-                ->description('Phân hệ tài chính cần tra cứu: costs (chi phí dự án, mặc định), company_costs (chi phí chung công ty), payments (đợt thanh toán khách hàng), additional_costs (chi phí phát sinh hợp đồng), budgets (ngân sách & hạng mục ngân sách), invoices (hóa đơn đầu ra & đầu vào).'),
+                ->description('Phân hệ tài chính cần tra cứu: costs (chi phí dự án, mặc định), company_costs (chi phí vận hành / chi phí công ty: OPEX, CAPEX, văn phòng, project_id IS NULL), payments (đợt thanh toán khách hàng), additional_costs (chi phí phát sinh hợp đồng), budgets (ngân sách & hạng mục ngân sách), invoices (hóa đơn đầu ra & đầu vào).'),
             'project_id' => $schema->integer()->description('ID dự án cần lọc (tùy chọn; tự động lọc theo phạm vi dự án user có quyền xem; không áp dụng cho company_costs).'),
             'cost_group_id' => $schema->integer()->description('ID nhóm chi phí cần lọc (tùy chọn; áp dụng cho costs, company_costs, budgets, invoices đầu ra).'),
+            'expense_category' => $schema->string()->description('Lọc theo loại chi phí vận hành / chi phí công ty (VD: opex, capex hoặc mã danh mục động trong Settings; áp dụng cho company_costs).'),
+            'include_payroll' => $schema->boolean()->description('Có bao gồm chi phí lương (payroll) khi tra cứu company_costs hay không (mặc định false; bắt buộc có quyền hr.salary.view).'),
             'status' => $schema->string()->description('Lọc theo trạng thái bản ghi (tùy chọn).'),
             'include_cancelled' => $schema->boolean()->description('Có bao gồm bản ghi đã hủy (cancelled) hoặc bị từ chối (rejected) hay không (mặc định false; bỏ qua nếu đã truyền status cụ thể).'),
             'search' => $schema->string()->description('Từ khóa tìm kiếm theo tên, mô tả, mã phiếu, số hóa đơn, ghi chú (tùy chọn).'),
@@ -122,6 +126,8 @@ class FinanceLedgerInspectTool extends Tool
             return Response::error('Tham số cost_group_id phải lớn hơn 0.');
         }
 
+        $expenseCategory = $this->normalizeString($request->get('expense_category'));
+        $includePayroll = filter_var($request->get('include_payroll', false), FILTER_VALIDATE_BOOLEAN);
         $status = $this->normalizeString($request->get('status'));
         $includeCancelled = filter_var($request->get('include_cancelled', false), FILTER_VALIDATE_BOOLEAN);
         $search = $this->normalizeString($request->get('search'));
@@ -131,6 +137,8 @@ class FinanceLedgerInspectTool extends Tool
         $filters = [
             'project_id' => $projectId,
             'cost_group_id' => $costGroupId,
+            'expense_category' => $expenseCategory,
+            'include_payroll' => $includePayroll,
             'status' => $status,
             'include_cancelled' => $includeCancelled,
             'search' => $search,
@@ -270,12 +278,22 @@ class FinanceLedgerInspectTool extends Tool
      */
     protected function inspectCompanyCosts(User $user, AuthorizationService $authz, array $filters): Response
     {
+        // Strict CRM 1:1 parity with /bc vanhanh: company_costs requires COMPANY_COST_VIEW, COMPANY_FINANCIAL_VIEW, or OPERATIONS_DASHBOARD_VIEW.
         $canView = $authz->can($user, Permissions::COMPANY_COST_VIEW)
-            || $authz->can($user, Permissions::FINANCE_VIEW)
-            || $authz->can($user, Permissions::COMPANY_FINANCIAL_VIEW);
+            || $authz->can($user, Permissions::COMPANY_FINANCIAL_VIEW)
+            || $authz->can($user, Permissions::OPERATIONS_DASHBOARD_VIEW);
 
         if (! $canView) {
-            return Response::error("Người dùng không có quyền 'company_cost.view', 'finance.view' hoặc 'company_financial.view'.");
+            return Response::error("Người dùng không có quyền 'company_cost.view', 'company_financial.view' hoặc 'operations.dashboard.view'.");
+        }
+
+        $requestedPayrollCategory = $filters['expense_category'] !== null
+            && strtolower(trim((string) $filters['expense_category'])) === 'payroll';
+        $includePayroll = (bool) ($filters['include_payroll'] ?? false);
+        $canViewSalary = $authz->can($user, Permissions::HR_SALARY_VIEW);
+
+        if (($requestedPayrollCategory || $includePayroll) && ! $canViewSalary) {
+            return Response::error("Người dùng không có quyền 'hr.salary.view' để tra cứu chi phí lương (payroll).");
         }
 
         $query = Cost::companyCosts()
@@ -287,8 +305,21 @@ class FinanceLedgerInspectTool extends Tool
                 'accountantApprover:id,name',
             ]);
 
+        // Exclude payroll records by default for parity with /bc vanhanh and to prevent HR salary leakage.
+        if (! $requestedPayrollCategory && ! $includePayroll) {
+            $query->whereNull('payroll_id')
+                ->where(function (Builder $sq): void {
+                    $sq->whereNull('expense_category')
+                        ->orWhereRaw('LOWER(expense_category) != ?', ['payroll']);
+                });
+        }
+
         if ($filters['cost_group_id'] !== null) {
             $query->where('cost_group_id', $filters['cost_group_id']);
+        }
+
+        if ($filters['expense_category'] !== null) {
+            $query->where('expense_category', $filters['expense_category']);
         }
 
         if ($filters['status'] !== null) {
@@ -316,8 +347,112 @@ class FinanceLedgerInspectTool extends Tool
             });
         }
 
-        $totalCount = (int) (clone $query)->count();
-        $totalAmount = round((float) (clone $query)->sum('amount'), 2);
+        // Compute structured breakdowns (by_expense_category, by_month, by_status) in a DB-agnostic way
+        $aggRows = (clone $query)->get(['expense_category', 'amount', 'cost_date', 'status']);
+        $totalCount = $aggRows->count();
+        $totalAmount = 0.0;
+        $approvedAmount = 0.0;
+        $approvedCount = 0;
+        $pendingAmount = 0.0;
+        $pendingCount = 0;
+        $otherStatusAmount = 0.0;
+        $otherStatusCount = 0;
+        $byExpenseCategory = [];
+        $byMonth = [];
+        $pendingStatuses = ['draft', 'pending_management_approval', 'pending_accountant_approval', 'pending_management_revert'];
+
+        foreach ($aggRows as $row) {
+            $amt = (float) $row->amount;
+            $st = (string) ($row->status ?? '');
+            $isApproved = $st === 'approved';
+            $isPending = in_array($st, $pendingStatuses, true);
+
+            $totalAmount += $amt;
+            if ($isApproved) {
+                $approvedAmount += $amt;
+                $approvedCount++;
+            } elseif ($isPending) {
+                $pendingAmount += $amt;
+                $pendingCount++;
+            } else {
+                $otherStatusAmount += $amt;
+                $otherStatusCount++;
+            }
+
+            $meta = BiFormattingHelper::resolveOperatingCostCategoryMeta($row->expense_category);
+            $catKey = $meta['key'];
+            if (! isset($byExpenseCategory[$catKey])) {
+                $byExpenseCategory[$catKey] = [
+                    'key' => $catKey,
+                    'label' => $meta['label'],
+                    'color' => $meta['color'],
+                    'count' => 0,
+                    'total_amount' => 0.0,
+                    'approved_amount' => 0.0,
+                    'pending_amount' => 0.0,
+                ];
+            }
+            $byExpenseCategory[$catKey]['count']++;
+            $byExpenseCategory[$catKey]['total_amount'] += $amt;
+            if ($isApproved) {
+                $byExpenseCategory[$catKey]['approved_amount'] += $amt;
+            } elseif ($isPending) {
+                $byExpenseCategory[$catKey]['pending_amount'] += $amt;
+            }
+
+            $monthKey = $row->cost_date !== null ? $row->cost_date->format('Y-m') : 'undated';
+            if (! isset($byMonth[$monthKey])) {
+                $byMonth[$monthKey] = [
+                    'month' => $monthKey,
+                    'count' => 0,
+                    'total_amount' => 0.0,
+                    'approved_amount' => 0.0,
+                    'pending_amount' => 0.0,
+                ];
+            }
+            $byMonth[$monthKey]['count']++;
+            $byMonth[$monthKey]['total_amount'] += $amt;
+            if ($isApproved) {
+                $byMonth[$monthKey]['approved_amount'] += $amt;
+            } elseif ($isPending) {
+                $byMonth[$monthKey]['pending_amount'] += $amt;
+            }
+        }
+
+        usort($byExpenseCategory, static fn (array $a, array $b): int => $b['approved_amount'] <=> $a['approved_amount'] ?: ($b['total_amount'] <=> $a['total_amount']));
+        $byExpenseCategory = array_values(array_map(static function (array $row): array {
+            $row['total_amount'] = round($row['total_amount'], 2);
+            $row['approved_amount'] = round($row['approved_amount'], 2);
+            $row['pending_amount'] = round($row['pending_amount'], 2);
+
+            return $row;
+        }, $byExpenseCategory));
+
+        krsort($byMonth);
+        $byMonth = array_values(array_map(static function (array $row): array {
+            $row['total_amount'] = round($row['total_amount'], 2);
+            $row['approved_amount'] = round($row['approved_amount'], 2);
+            $row['pending_amount'] = round($row['pending_amount'], 2);
+
+            return $row;
+        }, $byMonth));
+
+        $byStatus = [
+            'approved' => [
+                'count' => $approvedCount,
+                'amount' => round($approvedAmount, 2),
+            ],
+            'pending' => [
+                'count' => $pendingCount,
+                'amount' => round($pendingAmount, 2),
+            ],
+        ];
+        if ($otherStatusCount > 0) {
+            $byStatus['other'] = [
+                'count' => $otherStatusCount,
+                'amount' => round($otherStatusAmount, 2),
+            ];
+        }
 
         $paginator = $query
             ->orderByDesc('cost_date')
@@ -325,11 +460,14 @@ class FinanceLedgerInspectTool extends Tool
             ->paginate($filters['per_page'], ['*'], 'page', $filters['page']);
 
         $items = $paginator->getCollection()->map(static function (Cost $cost): array {
+            $meta = BiFormattingHelper::resolveOperatingCostCategoryMeta($cost->expense_category);
+
             return [
                 'id' => $cost->id,
                 'uuid' => $cost->uuid,
                 'name' => $cost->name,
                 'expense_category' => $cost->expense_category,
+                'expense_category_label' => $meta['label'],
                 'cost_group_id' => $cost->cost_group_id,
                 'cost_group_name' => $cost->costGroup?->name,
                 'supplier_id' => $cost->supplier_id,
@@ -354,7 +492,12 @@ class FinanceLedgerInspectTool extends Tool
             'data' => $items,
             'summary' => [
                 'total_count' => $totalCount,
-                'total_amount' => $totalAmount,
+                'total_amount' => round($totalAmount, 2),
+                'approved_amount' => round($approvedAmount, 2),
+                'pending_amount' => round($pendingAmount, 2),
+                'by_expense_category' => $byExpenseCategory,
+                'by_month' => $byMonth,
+                'by_status' => $byStatus,
             ],
             'meta' => [
                 'current_page' => $paginator->currentPage(),

@@ -232,6 +232,7 @@ class ZaloChartDeliveryTest extends McpTestCase
     public function test_zalo_render_chart_virtual_tool_exposure_follows_charts_enabled_flag(): void
     {
         $user = $this->createMcpUser();
+        $this->grantGlobalPermissions($user, [\App\Constants\Permissions::PROJECT_VIEW], 'role_chart_sec_' . uniqid());
         /** @var ZaloMcpToolBridgeService $bridge */
         $bridge = app(ZaloMcpToolBridgeService::class);
 
@@ -485,6 +486,7 @@ class ZaloChartDeliveryTest extends McpTestCase
         config(['zalo_bot.charts_enabled' => true]);
 
         $user = $this->createMcpUser();
+        $this->grantGlobalPermissions($user, [\App\Constants\Permissions::PROJECT_VIEW], 'role_chart_sec_' . uniqid());
         /** @var ZaloMcpToolBridgeService $bridge */
         $bridge = app(ZaloMcpToolBridgeService::class);
         /** @var ZaloUserPreferenceService $prefService */
